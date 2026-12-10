@@ -48,6 +48,10 @@ Return to the folder picker and select a folder on the mini. The agents run ther
 - **Disconnecting a Mac mini.** Disconnect the remote Mac from the project picker. Project history, the host’s SSH key authorization, and CLI sign-ins such as Claude Code and Codex are preserved.
 - **Execution permissions.** Codex uses a `workspace-write` sandbox. Claude Code, Antigravity, and the legacy Hermes CLI can run commands without individual approval. Native and Docker Hermes gateways use their instance’s approval settings. Choose projects you trust.
 
+![Hover a sidebar row to switch the model and reasoning effort](docs/images/sidebar-hover.png)
+
+![The settings page: per-agent switches, per-machine models, and Hermes status for each machine](docs/images/settings-agents.png)
+
 You can also paste screenshots, attach files, invoke installed skills with `/`, and preview project pages alongside the chat. For profile settings and host permissions, see the [detailed usage guide (Traditional Chinese)](docs/USAGE.zh-TW.md).
 
 ## License

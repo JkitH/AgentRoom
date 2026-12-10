@@ -48,6 +48,10 @@ AgentRoom 讓 Claude Code、Codex、Antigravity 和 Hermes 在同一個專案裡
 - **中斷 Mac mini 連線。** 從「加入專案資料夾」選「解除遠端主機綁定」。專案對話、主機原有的 SSH 金鑰授權和 Claude Code、Codex 等 CLI 的登入狀態都會保留。
 - **執行權限。** Codex 使用 `workspace-write` 沙盒。Claude Code、Antigravity 和舊版 Hermes CLI 可以直接執行命令。原生與 Docker Hermes gateway 採用各實例的核准設定。請選擇你信任的專案。
 
+![滑鼠移到側欄的 agent 上，快速切換模型與推理強度](docs/images/sidebar-hover.png)
+
+![設定頁：各 agent 開關、分機器的模型，以及兩台機器各自的 Hermes 狀態](docs/images/settings-agents.png)
+
 你也可以貼上截圖、附加檔案、輸入 `/` 呼叫已安裝的技能，或在對話旁預覽專案網頁。Hermes profile、主機權限和其他操作請見[完整使用說明](docs/USAGE.zh-TW.md)。
 
 ## 授權條款
