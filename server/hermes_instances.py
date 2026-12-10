@@ -1,0 +1,197 @@
+"""Discover local Hermes runtimes and launch the selected one in the project."""
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+
+import hermes_model
+
+IMAGE = "nousresearch/hermes-agent:latest"
+ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,90}\Z")
+
+
+def native_gateway(binary, configured=None):
+    if not binary:
+        return {}
+    executable = Path(binary).resolve()
+    candidates = [Path(configured["python"]).expanduser()] if configured and configured.get("python") else [
+        executable.with_name("python"), executable.parent.parent / ".venv/bin/python",
+        executable.parent.parent / "venv/bin/python"]
+    for python in candidates:
+        if not python.is_file():
+            continue
+        try:
+            check = subprocess.run([str(python), "-I", "-c",
+                                    "import importlib.util,sys;sys.exit(importlib.util.find_spec('tui_gateway.entry') is None)"],
+                                   capture_output=True, timeout=8)
+            if check.returncode == 0:
+                return {**(configured or {}), "python": str(python)}
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return {}
+
+
+def docker_output(docker, args, env):
+    result = subprocess.run([docker, *args], env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=6)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def discover(settings, env):
+    found = {}
+    docker = shutil.which(settings.get("docker_bin") or "docker", path=env.get("PATH"))
+    for spec in settings.get("instances") or []:
+        if not isinstance(spec, dict) or not isinstance(spec.get("id"), str) or not ID.fullmatch(spec["id"]):
+            continue
+        item = dict(spec)
+        if item.get("python"):
+            item["python"] = os.path.expanduser(item["python"])
+            ready = os.access(item["python"], os.X_OK) and os.path.isfile(item["python"])
+            item.update(kind="原生", state="ok" if ready else "missing")
+        elif item.get("container") or (item.get("volume") and item.get("image")):
+            item.update(kind="Docker", state="error", hint="請開啟 Docker 並確認容器或資料卷存在")
+        else:
+            continue
+        found[item["id"]] = item
+    if not docker or not settings.get("enabled", True):
+        return found if settings.get("enabled", True) else {}
+    try:
+        # Enumerate metadata only. Never load container environment variables into the app.
+        fields = ('{"name":{{json .Names}},"image":{{json .Image}},"state":{{json .State}},'
+                  '"mounts":{{json .Mounts}},"turn":{{json (.Label "io.agentroom.turn")}},'
+                  '"hermes":{{json (.Label "io.agentroom.hermes")}}}')
+        ps = docker_output(docker, ["ps", "-a", "--format", fields], env)
+        used_volumes = set()
+        for line in ps.splitlines():
+            row = json.loads(line)
+            if row.get("turn") == "true":
+                continue
+            name, image = row["name"], row["image"]
+            mounts = (row.get("mounts") or "").split(",")
+            used_volumes.update(mounts)
+            item = next((x for x in found.values() if x.get("container") == name), None)
+            if not item:
+                if not (re.search(r"(?:^|/)hermes-agent(?::|@|$)", image) or
+                        row.get("hermes") == "true"):
+                    continue
+                ident = "container-" + hashlib.sha256(name.encode()).hexdigest()[:16]
+                item = found.setdefault(ident, {"id": ident, "name": name, "kind": "Docker", "container": name})
+            running = row.get("state") == "running"
+            item.update(state="ok" if running else "off", hint="" if running else "請先在 Docker 啟動這個容器")
+        if "hermes-data" not in used_volumes and not any(x.get("volume") == "hermes-data" for x in found.values()):
+            if docker_output(docker, ["volume", "ls", "-q", "--filter", "name=^hermes-data$"], env) == "hermes-data":
+                found.setdefault("volume-hermes-data", {"id": "volume-hermes-data", "volume": "hermes-data",
+                                 "image": IMAGE, "name": "hermes-data", "kind": "Docker"})
+        for item in found.values():
+            if item.get("kind") == "Docker":
+                item["docker_bin"] = docker
+            if not item.get("volume"):
+                continue
+            exists = docker_output(docker, ["volume", "inspect", "--format", "{{.Name}}", item["volume"]], env)
+            image = docker_output(docker, ["image", "inspect", "--format", "{{.Id}}", item["image"]], env)
+            ready = bool(exists and image and exists not in used_volumes)
+            item.update(state="ok" if ready else "off",
+                        hint="" if ready else "資料卷已有容器使用，或本機缺少指定的資料卷或映像")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return found
+
+
+def configured_route(item):
+    profile = item.get("profile") or ""
+    if not (item.get("container") or item.get("volume")):
+        return hermes_model.read_route(item.get("home"), profile)
+    docker = item.get("docker_bin") or "docker"
+    user = item.get("user") or "hermes"
+    if item.get("container"):
+        cmd = [docker, "exec", "-i", "--user", user, item["container"], "python"]
+    else:
+        cmd = [docker, "run", "--rm", "-i", "--pull=never", "--network", "none", "--read-only",
+               "--label", "io.agentroom.turn=true", "--user", user,
+               "--mount", mount_arg("type=volume", "source=" + item["volume"], "target=/opt/data", "readonly", "volume-nocopy"),
+               "--entrypoint", "python", item["image"]]
+    try:
+        if item.get("volume") and not docker_output(docker, ["volume", "inspect", "--format", "{{.Name}}", item["volume"]], os.environ):
+            return {}
+        probe = Path(hermes_model.__file__).read_text(encoding="utf-8")
+        result = subprocess.run(cmd + ["-I", "-B", "-", profile], input=probe, capture_output=True,
+                                text=True, timeout=8)
+        route = json.loads(result.stdout) if result.returncode == 0 else {}
+        return route if isinstance(route, dict) and isinstance(route.get("model"), str) else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def public(items):
+    return [{"id": key, "name": x.get("name") or key, "kind": x["kind"], "state": x.get("state", "error"),
+             "hint": x.get("hint", "")} for key, x in items.items()]
+
+
+def mount_arg(*fields):
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerow(fields)
+    return buf.getvalue().rstrip("\n")
+
+
+def mounted_cwd(mounts, cwd):
+    project = Path(cwd).resolve()
+    for m in sorted(mounts, key=lambda m: len(m.get("Source", "")), reverse=True):
+        if m.get("Type") != "bind":
+            continue
+        try:
+            rel = project.relative_to(Path(m["Source"]).resolve())
+        except ValueError:
+            continue
+        if not m.get("RW"):
+            raise ValueError("這個專案掛載為唯讀，請在 Docker 改成可寫入。")
+        return str(PurePosixPath(m["Destination"], *rel.parts))
+    raise ValueError("這個容器看不到專案。請在 Docker 將專案資料夾掛載到容器，再送一次。")
+
+
+def gateway_command(item, prompt, session, cwd, env):
+    work = cwd
+    home = item.get("home") or ""
+    cleanup = []
+    if item.get("python"):
+        cmd = [os.path.expanduser(item["python"])]
+    else:
+        docker = shutil.which(item.get("docker_bin") or "docker", path=env.get("PATH"))
+        if not docker:
+            raise ValueError("找不到 Docker。")
+        user = item.get("user") or "hermes"
+        if item.get("container"):
+            name = item["container"]
+            raw = docker_output(docker, ["inspect", "--format", "{{json .Mounts}}", name], env)
+            if not raw:
+                raise ValueError("讀不到 Hermes 容器，請確認 Docker 與容器已啟動。")
+            work = mounted_cwd(json.loads(raw), cwd)
+            cmd = [docker, "exec", "-i", "--user", user, "--workdir", work, name]
+        else:
+            volume = item["volume"]
+            if (docker_output(docker, ["volume", "inspect", "--format", "{{.Name}}", volume], env) != volume
+                    or any(not line.endswith(" true") for line in docker_output(
+                        docker, ["ps", "-a", "--filter", "volume=" + volume, "--format",
+                                 '{{.ID}} {{.Label "io.agentroom.turn"}}'], env).splitlines())):
+                raise ValueError("Hermes 資料卷不存在或已連接其他容器。請重新檢查。")
+            name = "agentroom-turn-" + uuid.uuid4().hex
+            cmd = [docker, "run", "--rm", "--pull=never", "-i", "--name", name,
+                   "--label", "io.agentroom.turn=true", "--user", user, "--workdir", work,
+                   "--mount", mount_arg("type=volume", "source=" + volume, "target=/opt/data"),
+                   "--mount", mount_arg("type=bind", "source=" + cwd, "target=" + work),
+                   "--entrypoint", "python", item["image"]]
+            cleanup = [docker, "rm", "-f", name]
+        if item.get("container"):
+            cmd.append("python")
+    cmd += ["-I", "-m", "tui_gateway.entry"]
+    request = {"argv": cmd, "cleanup": cleanup, "cwd": work, "project": cwd, "prompt": prompt.replace(cwd, work),
+               "session": session, "profile": item.get("profile", ""), "home": os.path.expanduser(home) if item.get("python") else ""}
+    return [sys.executable, "-I", "-B", str(Path(__file__).with_name("hermes_gateway.py"))], json.dumps(request)

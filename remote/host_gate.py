@@ -7,7 +7,7 @@ and only these are allowed:
 
   version                  hermes --version (health check)
   models                   which models and profiles Hermes may be switched to (read-only; see list_models)
-  status                   are Claude / Gemini installed and logged in on the host (read-only)
+  status                   are Claude / Antigravity installed and logged in on the host (read-only)
   browse <b64 json>        list the subfolders of a folder, to pick a project   {"path"}
   mkdir <b64 json>         make a new project folder                            {"path","name"}
   fingerprint <b64 json>   folder fingerprint, to wait for Resilio Sync         {"path"}
@@ -17,10 +17,10 @@ and only these are allowed:
   put <b64 json>           save an attachment into a project, file on stdin     {"cwd","name"}
   get <b64 json>           send back an image inside a project                  {"cwd","path"}
   stop <run_id>            stop a running turn
-  login-start <b64 json>   start Claude's / Gemini's sign-in on the host, returns the sign-in URL  {"agent"}
+  login-start <b64 json>   start Claude's / Antigravity's sign-in on the host, returns the sign-in URL  {"agent"}
   login-code <b64 json>    finish it with the code the sign-in page showed (code on stdin)    {"agent"}
   login-cancel <b64 json>  give up a sign-in that was started                                 {"agent"}
-  skills                   the skills installed for Hermes / Claude / Gemini on the host (read-only)
+  skills                   the skills installed for Hermes / Claude / Antigravity on the host (read-only)
   skill-install <b64 json> install one skill, its folder as .tar.gz on stdin  {"agent","name","category","source"}
   skill-remove <b64 json>  move one installed skill into the backup folder    {"agent","name","category"}
 
@@ -34,6 +34,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -41,12 +42,10 @@ import time
 
 HOME = os.path.realpath(os.path.expanduser("~"))
 BASE = os.path.join(HOME, ".agentroom-remote")
-SYNC_ROOT = os.path.realpath(os.path.join(HOME, "Documents", "GitHub"))
 SCRATCH = os.path.join(BASE, "scratch")
 RUNS = os.path.join(BASE, "runs")
 HERMES = os.path.join(HOME, ".local", "bin", "hermes")
 CLAUDE = os.path.join(HOME, ".local", "bin", "claude")
-AGY = os.path.join(HOME, ".local", "bin", "agy")
 AGY_LOG = os.path.join(HOME, ".gemini", "antigravity-cli", "cli.log")
 CLAUDE_TOKEN_FILE = os.path.join(BASE, "claude-token")  # optional: `claude setup-token` output
 HERMES_HOME = os.path.join(HOME, ".hermes")
@@ -54,6 +53,12 @@ LOG = os.path.join(BASE, "gate.log")
 MAX_PROMPT = 4 * 1024 * 1024
 
 sys.path.insert(0, BASE)
+import antigravity_cli
+import claude_cli
+import codex_cli
+import handoff
+import hermes_model
+from project_folders import SYNC_ROOT, browse, browsable, inside, project_dir, short, why_not
 from syncstate import fingerprint  # noqa: E402
 import attachments as att  # noqa: E402
 try:
@@ -67,9 +72,10 @@ os.environ["PATH"] = ":".join([os.path.join(HOME, ".local/bin"), "/opt/homebrew/
 os.environ.setdefault("LANG", "en_US.UTF-8")
 os.environ["NO_COLOR"] = "1"
 os.environ["TERM"] = "dumb"
+AGY = shutil.which("agy") or os.path.join(HOME, ".local", "bin", "agy")
 
 # Same as on the laptop (server/adapters.py). The user wants nothing blocked (2026-12-05): Claude and
-# Hermes run with approvals off; Gemini (agy) gets every everyday command, shells included.
+# Hermes run with approvals off; Antigravity (agy) gets every everyday command, shells included.
 ALLOWED_COMMANDS = ["ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "tree", "diff", "cmp",
                     "ps", "pgrep", "pkill", "kill", "lsof", "which", "stat", "file", "du", "df", "find",
                     "sed", "awk", "sort", "uniq", "cut", "tr", "xargs", "jq", "echo", "printf", "date", "env",
@@ -79,16 +85,6 @@ ALLOWED_COMMANDS = ["ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "tre
                     "git", "gh", "bash", "sh", "zsh"]
 GEMINI_ALLOW = [f"command({c})" for c in ALLOWED_COMMANDS]
 VIEW_DIR_MARK = b"\x00agentroom-dir\n"  # starts a folder listing in `view` replies (the laptop checks it)
-
-# Hidden folders in the home folder hold settings and keys, so they can't be projects, except
-# these code folders. Nothing that contains one of SECRETS can be a project either.
-HIDDEN_OK = [".hermes/skills", ".hermes/plugins", ".hermes/scripts", ".hermes/hooks"]
-SECRETS = [".hermes/.env", ".hermes/auth.json", ".hermes/secrets", ".ssh", ".gnupg"]
-PLACES = [("GitHub（同步到筆電）", SYNC_ROOT),
-          ("projects", os.path.join(HOME, "projects")),
-          ("apps", os.path.join(HOME, "apps")), ("家目錄", HOME)]
-LABELS = {}  # project name when a folder's own name says little
-
 
 def log(msg):
     try:
@@ -118,96 +114,9 @@ def check(value, pattern, name):
     return value
 
 
-def inside(p, root):
-    return p == root or p.startswith(root + os.sep)
-
-
-def why_not(p):
-    """Why this folder can't be a project ("" = it can). p is a realpath."""
-    if p == HOME:
-        return "家目錄本身不能當專案，請選裡面的資料夾"
-    if not p.startswith(HOME + os.sep):
-        return "只能選家目錄裡面的資料夾"
-    rel = p[len(HOME) + 1:]
-    top = rel.split(os.sep)[0]
-    if top == "Library" or ".Trash" in rel.split(os.sep):
-        return "系統資料夾不能當專案"
-    if top.startswith(".") and not any(inside(rel, ok) for ok in HIDDEN_OK):
-        return "這是放設定和金鑰的隱藏資料夾，不能當專案"
-    for s in SECRETS:
-        sp = os.path.join(HOME, s)
-        if inside(p, sp) or sp.startswith(p + os.sep):
-            return "這個資料夾裡有金鑰，不能當專案"
-    return ""
-
-
-def browsable(path):
-    """A folder the picker may list: inside home and not one of the secret places."""
-    p = os.path.realpath(os.path.expanduser(path or "~"))
-    if not inside(p, HOME) or not os.path.isdir(p):
-        return None
-    if p != HOME and why_not(p) and not any(inside(os.path.join(HOME, ok), p) for ok in HIDDEN_OK):
-        return None  # a secret place (but still walk through e.g. ~/.hermes on the way to its code folders)
-    return p
-
-
-def project_dir(path):
-    p = os.path.realpath(path or "")
-    if os.path.isdir(p) and not why_not(p):
-        return p
-    return None
-
-
-def short(p):
-    return "~" + p[len(HOME):] if inside(p, HOME) else p
-
-
-def is_git(p):
-    return os.path.exists(os.path.join(p, ".git"))
-
-
-def browse(req):
-    p = browsable(req.get("path"))
-    if not p:
-        fail("folder not allowed")
-    dirs = []
-    try:
-        names = sorted(os.listdir(p), key=lambda n: n.lower())
-    except OSError:
-        names = []
-    for n in names:
-        full = os.path.join(p, n)
-        if n.startswith(".") and not any(inside(os.path.join(HOME, ok), os.path.realpath(full)) or
-                                         inside(os.path.realpath(full), os.path.join(HOME, ok)) for ok in HIDDEN_OK):
-            continue
-        if not os.path.isdir(full):
-            continue
-        real = os.path.realpath(full)
-        if not browsable(real):
-            continue
-        dirs.append({"name": n, "git": is_git(real), "synced": inside(real, SYNC_ROOT), "ok": not why_not(real)})
-        if len(dirs) >= 500:
-            break
-    parent = os.path.dirname(p) if p != HOME else None
-    return {"path": p, "short": short(p), "parent": parent, "ok": not why_not(p), "why": why_not(p),
-            "synced": inside(p, SYNC_ROOT), "git": is_git(p), "dirs": dirs,
-            "places": [{"name": n, "path": x} for n, x in PLACES if os.path.isdir(x)], "label": LABELS.get(p, "")}
-
-
 def default_route(home=HERMES_HOME):
-    """Hermes's own default model/provider, read from the top-level `model:` block of config.yaml
-    (no secrets live there; keys are in .env, which this never opens). `home`: a profile's folder."""
-    try:
-        text = open(os.path.join(home, "config.yaml"), encoding="utf-8").read()
-    except OSError:
-        return "", ""
-    m = re.search(r"^model:[ \t]*\n((?:[ \t]+.*\n?)+)", text, re.M)
-    if not m:
-        return "", ""
-    def field(name):
-        f = re.search(r"^[ \t]+" + name + r":[ \t]*['\"]?([^'\"\s#]+)", m.group(1), re.M)
-        return f.group(1) if f else ""
-    return field("default"), field("provider")
+    route = hermes_model.config_route(home)
+    return route.get("model", ""), route.get("provider", "")
 
 
 PROFILES_DIR = os.path.join(HERMES_HOME, "profiles")
@@ -331,8 +240,11 @@ def anthropic_models():
     return [x for *_, x in sorted(keep)]
 
 
-def list_models():
+def list_models(current_only=False):
     model, provider = default_route()
+    if current_only:
+        return {"default": {"model": model, "provider": provider}, "profiles": list_profiles(),
+                "active_profile": active_profile()}
     out = [{"model": x, "provider": "ollama-cloud", "group": "ollama"} for x in ollama_models()]
     out += [{"model": x, "provider": "omlx-local", "group": "local", "size_gb": gb} for x, gb in local_models()]
     out += [{"model": x, "provider": "anthropic", "group": "paid"} for x in anthropic_models()]
@@ -341,7 +253,7 @@ def list_models():
 
 
 def agent_env(agent):
-    """Claude and Gemini run on their own logins (the subscription), never on an API key that
+    """Claude and Antigravity run on their own logins (the subscription), never on an API key that
     happens to be in the environment."""
     env = {k: v for k, v in os.environ.items()
            if not (k.startswith("ANTHROPIC_") or k.startswith("CLAUDE") or k.startswith("SSH_"))}
@@ -356,7 +268,7 @@ def agent_env(agent):
 
 
 def agent_status():
-    out = {}
+    out = {"codex": codex_cli.status(codex_cli.executable(), agent_env("codex"))}
     if not os.path.exists(CLAUDE):
         out["claude"] = {"state": "missing"}
     else:
@@ -367,24 +279,13 @@ def agent_status():
         except Exception:
             ok = False
         out["claude"] = {"state": "ok" if ok else "login"}
-    if not os.path.exists(AGY):
-        out["gemini"] = {"state": "missing"}
-    else:
-        try:
-            r = subprocess.run([AGY, "models"], capture_output=True, text=True, timeout=30,
-                               env=agent_env("gemini"), stdin=subprocess.DEVNULL)
-            blob = (r.stdout + r.stderr).lower()
-            if "sign in" in blob or "authentication required" in blob:
-                out["gemini"] = {"state": "login"}
-            else:
-                models = []
-                for line in r.stdout.splitlines():
-                    mid, _, label = line.strip().partition("\t")
-                    if mid and not mid.startswith("claude") and " " not in mid:
-                        models.append([mid, label.strip() or mid])
-                out["gemini"] = {"state": "ok", "models": models[:40]}
-        except Exception:
-            out["gemini"] = {"state": "error"}
+        if ok:
+            out["claude"]["can_delegate"] = True
+            out["claude"].update(claude_cli.catalog(CLAUDE, agent_env("claude")))
+    agy = antigravity_cli.status(shutil.which(AGY), agent_env("gemini"))
+    if "model_list" in agy:
+        agy["models"] = agy.pop("model_list")
+    out["gemini"] = agy
     return out
 
 
@@ -532,7 +433,7 @@ def login_worker(agent):
     if agent == "gemini":
         pump(25, lambda: "login method" in buf or "Google OAuth" in buf or "Type" in buf[-400:])
         if "login method" not in buf and "Google OAuth" not in buf:
-            finish({"ok": False, "error": "主機上的 Gemini 沒有出現登入選單（可能已經登入了，按「重新檢查」看看）"})
+            finish({"ok": False, "error": "主機上的 Antigravity 沒有出現登入選單（可能已經登入了，按「重新檢查」看看）"})
         os.write(fd, b"\r")  # 1. Google OAuth
     if not pump(30, lambda: bool(find_url())):
         finish({"ok": False, "error": "主機上沒有出現登入網址：" + buf.strip()[-200:]})
@@ -576,7 +477,7 @@ def login_worker(agent):
     if re.search(r"(?i)(invalid|expired|wasn.t accepted|bad request|invalid_grant)", buf[mark:]):
         finish({"ok": False, "error": BAD_CODE})
     tail = [l.strip() for l in buf[mark:].splitlines() if l.strip()]
-    finish({"ok": False, "error": "Gemini 還是沒登入：" + (" / ".join(tail[-3:])[:240] or "沒有回應")})
+    finish({"ok": False, "error": "Antigravity 還是沒登入：" + (" / ".join(tail[-3:])[:240] or "沒有回應")})
 
 
 def agy_model(started):
@@ -603,9 +504,13 @@ WORK_STANDARD = ("你在 AgentRoom 裡替使用者做正式工作，不是快問
 def run_turn(req, agent):
     run_id = check(req.get("run_id"), r"[a-f0-9]{8,40}", "run id")
     session = check(req.get("session"), r"[A-Za-z0-9_.:-]{0,200}", "session")
-    model = check(req.get("model"), r"[A-Za-z0-9._:/@-]{0,120}", "model")
-    effort = req.get("effort") or "high"  # same default as the laptop (server/adapters.py DEFAULT_EFFORT)
-    if effort not in ("low", "medium", "high", "xhigh", "max"):
+    model_pattern = r"[A-Za-z0-9._:/@-]{0,120}" + (r"(?:\[1m\])?" if agent == "claude" else "")
+    model = check(req.get("model"), model_pattern, "model")
+    effort = req.get("effort", "" if agent == "codex" else "high")
+    allowed_efforts = ("", "low", "medium", "high", "xhigh", "max")
+    if agent == "codex":
+        allowed_efforts += ("none", "minimal", "ultra")
+    if effort not in allowed_efforts:
         fail("bad effort")
     cwd = req.get("cwd") or ""
     if agent == "hermes" and cwd.startswith("scratch:"):
@@ -633,11 +538,18 @@ def run_turn(req, agent):
         if session:
             argv += ["--resume", session]
         env = dict(os.environ, HERMES_YOLO_MODE="1")  # skip Hermes' dangerous-command approvals
+    elif agent == "codex":
+        binary = codex_cli.executable()
+        if not binary:
+            fail("Codex CLI is not installed")
+        argv = codex_cli.command(binary, session, model, effort)
+        env = agent_env("codex")
     elif agent == "claude":
         # The user wants nothing blocked (2026-12-05): full access, no approval prompts.
         argv = [CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                "--permission-mode", "bypassPermissions", "--effort", effort,
-                "--append-system-prompt", WORK_STANDARD]
+                "--permission-mode", "bypassPermissions"]
+        argv += handoff.flags(WORK_STANDARD, req.get("allow_handoff") is True)
+        argv += claude_cli.reasoning_flags(effort, req.get("ultracode"))
         if model:
             argv += ["--model", model]
         if session:
@@ -653,7 +565,7 @@ def run_turn(req, agent):
         if model:
             argv += ["--model", model]
         if not re.search(r"-(low|medium|high|xhigh|max)$", model):
-            argv += ["--effort", effort]  # a model like gemini-4-x-high already carries its effort (agy refuses both)
+            argv += ["--effort", effort or "high"]  # a model like gemini-4-x-high already carries its effort
         if session:
             argv += ["--conversation", session]
         argv += ["-p", prompt.decode("utf-8", "replace")]
@@ -667,7 +579,8 @@ def run_turn(req, agent):
     try:
         proc = subprocess.Popen(argv, cwd=cwd, start_new_session=True, env=env, stdin=stdin)  # stdout passes through
     except OSError as e:
-        fail(f"{agent} not installed on the host ({e.strerror})", 127)
+        name = "Antigravity" if agent == "gemini" else agent
+        fail(f"{name} not installed on the host ({e.strerror})", 127)
     pidfile = os.path.join(RUNS, run_id + ".pid")
     with open(pidfile, "w") as f:
         f.write(str(proc.pid))
@@ -696,7 +609,7 @@ def main():
         os.execv(HERMES, [HERMES, "--version"])
 
     if cmd == "models":
-        print(json.dumps(list_models()))
+        print(json.dumps(list_models(current_only=arg == "current")))
         return
 
     if cmd == "status":
@@ -704,7 +617,11 @@ def main():
         return
 
     if cmd == "browse":
-        print(json.dumps(browse(decode(arg)), ensure_ascii=False))
+        try:
+            listing = browse(decode(arg).get("path"), remote=True)
+        except ValueError as e:
+            fail(str(e))
+        print(json.dumps(listing, ensure_ascii=False))
         return
 
     if cmd == "mkdir":
@@ -831,14 +748,14 @@ def main():
         if sp is None:
             fail("skillpack missing: run setup_host.sh again")
         if cmd == "skills":
-            out = {a: sp.list_installed(a, HOME) for a in ("hermes", "claude", "gemini")}
+            out = {a: sp.list_installed(a, HOME) for a in ("hermes", "claude", "gemini", "codex")}
             # each Hermes profile has its own skills folder (the "/" menu follows the project's profile)
             out["hermes_profiles"] = {n: sp.list_dir(os.path.join(profile_home(n), "skills"), categories=True)
                                       for n in profile_names() if n != "default"}
             print(json.dumps(out, ensure_ascii=False))
             return
         req = decode(arg)
-        agent = check(req.get("agent"), r"claude|hermes|gemini", "agent")
+        agent = check(req.get("agent"), r"claude|hermes|gemini|codex", "agent")
         name = check(req.get("name"), sp.NAME_RE.pattern, "skill name")
         category = check(req.get("category"), r"(" + sp.CATEGORY_RE.pattern + r")?", "category")
         try:
@@ -859,7 +776,7 @@ def main():
 
     if cmd == "run":
         req = decode(arg)
-        run_turn(req, check(req.get("agent"), r"claude|hermes|gemini", "agent"))
+        run_turn(req, check(req.get("agent"), r"claude|hermes|gemini|codex", "agent"))
 
     if cmd == "chat":
         run_turn(decode(arg), "hermes")

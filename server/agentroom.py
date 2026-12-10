@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """AgentRoom service: one shared conversation per project folder; Claude, Hermes or
-Gemini can take any turn. When the user switches agents, the new agent is handed what
+Antigravity can take any turn. When the user switches agents, the new agent is handed what
 was said since it last spoke, so nobody starts from zero.
 
 Runs on the laptop inside AgentRoom.app, 127.0.0.1:8790 only.
-Claude and Gemini run on the laptop; Hermes runs on the host over SSH with a dedicated
+Claude and Antigravity run on the laptop; Hermes runs on the host over SSH with a dedicated
 key (see remote/). Projects inside ~/Documents/GitHub are Resilio-synced between the two
 machines, so Hermes works on the host's copy; each Hermes turn waits for the sync both ways.
 Projects can also be folders on the host itself (project "host": "host"): then all three agents run on the host
-through the same gate, on the host's own Claude / Gemini logins, and nothing waits for a sync.
+through the same gate, on the host's own Claude / Antigravity logins, and nothing waits for a sync.
 Data: ~/Library/Application Support/AgentRoom/
 """
 from __future__ import annotations
@@ -20,22 +20,31 @@ import os
 import queue
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from adapters import (ADAPTERS, AGENTS, CLAUDE_MODELS, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
-                      TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, hermes_remote_cmd, ssh_base)
+from adapters import (ADAPTERS, AGENTS, CLAUDE_MODELS, DEFAULT_EFFORT, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
+                      TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, hermes_remote_cmd, known_hosts_option, ssh_base)
 from syncstate import fingerprint  # noqa: E402
 import attachments as att  # noqa: E402
+import antigravity_cli
+import claude_cli
+import codex_cli
+import hermes_instances
+import handoff
+import pairing
+import project_folders as folders
 import skillpack as sp  # noqa: E402
 import urllib.error  # noqa: E402
 import urllib.request  # noqa: E402
@@ -53,6 +62,7 @@ DEFAULT_CONFIG = {
         "hermes": {"enabled": True, "bin": "hermes", "profile": "", "model": "",
                    "remote": "", "ssh_key": "~/.ssh/agentroom_host"},
         "gemini": {"enabled": True, "bin": "agy", "model": ""},
+        "codex": {"enabled": True, "bin": "codex", "model": ""},
     },
     # [local prefix, remote prefix] pairs for folders that Resilio keeps identical on both machines
     "path_map": [],
@@ -142,41 +152,55 @@ def save_agent_setting(agent: str, key: str, value):
     with LOCK:
         p = DATA / "config.json"
         user = read_json(p, {}) or {}
-        user.setdefault("agents", {}).setdefault(agent, {})[key] = value
+        ac = user.setdefault("agents", {}).setdefault(agent, {})
+        if agent in ("claude", "codex") and key == "model":
+            # Older configs shared one model across machines. Keep that host selection.
+            ac.setdefault("host_model", ac.get("model", ""))
+        ac[key] = value
         write_json(p, user)
 
 
-def model_choices(agent: str) -> list:
+def agent_status_at(agent, host):
+    st = STATUS.get(agent, {})
+    return st.get("host", {}) if host else st
+
+
+def reasoning_controls(agent, ac, host):
+    st = agent_status_at(agent, host)
+    prefix = "host_" if host else ""
+    model = ac.get(prefix + "model", ac.get("model")) or ""
+    levels = st.get("effort_levels", {}).get(model, [])
+    default = ac.get("effort", DEFAULT_EFFORT if agent == "claude" else "")
+    effort = (ac.get(prefix + "model_efforts") or {}).get(model, default)
+    if "effort_levels" in st and effort not in levels:
+        effort = ""
+    ultra = bool(st.get("supports_ultracode") and "xhigh" in levels)
+    return {"model": model, "efforts": levels, "effort": effort, "supports_ultracode": ultra,
+            "ultracode": ac.get(prefix + "ultracode") if ultra else None}
+
+
+def model_choices(agent: str, host: bool = False) -> list:
     if agent == "claude":
-        return CLAUDE_MODELS
+        return agent_status_at(agent, host).get("model_list") or CLAUDE_MODELS
     if agent == "gemini":
         return [["", "預設"]] + STATUS.get("gemini", {}).get("model_list", [])
-    if agent == "hermes":
-        st = STATUS.get("hermes", {})
-        if not st.get("model_list"):
-            return []
-        d = st.get("default_model")
-        return [["", f"預設（{d}）" if d else "預設"]] + st["model_list"]
+    if agent == "codex":
+        return [["", "使用 CLI 預設"]] + agent_status_at(agent, host).get("model_list", [])
     return []
 
 
-def model_label(agent: str, model: str) -> str:
-    for mid, label in model_choices(agent):
+def model_label(agent: str, model: str, host: bool = False) -> str:
+    for mid, label in model_choices(agent, host):
         if mid == model:
             return label
     return model
-
-
-def route_key(cfg: dict, agent: str) -> str:
-    ac = cfg["agents"].get(agent, {})
-    return f"{ac.get('provider') or ''}/{ac['model']}" if ac.get("model") else ""
 
 
 def profile_choices() -> list:
     """Hermes profiles a project can pick ("" = whichever one the host's Hermes uses by default). Each profile
     is its own agent: its own memories, persona (SOUL.md), skills and sessions. Profiles Hermes keeps for
     itself (internal sandboxes) are left out."""
-    st = STATUS.get("hermes", {})
+    st = REMOTE_HERMES
     profs = st.get("profiles") or []
     if not profs:
         return []
@@ -195,10 +219,13 @@ def profile_choices() -> list:
 
 def hermes_profile(pr: dict | None, cfg: dict) -> str:
     """The Hermes profile this project works with ("" = the host's default one)."""
+    if is_local(pr):
+        return (pr.get("hermes_profile") or "").strip()  # otherwise use the local CLI's active profile
     want = ((pr or {}).get("hermes_profile") or cfg["agents"].get("hermes", {}).get("profile") or "").strip()
     known = profile_choices()
-    if want and known and want not in [c["id"] for c in known]:
-        return ""  # removed (or made internal) on the host since it was picked
+    available = [p["id"] for p in known if remote_hermes_key(cfg, p["name"]) not in unbound_hermes(cfg)]
+    if known and want not in available:
+        return available[0] if available else ""
     return want
 
 
@@ -206,29 +233,152 @@ def profile_info(profile: str) -> dict:
     return next((c for c in profile_choices() if c["id"] == profile), {})
 
 
-def hermes_route(cfg: dict, profile: str) -> str:
-    """What a Hermes session is tied to: its profile (sessions live in each profile's own store) and model.
-    Same as route_key for the default profile, so sessions saved before profiles existed stay valid."""
-    r = route_key(cfg, "hermes")
-    return f"{profile}|{r}" if profile else r
+def remote_hermes_key(cfg, profile=""):
+    name = profile or REMOTE_HERMES.get("active_profile") or "default"
+    return f"host:{cfg['agents']['hermes'].get('remote', '')}/{name}"
+
+
+def unbound_hermes(cfg):
+    # Labels are restorable bindings. A null label permanently excludes this identity from discovery.
+    return cfg["agents"]["hermes"].get("unbound") or {}
+
+
+def hermes_targets(cfg, project, include_unbound=False):
+    """Stable, project-visible destinations. Never route a host project to the laptop."""
+    targets = {}
+    if hermes_remote(cfg, project):
+        for p in profile_choices():
+            targets[remote_hermes_key(cfg, p["name"])] = (None, p["name"])
+        targets.setdefault(remote_hermes_key(cfg), (None, REMOTE_HERMES.get("active_profile") or "default"))
+    elif not is_host(project) and not project.get("ssh_target"):
+        targets["native"] = (None, "")
+    if not is_host(project):
+        targets.update({"instance:" + key: (item, "") for key, item in LOCAL_HERMES.items()})
+    return targets if include_unbound else {k: v for k, v in targets.items() if k not in unbound_hermes(cfg)}
+
+
+def set_hermes_binding(key, bound):
+    if not isinstance(key, str) or not isinstance(bound, bool):
+        raise ValueError("請選擇要變更綁定的 Hermes。")
+    with LOCK:
+        cfg = load_config()
+        removed = dict(unbound_hermes(cfg))
+        if key in removed and removed[key] is None:
+            raise ValueError("這個 Hermes 已從 AgentRoom 永久刪除。")
+        if bound:
+            removed.pop(key, None)
+        else:
+            known = hermes_targets(cfg, {"host": "local"}, True) | hermes_targets(cfg, {"host": "host"}, True)
+            if key not in known:
+                if key in removed:
+                    return
+                raise ValueError("找不到這個 Hermes，請重新檢查。")
+            for turn in RUNNING.values():
+                if turn.nickname_key == key or (turn.caller and turn.caller.nickname_key == key):
+                    raise ValueError("這個 Hermes 正在工作，請等它完成或先停止執行。")
+            item, profile = known[key]
+            label = (item.get("name") or item["id"]) if item else (profile or "原生")
+            removed[key] = cfg["agents"]["hermes"].get("nicknames", {}).get(key) or "Hermes · " + label
+        save_agent_setting("hermes", "unbound", removed)
+
+
+def delete_hermes_binding(key):
+    with LOCK:
+        path = DATA / "config.json"
+        user = read_json(path, {})
+        settings = user.get("agents", {}).get("hermes", {})
+        removed = settings.get("unbound") or {}
+        if not isinstance(key, str) or key not in removed:
+            raise ValueError("請先解除這個 Hermes 的綁定，再永久刪除。")
+        if removed[key] is None:
+            return
+        removed[key] = None
+        (settings.get("nicknames") or {}).pop(key, None)
+        write_json(path, user)
+
+
+def set_hermes_nickname(key, raw):
+    if not isinstance(key, str) or not isinstance(raw, str):
+        raise ValueError("請輸入暱稱。")
+    name = unicodedata.normalize("NFKC", raw).strip()
+    if name and (len(name) > 32 or not re.fullmatch(r"[\w.-]+(?: [\w.-]+)*", name)):
+        raise ValueError("暱稱可用 1 到 32 個中文字、英數字、空格、底線、句點或連字號。")
+    with LOCK:
+        cfg = load_config()
+        keys = hermes_targets(cfg, {"host": "local"}) | hermes_targets(cfg, {"host": "host"})
+        if key not in keys:
+            raise ValueError("找不到這個 Hermes，請重新檢查。")
+        names = dict(cfg["agents"]["hermes"].get("nicknames") or {})
+        reserved = set(AGENTS) | {a["name"].casefold() for a in AGENTS.values()} | {n.casefold() for k, n in names.items() if k != key}
+        if name and name.casefold() in reserved:
+            raise ValueError("這個名稱已有人使用，請換一個暱稱。")
+        if name:
+            names[key] = name
+        else:
+            names.pop(key, None)
+        save_agent_setting("hermes", "nicknames", names)
+
+
+def hermes_names(cfg, project):
+    saved = cfg["agents"]["hermes"].get("nicknames") or {}
+    return {saved[k]: (k, item, profile) for k, (item, profile) in hermes_targets(cfg, project).items() if saved.get(k)}
+
+
+def addressed(text, targets):
+    """An explicit leading @name followed by a delimiter. Prefer the longest nickname."""
+    for name in sorted(targets, key=len, reverse=True):
+        match = re.match(r"@" + re.escape(name) + r"(?=$|[\s,:：，])[\s,:：，]*", text, re.I)
+        if match:
+            return targets[name], text[match.end():].strip()
+    return None, text
 
 
 def agents_payload() -> dict:
     cfg = load_config()
+    removed = unbound_hermes(cfg)
     out = {}
-    for a in ORDER:
-        st = {k: v for k, v in STATUS.get(a, {}).items() if k not in ("model_list", "profiles")}
-        chosen = route_key(cfg, a) if a == "hermes" else (cfg["agents"].get(a, {}).get("model") or "")
-        out[a] = {**AGENTS[a], **st, "model": chosen, "models": model_choices(a)}
-        if a == "hermes":
-            out[a]["profiles"] = profile_choices()
     h = hermes_remote(cfg)
-    return {"order": ORDER, "agents": out, "host": h["remote"] if h else "", "names": {"laptop": LN(), "host": HN()}}
+    nicknames = cfg["agents"]["hermes"].get("nicknames") or {}
+    def identity(key):
+        return {"nickname_key": key, "nickname": nicknames.get(key, "")}
+
+    for a in ORDER:
+        status = REMOTE_HERMES if a == "hermes" and h else STATUS.get(a, {})
+        st = {k: v for k, v in status.items() if k not in ("model_list", "profiles", "effort_levels")}
+        chosen = cfg["agents"].get(a, {}).get("model") or ""
+        out[a] = {**AGENTS[a], **st, "model": chosen, "models": model_choices(a)}
+        if a in ("claude", "codex"):
+            ac = cfg["agents"][a]
+            out[a].update(reasoning_controls(a, ac, False))
+            if "host" in st:
+                out[a]["host"] = {k: v for k, v in st["host"].items() if k not in ("model_list", "effort_levels")}
+                out[a]["host"].update(reasoning_controls(a, ac, True), models=model_choices(a, True))
+        if a == "hermes":
+            local = {**AGENTS[a], **STATUS[a], **identity("native"), "where": LN(), "profiles": [],
+                     "model": LOCAL_ROUTES.get("native", {}).get("model", "")}
+            profs = [{**p, **identity(remote_hermes_key(cfg, p["name"]))} for p in profile_choices()
+                     if remote_hermes_key(cfg, p["name"]) not in unbound_hermes(cfg)] if h else []
+            out[a].update(identity(remote_hermes_key(cfg, profs[0]["name"] if profs else "")) if h else identity("native"))
+            out[a].update(profiles=profs, local=local, model=(profs[0]["model"] if profs and profs[0]["model"]
+                          else REMOTE_HERMES.get("default_model", "")) if h else local["model"])
+    return {"order": ORDER, "agents": out, "hermes_instances": [{**item, **identity("instance:" + item["id"]),
+            "model": LOCAL_ROUTES.get("instance:" + item["id"], {}).get("model", "")} for item in hermes_instances.public(LOCAL_HERMES)
+            if "instance:" + item["id"] not in removed],
+            "unbound_hermes": {key: label for key, label in removed.items() if label is not None},
+            "deleted_hermes": [key for key, label in removed.items() if label is None],
+            "host": h["remote"] if h else "", "names": {"laptop": LN(), "host": HN()}}
 
 
-def hermes_remote(cfg: dict) -> dict | None:
+def is_local(pr: dict | None) -> bool:
+    # Unmarked projects keep the original mixed laptop/remote Hermes behavior and history.
+    return bool(pr and pr.get("host") == "local")
+
+
+def hermes_remote(cfg: dict, pr: dict | None = None) -> dict | None:
     h = cfg["agents"].get("hermes", {})
-    return h if h.get("remote") else None
+    if pr and pr.get("ssh_target") and h.get("remote") != pr["ssh_target"]:
+        return None
+    return h if h.get("remote") and not is_local(pr) else None
 
 
 def map_path(path: str, cfg: dict) -> str | None:
@@ -283,11 +433,15 @@ GATE_ERRORS = {
 }
 
 
-def gate_call(cmd: str, req=None, data: bytes | None = None, timeout: int = 30) -> bytes:
+def gate_call(cmd: str, req=None, data: bytes | None = None, timeout: int = 30, *, project=None) -> bytes:
     """One request to the host's AgentRoom gate (remote/host_gate.py) over the dedicated key."""
-    h = hermes_remote(load_config())
+    h = hermes_remote(load_config(), project)
     if not h:
-        raise GateError(f"還沒設定 {HN()} 連線（config.json 的 agents.hermes.remote）")
+        raise GateError("請先在「加入專案資料夾」配對這個專案的遠端主機。")
+    return gate_request(h, cmd, req, data, timeout)
+
+
+def gate_request(h: dict, cmd: str, req=None, data: bytes | None = None, timeout: int = 30) -> bytes:
     arg = cmd + (" " + b64(req) if req is not None else "")
     try:
         r = subprocess.run(ssh_base(h, DATA) + [arg], input=data or b"", capture_output=True,
@@ -305,38 +459,172 @@ def gate_call(cmd: str, req=None, data: bytes | None = None, timeout: int = 30) 
     return r.stdout
 
 
+def setup_public_key() -> str:
+    """Return the public part of the laptop's dedicated gate key."""
+    key = Path(load_config()["agents"]["hermes"].get("ssh_key") or "~/.ssh/agentroom_host").expanduser()
+    with LOCK:
+        key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not key.exists():
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "agentroom", "-f", str(key)],
+                           check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
+        pub = Path(str(key) + ".pub")
+        if pub.is_file():
+            line = pub.read_text().strip()
+        else:
+            line = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", str(key)], check=True, capture_output=True,
+                                  text=True, stdin=subprocess.DEVNULL, timeout=15).stdout.strip()
+    fields = line.split()
+    if len(fields) < 2 or fields[0] != "ssh-ed25519" or not re.fullmatch(r"[A-Za-z0-9+/]+=*", fields[1]):
+        raise GateError("AgentRoom 的公鑰格式有誤，請確認 SSH 金鑰設定")
+    return " ".join(fields[:2])
+
+
+def host_candidate(target: str) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}@[A-Za-z0-9][A-Za-z0-9.:-]{0,252}", target):
+        raise GateError("請填寫遠端帳號@主機位址")
+    cfg = load_config()
+    current = hermes_remote(cfg)
+    if current and current["remote"] != target:
+        raise GateError("已有另一台 SSH 主機，請使用原本的連線")
+    return {**cfg["agents"]["hermes"], "remote": target}
+
+
+def connect_host(target: str) -> None:
+    generation = HOST_GENERATION
+    candidate = host_candidate(target)
+    listing = json.loads(gate_request(candidate, "browse", {"path": "~"}))
+    if not isinstance(listing, dict) or not isinstance(listing.get("dirs"), list) or not listing.get("path"):
+        raise GateError("主機未回傳資料夾清單，請確認已安裝 AgentRoom 門衛")
+    with LOCK:
+        if generation != HOST_GENERATION:
+            raise GateError("主機綁定已變更，請重新配對。")
+        current = hermes_remote(load_config())
+        if current and current["remote"] != target:
+            raise GateError("已有另一台 SSH 主機，請使用原本的連線")
+        if not current:
+            # Before this first connection, every unmarked laptop room ran Hermes locally.
+            # Pin that behavior before enabling SSH; IDs and session files stay in place.
+            ps = projects()
+            unmarked = [pr for pr in ps if not pr.get("host") and not pr.get("ssh_target")]
+            if unmarked:
+                for pr in unmarked:
+                    pr["host"] = "local"
+                    if candidate.get("profile") and not pr.get("hermes_profile"):
+                        pr["hermes_profile"] = candidate["profile"]
+                save_projects(ps)
+            save_agent_setting("hermes", "remote", target)
+
+
+PAIR_STATE: dict = {}
+HOST_GENERATION = 0
+
+
+def disconnect_host(target):
+    global HOST_GENERATION
+    with LOCK:
+        cfg = load_config()
+        current = hermes_remote(cfg)
+        if not target or not current or current["remote"] != target:
+            raise GateError("主機綁定已變更，請重新開啟設定。")
+        if PAIR_STATE.get("state") == "working" or any(t.remote for t in RUNNING.values()):
+            raise GateError("主機正在配對或執行工作，請等候完成，或先停止執行。")
+        ps = projects()
+        for pr in ps:
+            if not is_local(pr):
+                pr.setdefault("ssh_target", target)
+        save_projects(ps)
+        if not current.get("first_remote"):
+            save_agent_setting("hermes", "first_remote", target)
+        save_agent_setting("hermes", "remote", "")
+        HOST_GENERATION += 1
+        PAIR_STATE.clear()
+        REMOTE_HERMES.clear()
+        REMOTE_HERMES["state"] = "checking"
+        for st in STATUS.values():
+            st.pop("host", None)
+        SKILL_CACHE.clear()
+        IMG_CACHE.clear()
+
+
+def begin_pairing(target: str) -> dict:
+    host_candidate(target)
+    with LOCK:
+        if PAIR_STATE.get("state") == "working":
+            if PAIR_STATE["target"] == target:
+                return dict(PAIR_STATE)
+            raise GateError("另一台主機正在配對，請先完成或取消該次 SSH 登入")
+        PAIR_STATE.update(id=uuid.uuid4().hex, target=target, state="working", error="")
+
+        def worker():
+            try:
+                pub = setup_public_key()
+                pairing.install_gate(ROOT, target, pub, known_hosts_option(DATA))
+                # Verify with the restricted key before making this host available to projects.
+                connect_host(target)
+            except Exception as e:
+                log("pairing failed", target, e)
+                with LOCK:
+                    PAIR_STATE.update(state="error", error=str(e))
+                return
+            with LOCK:
+                PAIR_STATE.update(state="ready")
+            check_agents()
+
+        threading.Thread(target=worker, daemon=True).start()
+        return dict(PAIR_STATE)
+
+
 def is_host(pr: dict) -> bool:
     return pr.get("host") == "host"
 
 
 def host_local(pr: dict, cfg: dict) -> str:
     """The laptop's synced copy of a host project folder, if Resilio keeps one."""
+    if not hermes_remote(cfg, pr):
+        return ""
     loc = to_local(pr["path"], cfg)
     return loc if loc != pr["path"] and os.path.isdir(loc) else ""
 
 
 HOST_LOGIN = {  # "{host}" = the host's name, filled in when shown
+    "codex": "請在 {host} 上執行 codex login 完成登入，回到 AgentRoom 按「重新檢查」。",
     "claude": "{host} 上的 Claude 還沒登入。點左下角 Claude 那一行的「{host} 登入」：在打開的網頁用訂閱帳號登入，"
               "把網頁顯示的授權碼貼回 AgentRoom 的登入視窗。好了再送一次。",
-    "gemini": "{host} 上的 Gemini 還沒登入。點左下角 Gemini 那一行的「{host} 登入」：在打開的網頁用 Google 帳號登入，"
+    "gemini": "{host} 上的 Antigravity 還沒登入。點左下角 Antigravity 那一行的「{host} 登入」：在打開的網頁用 Google 帳號登入，"
               "把網頁顯示的授權碼貼回 AgentRoom 的登入視窗。好了再送一次。",
 }
 
 
 def host_status(force: bool = False) -> dict:
-    """Are Claude / Gemini installed and logged in on the host (cached in STATUS[a]["host"])."""
-    if not force and all(STATUS.get(a, {}).get("host") for a in ("claude", "gemini")):
-        return {a: STATUS[a]["host"] for a in ("claude", "gemini")}
+    """Are the host CLIs installed and logged in (cached in STATUS[a]["host"])."""
+    generation = HOST_GENERATION
+    host = hermes_remote(load_config())
+    if not host:
+        return {}
+    if not force and all(STATUS.get(a, {}).get("host") for a in HOST_LOGIN):
+        return {a: STATUS[a]["host"] for a in HOST_LOGIN}
     try:
-        j = json.loads(gate_call("status", timeout=70))
+        j = json.loads(gate_request(host, "status", timeout=70))
     except Exception as e:
         log("host status failed", e)
-        return {a: STATUS.get(a, {}).get("host") or {"state": "error"} for a in ("claude", "gemini")}
+        j = {}  # the gate is unreachable; publish the current state for each agent
     out = {}
-    for a in ("claude", "gemini"):
+    for a in HOST_LOGIN:
         v = j.get(a) or {"state": "error"}
-        out[a] = {"state": v.get("state", "error")}
-        STATUS.setdefault(a, {})["host"] = out[a]
+        if a == "codex" and j and a not in j:
+            v = {"state": "error", "hint": "請在遠端資料夾選擇器按「重新配對」更新門衛"}
+        out[a] = {"state": v.get("state", "error"), "hint": v.get("hint", "")}
+        if a == "claude":
+            out[a]["can_delegate"] = v.get("can_delegate") is True
+        if a in ("claude", "codex"):
+            out[a].update({k: v[k] for k in ("model_list", "effort_levels", "supports_ultracode") if k in v})
+            if a == "codex" and v.get("state") == "ok" and "model_list" not in v:
+                out[a]["hint"] = "請在遠端資料夾選擇器按「重新配對」，更新主機的模型清單功能。"
+    with LOCK:
+        if generation != HOST_GENERATION:
+            return {}
+        for a in out:
+            STATUS.setdefault(a, {})["host"] = out[a]
     return out
 
 
@@ -344,6 +632,8 @@ IMG_CACHE: dict = {}  # (pid, path) -> (time, bytes, type): images the page show
 
 
 def host_image(pr: dict, p: str):
+    if not hermes_remote(load_config(), pr):
+        return None, None
     ext = os.path.splitext(p.split("?")[0])[1].lower()
     ctype = att.IMAGE_TYPES.get(ext)
     if not ctype:
@@ -354,7 +644,7 @@ def host_image(pr: dict, p: str):
     if hit and time.time() - hit[0] < keep:
         return hit[1], ctype
     try:
-        data = gate_call("get", {"cwd": pr["path"], "path": p}, timeout=60)
+        data = gate_call("get", {"cwd": pr["path"], "path": p}, timeout=60, project=pr)
     except GateError:
         return None, None
     if sum(len(v[1]) for v in IMG_CACHE.values()) > 80 * 1024 * 1024:
@@ -364,8 +654,8 @@ def host_image(pr: dict, p: str):
 
 
 # ------------------------------------------------------------------ skills
-# Install a skill (a folder with SKILL.md) for Claude / Gemini on this laptop, and for Hermes / Claude /
-# Gemini on the host through the gate. Reading a source "stages" its files here for half an hour, so the
+# Install a skill (a folder with SKILL.md) for Claude / Antigravity on this laptop, and for Hermes / Claude /
+# Antigravity on the host through the gate. Reading a source "stages" its files here for half an hour, so the
 # page can show what is inside before anything is written. See server/skillpack.py.
 
 SKILL_HOME = os.path.expanduser(os.environ.get("AGENTROOM_SKILLS_HOME", "~"))  # tests point this elsewhere
@@ -373,8 +663,8 @@ SKILL_BACKUPS = DATA / "skill-backups"
 SKILL_STAGE: dict = {}  # id -> {"files", "skills", "source", "t"}
 GITHUB_RE = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?"
                        r"(?:/(tree|blob)/(.+?))?/?(?:[?#].*)?$")
-AGENT_PLACES = [("laptop", "claude"), ("laptop", "gemini"), ("host", "hermes"), ("host", "claude"), ("host", "gemini")]
-GATE_OLD = "{host} 的門衛還是舊版，不會裝 skill：在 {host} 上重跑 remote/setup_host.sh 更新門衛（見 README）"
+AGENT_PLACES = [("laptop", "claude"), ("laptop", "gemini"), ("laptop", "hermes"), ("host", "hermes"), ("host", "claude"), ("host", "gemini"), ("laptop", "codex"), ("host", "codex")]
+GATE_OLD = "{host} 的門衛還是舊版，不會裝 skill：請在遠端資料夾選擇器按「重新配對」更新門衛"
 
 
 def http_get(url: str, limit: int = sp.MAX_TOTAL) -> bytes:
@@ -461,17 +751,17 @@ def stage_skills(files: dict, source: str, fallback: str) -> dict:
 
 
 def skill_places() -> list:
-    """Where skills can go: Claude / Gemini on this laptop, and Hermes / Claude / Gemini on the host."""
+    """Where skills can go: Claude / Antigravity on this laptop, and Hermes / Claude / Antigravity on the host."""
     cfg = load_config()
     host = bool(hermes_remote(cfg))
     out = []
     for where, a in AGENT_PLACES:
         if where == "host" and not host:
             continue
+        if a == "hermes" and ("native" if where == "laptop" else remote_hermes_key(cfg)) in unbound_hermes(cfg):
+            continue
         out.append({"id": f"{where}:{a}", "agent": a, "where": "host" if where == "host" else "laptop",
                     "label": f"{AGENTS[a]['name']} · {HN() if where == 'host' else LN()}"})
-    if not host:  # Hermes on this laptop
-        out.insert(2, {"id": "laptop:hermes", "agent": "hermes", "where": "laptop", "label": f"Hermes · {LN()}"})
     return out
 
 
@@ -503,15 +793,16 @@ def place_listing(place_id: str, force: bool = False) -> dict:
     except GateError as e:
         return {"skills": [], "categories": [], "error": str(e)}  # not cached: try again next time
     t = time.time()
-    for a in ("hermes", "claude", "gemini"):
+    for a in ORDER:
         SKILL_CACHE[f"host:{a}"] = (t, host.get(a) or {"skills": [], "categories": []})
     for prof, listing in (host.get("hermes_profiles") or {}).items():  # each Hermes profile's own skills
         SKILL_CACHE[f"host:hermes@{prof}"] = (t, listing)
     return (SKILL_CACHE.get(place_id) or SKILL_CACHE["host:hermes"])[1]  # an older gate: default profile's
 
 
-def skills_installed() -> dict:
-    places = skill_places()
+def skills_installed(pr=None) -> dict:
+    remote = hermes_remote(load_config(), pr)
+    places = [p for p in skill_places() if remote or p["where"] == "laptop"]
     fresh = set()
     for p in places:
         listing = place_listing(p["id"], force=p["where"] not in fresh)
@@ -522,13 +813,13 @@ def skills_installed() -> dict:
 
 
 # where each agent looks for skills inside a project folder (they win over the personal ones)
-PROJECT_SKILL_DIRS = {"claude": (".claude", "skills"), "gemini": (".agents", "skills")}
+PROJECT_SKILL_DIRS = {"codex": (".agents", "skills"), "claude": (".claude", "skills"), "gemini": (".agents", "skills")}
 
 
 def skill_place_for(agent: str, pr: dict | None) -> str:
     """The place whose skills this agent sees when it works on this project."""
     cfg = load_config()
-    host = bool(hermes_remote(cfg))
+    host = bool(hermes_remote(cfg, pr))
     if agent == "hermes":
         prof = hermes_profile(pr, cfg) if host else ""
         return f"host:hermes@{prof}" if prof and prof != "default" else "host:hermes" if host else "laptop:hermes"
@@ -537,6 +828,8 @@ def skill_place_for(agent: str, pr: dict | None) -> str:
 
 def skill_menu(agent: str, pr: dict | None) -> dict:
     """The skills one agent can use in one project, for the composer's "/" menu."""
+    if pr and is_host(pr) and not hermes_remote(load_config(), pr):
+        return {"agent": agent, "place": "", "skills": [], "error": "請先重新配對這個專案的主機。"}
     place = skill_place_for(agent, pr)
     listing = place_listing(place)
     items = {}
@@ -764,9 +1057,9 @@ def unsubscribe(pid: str, q):
 
 def who(m: dict) -> str:
     if m.get("role") == "user":
-        tgt = AGENTS.get(m.get("agent"), {}).get("name")
+        tgt = m.get("instance_name") or AGENTS.get(m.get("agent"), {}).get("name")
         return f"使用者（對 {tgt} 說）" if tgt else "使用者"
-    return AGENTS.get(m.get("agent"), {}).get("name", m.get("agent", "agent"))
+    return m.get("instance_name") or AGENTS.get(m.get("agent"), {}).get("name", m.get("agent", "agent"))
 
 
 def render_history(msgs: list, budget: int, per_msg: int, root: str = "") -> str:
@@ -790,10 +1083,14 @@ def render_history(msgs: list, budget: int, per_msg: int, root: str = "") -> str
 
 
 def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str, cfg: dict, fresh: bool,
-                 folder_note: str | None = None) -> str:
-    name = AGENTS[agent]["name"]
+                 folder_note: str | None = None, automatic: bool = False, instance_key="", instance_name="") -> str:
+    name = instance_name or AGENTS[agent]["name"]
     others = "、".join(AGENTS[a]["name"] for a in ORDER if a != agent)
-    prior = msgs[:-1]  # last one is the user's new message
+    if agent == "hermes" and instance_name:
+        others += "、其他 Hermes 實例"
+    # The last message is the current request, or the previous agent's output which
+    # is supplied explicitly in the work order/review prompt.
+    prior = msgs[:-1]
     parts = []
     if fresh:
         folder = folder_note or (
@@ -801,7 +1098,7 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
             "刪除檔案、安裝套件、對外發送或付費之前，先問使用者。\n")
         parts.append(
             "【AgentRoom 協作說明】\n"
-            f"你正在 AgentRoom 裡工作。使用者在同一段對話中可以隨時改叫 Claude、Hermes 或 Gemini 接手，這一輪輪到你（{name}）。\n"
+            f"你正在 AgentRoom 裡工作。使用者在同一段對話中可以隨時改叫 Claude、Hermes、Antigravity 或 Codex 接手，這一輪輪到你（{name}）。\n"
             + folder +
             f"對話紀錄裡 {others} 說的話與做的事是他們的，不是你的；需要時可直接看專案資料夾裡的實際檔案確認。\n"
             "要給使用者看圖片時，把圖存在專案資料夾裡，用 Markdown 圖片語法 ![說明](圖片完整路徑)，AgentRoom 會直接顯示。\n"
@@ -809,15 +1106,17 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
             "回覆使用使用者的語言。")
         history = prior
     else:
-        history = prior[st["seen"].get(agent, 0):]
+        history = prior[st["seen"].get(instance_key or agent, 0):]
     if history:
+        if not fresh and instance_name:
+            parts.append(f"本輪接手的是「{instance_name}」。以下紀錄會標示每位發言者，其他 Hermes 的回覆屬於各自的實例。")
         title = "【之前的對話紀錄】" if fresh else "【你上次回覆之後，房間裡的新對話】"
         parts.append(title + "\n" + render_history(history, cfg["context_chars"], cfg["per_message_chars"],
                                                     project["path"]))
     # A resumed session saw the work standard only on its first turn, long ago; say it again briefly.
     reminder = "" if fresh else "\n\n" + TURN_REMINDER
     if parts:
-        parts.append("【使用者現在對你說】\n" + user_text + reminder)
+        parts.append(("【AgentRoom 自動交接】\n" if automatic else "【使用者現在對你說】\n") + user_text + reminder)
         return "\n\n".join(parts)
     return user_text + reminder
 
@@ -840,12 +1139,19 @@ def child_env() -> dict:
 
 
 class Turn:
-    def __init__(self, project: dict, agent: str, text: str, files: list | None = None):
+    def __init__(self, project: dict, agent: str, text: str, files: list | None = None, phase="", assignment="", instance=None, target_profile=None):
         self.project = project
         self.pid = project["id"]
         self.agent = agent
+        self.instance = instance
+        self.key = "hermes:" + instance["id"] if instance else agent
+        self.identity = {}
+        if instance:
+            self.identity = {"instance": instance["id"], "instance_name": "Hermes · " + (instance.get("name") or instance["id"])}
         self.text = text
         self.files = files or []
+        self.phase = phase
+        self.assignment = assignment
         self.started = now_ms()
         self.proc = None
         self.stopped = False
@@ -856,26 +1162,48 @@ class Turn:
         self.folder_missing = False  # the project folder never showed up on the host
         self.cfg = load_config()
         self.host = is_host(project)  # the folder is on the host: every agent runs there
-        self.remote = hermes_remote(self.cfg) if (agent == "hermes" or self.host) else None
-        self.profile = hermes_profile(project, self.cfg) if agent == "hermes" else ""
+        if agent in ("claude", "codex"):
+            ac = self.cfg["agents"][agent]
+            ac.update(reasoning_controls(agent, ac, self.host))
+        self.remote = hermes_remote(self.cfg, project) if not instance and (agent == "hermes" or self.host) else None
+        if agent == "hermes" and not instance and not self.remote and not self.host:
+            self.identity = {"instance_name": "Hermes · 原生"}
+        self.profile = hermes_profile(project, self.cfg) if agent == "hermes" and not instance else ""
+        active_profile = REMOTE_HERMES.get("active_profile") or "default"
+        if self.remote and agent == "hermes" and target_profile and target_profile != (self.profile or active_profile):
+            self.profile = target_profile
+        self.nickname_key = ("instance:" + instance["id"] if instance else remote_hermes_key(self.cfg, self.profile)
+                             if self.remote else "native") if agent == "hermes" else ""
+        self.calls = hermes_names(self.cfg, self.project)
+        for name, (key, _, _) in self.calls.items():
+            if key == self.nickname_key:
+                self.identity["instance_name"] = name
+        self.caller = None
+        self.configured = {}
+        self.session_route = self.profile + "|" if self.profile else ""
+        if instance:
+            self.session_route = json.dumps([instance.get(k, "") for k in
+                                             ("container", "volume", "python", "home", "profile")] + ["", ""])
         if self.host:
             self.remote_path = project["path"]
         else:
             self.remote_path = map_path(project["path"], self.cfg) if self.remote else None
 
     def snapshot(self):
-        return {"agent": self.agent, "profile": self.profile, "text": self.live_text, "tools": self.tools,
+        return {**self.identity, "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
 
     def emit_text(self, s):
-        self.live_text += s
-        publish(self.pid, {"type": "delta", "text": s})
+        with LOCK:
+            self.live_text += s
+            publish(self.pid, {"type": "delta", "text": s})
 
     def emit_tool(self, t):
         if self.remote and not self.host and t.get("detail"):
             t = {**t, "detail": to_local(t["detail"], self.cfg)}
-        self.tools.append(t)
-        publish(self.pid, {"type": "tool", "tool": t})
+        with LOCK:
+            self.tools.append(t)
+            publish(self.pid, {"type": "tool", "tool": t})
 
     def wait_sync(self, toward: str):
         """Wait until Resilio has made the laptop's and the host's copies of the project identical."""
@@ -936,17 +1264,56 @@ class Turn:
     def run_once(self, cfg: dict, fresh: bool):
         msgs = messages(self.pid)
         st = state(self.pid)
-        session = None if fresh else st["sessions"].get(self.agent)
-        want = hermes_route(cfg, self.profile) if self.agent == "hermes" else ""
-        if session and self.agent == "hermes" and st.get("session_models", {}).get(self.agent, "") != want:
+        session = None if fresh else st["sessions"].get(self.key)
+        if self.agent == "hermes":
+            if self.remote:
+                remote = hermes_models(cfg["agents"]["hermes"], child_env())
+                prof = self.profile or remote.get("active_profile")
+                record = next((p for p in remote.get("profiles", []) if p["name"] == prof), None)
+                self.configured = ({"model": record["model"], "provider": record.get("provider", "")} if record and record.get("model")
+                                   else {"model": remote["default_model"], "provider": remote.get("default_provider", "")}
+                                   if remote.get("default_model") and not self.profile else {})
+                if self.configured and prof:
+                    self.configured["profile"] = prof
+            else:
+                runtime = self.instance or {**(cfg["agents"]["hermes"].get("native_gateway") or NATIVE_GATEWAY), "profile": self.profile}
+                self.configured = hermes_instances.configured_route(runtime)
+            previous = st.get("hermes_defaults", {}).get(self.key)
+            if session and self.configured and previous is None:
+                # Rooms created before model tracking still have the CLI-reported model on replies.
+                last = next((m for m in reversed(msgs) if m.get("role") == "agent" and m.get("agent") == "hermes"
+                             and m.get("instance") == (self.instance or {}).get("id") and m.get("model")), {})
+                if last and last["model"] != self.configured.get("model"):
+                    session = None
+            if session and self.configured and previous and self.configured != previous:
+                session = None
+        want = self.session_route
+        if session and self.agent == "hermes" and st.get("session_models", {}).get(self.key, "") != want:
             log(f"turn {self.pid} hermes: profile/model changed to {want or 'default'}, starting a new Hermes session")
             session = None
+        if session and self.agent == "codex":
+            # A resumed Codex thread inherits old overrides when a flag is omitted.
+            ac = cfg["agents"]["codex"]
+            previous = st.get("codex_overrides") or {}
+            if any(previous.get(key) and not ac.get(key) for key in ("model", "effort")):
+                session = None
         cmd_fn, parse_fn, raw_fn = ADAPTERS[self.agent]
-        user_text = skill_directive(self.agent, self.project, self.text) if self.text else \
-            "（使用者沒有寫字，只附了檔案，請看附件。）"
+        if self.phase and not cfg["agents"][self.agent].get("enabled", True):
+            acc = Acc(self.emit_text, self.emit_tool)
+            acc.error = f"{AGENTS[self.agent]['name']} 已在設定中關閉，自動交接已停止。"
+            return acc, session, []
+        user_text = self.text or "（使用者沒有寫字，只附了檔案，請看附件。）"
+        if self.text and not self.phase and not self.instance:
+            user_text = skill_directive(self.agent, self.project, self.text)
         if self.files:
             visible = not (self.remote and not self.remote_path)
             user_text += "\n\n" + att.prompt_note(self.files, self.project["path"], self.agent, visible)
+        if not self.phase:
+            handles = ["@" + name for name, (key, _, _) in self.calls.items() if key != self.nickname_key]
+            if handles:
+                user_text += ("\n\n【AgentRoom 點名】這個專案可以呼叫：" + "、".join(handles) +
+                              "。若本次使用者請你協作，你可以在最終答覆第一行單獨寫 @暱稱，第二行開始寫要交辦的工作。"
+                              "AgentRoom 會交給對方，再將結果交回你。普通提及、引文和工具輸出不會派工。")
         if self.host:
             acc = Acc(self.emit_text, self.emit_tool)
             if self.agent in HOST_LOGIN:
@@ -955,16 +1322,21 @@ class Turn:
                     ns = host_status(force=True).get(self.agent, {}).get("state")
                 if ns != "ok":
                     acc.error = (HOST_LOGIN[self.agent].format(host=HN()) if ns == "login" else
+                                 f"{HN()} 已安裝 Antigravity 桌面版，還需要安裝 CLI（agy）。" if ns == "cli_missing" else
                                  f"{HN()} 上沒有安裝 {AGENTS[self.agent]['name']}。" if ns == "missing" else
-                                 f"查不到 {HN()} 上 {AGENTS[self.agent]['name']} 的狀態（{HN()} 可能連不上），等一下再試。")
+                                 f"查不到 {HN()} 上 {AGENTS[self.agent]['name']} 的狀態（請確認連線或重新配對），等一下再試。")
                     return acc, session, []
-            prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None)
+            prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None, automatic=bool(self.phase))
             ac = cfg["agents"].get(self.agent, {})
             model = ac.get("model") or ""
             req = {"agent": self.agent, "cwd": self.project["path"], "session": session or "",
                    "run_id": self.run_id, "model": model, "effort": ac.get("effort") or ""}
+            if self.agent == "claude":
+                req["allow_handoff"] = not self.phase
+            if self.agent == "claude" and isinstance(ac.get("ultracode"), bool):
+                req["ultracode"] = ac["ultracode"]
             if self.agent == "hermes":
-                req.update(profile=self.profile, provider=(ac.get("provider") or "") if model else "")
+                req.update(profile=self.profile, model="", provider="")
             argv, stdin_text = ssh_base(self.remote, DATA) + ["run " + b64(req)], prompt
         elif self.remote:
             note = None
@@ -977,24 +1349,48 @@ class Turn:
             argv, stdin_text = hermes_remote_cmd({**self.remote, "profile": self.profile}, prompt, session,
                                                  self.remote_path or "scratch:" + self.pid, self.run_id, DATA)
         else:
-            prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None)
+            prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None,
+                                  automatic=bool(self.phase), instance_key=self.key,
+                                  instance_name=self.identity.get("instance_name", ""))
             ac = dict(cfg["agents"].get(self.agent, {}))
+            if self.agent == "claude":
+                ac["allow_handoff"] = not self.phase
             if self.agent == "hermes":
                 ac["profile"] = self.profile
-            argv, stdin_text = cmd_fn(ac, prompt, session, self.project["path"])
+            runtime = self.instance
+            if self.agent == "hermes" and not runtime:
+                runtime = ac.get("native_gateway") or NATIVE_GATEWAY
+                if runtime:
+                    runtime = {**runtime, "profile": self.profile}
+            if runtime:
+                try:
+                    argv, stdin_text = hermes_instances.gateway_command(runtime, prompt, session, self.project["path"], child_env())
+                except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+                    acc = Acc(self.emit_text, self.emit_tool)
+                    acc.error = str(e)
+                    return acc, session, []
+            else:
+                argv, stdin_text = cmd_fn(ac, prompt, session, self.project["path"])
         acc = Acc(self.emit_text, self.emit_tool)
         stderr_tail = []
         log(f"turn {self.pid} {self.agent} resume={bool(session)} prompt_chars={len(prompt)}"
             + (f" profile={self.profile}" if self.profile else ""))
         try:
-            self.proc = subprocess.Popen(
-                argv, cwd=str(Path.home()) if self.host else self.project["path"], env=child_env(),
-                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, encoding="utf-8", errors="replace", bufsize=1, start_new_session=True)
+            with LOCK:
+                if self.stopped:
+                    return acc, session, stderr_tail
+                self.proc = subprocess.Popen(
+                    argv, cwd=str(Path.home()) if self.host else self.project["path"], env=child_env(),
+                    stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, encoding="utf-8", errors="replace", bufsize=1, start_new_session=True)
         except FileNotFoundError:
-            acc.error = f"找不到 {argv[0]} 這個指令，{AGENTS[self.agent]['name']} 可能沒安裝。"
+            acc.error = (antigravity_cli.unavailable()["hint"] if self.agent == "gemini" and not self.host
+                         else f"找不到 {argv[0]} 這個指令，{AGENTS[self.agent]['name']} 可能沒安裝。")
             return acc, session, stderr_tail
+
+        if self.stopped:  # stop may arrive while Popen is starting the process
+            self.stop()
 
         def feed():
             try:
@@ -1060,6 +1456,12 @@ class Turn:
                 except Exception as e:  # never let one odd event kill the turn
                     log("parse error", self.agent, e)
         self.proc.wait()
+        handoff_attempted = acc.delegation or acc.handoff_requests or acc.handoff_rejected
+        if (self.phase or handoff_attempted) and not self.stopped and not acc.error:
+            if self.proc.returncode or not acc.completed:
+                acc.error = f"{AGENTS[self.agent]['name']} 未正常完成，自動交接已停止。"
+            elif handoff_attempted and not acc.delegation:
+                acc.error = "Claude 的委派工具沒有回報成功，自動交接已停止。"
         got_output.set()  # let the guard thread finish
         te.join(timeout=2)
         if raw_log:
@@ -1091,8 +1493,8 @@ class Turn:
             log(f"turn {self.pid} {self.agent}: session gone, starting fresh")
             with LOCK:
                 st = state(self.pid)
-                st["sessions"].pop(self.agent, None)
-                st["seen"].pop(self.agent, None)
+                st["sessions"].pop(self.key, None)
+                st["seen"].pop(self.key, None)
                 save_state(self.pid, st)
             acc, session, _ = self.run_once(cfg, fresh=True)
 
@@ -1111,46 +1513,140 @@ class Turn:
             text = to_local(text, cfg)
         msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": self.agent,
                "text": (text or "").strip(), "tools": self.tools, "ms": now_ms() - self.started}
-        chosen = cfg["agents"].get(self.agent, {}).get("model") or ""
+        chosen = self.configured.get("model", "") if self.agent == "hermes" else cfg["agents"].get(self.agent, {}).get("model") or ""
         if self.agent == "gemini" and not acc.model and not self.host:
             acc.model = gemini_model_from_log(self.started / 1000)
-        if self.agent == "hermes" and not acc.model:  # Hermes doesn't say; it ran what it was told to
-            acc.model = (chosen or profile_info(self.profile).get("model")
-                         or STATUS.get("hermes", {}).get("default_model", ""))
         if self.profile:
             msg["profile"] = self.profile
         # what the agent says it ran on beats the menu's short name ("claude-opus-5-5" over "Opus")
         if acc.model or chosen:
-            msg["model"] = acc.model or model_label(self.agent, chosen)
-        if self.stopped:
-            msg["stopped"] = True
+            msg["model"] = acc.model or model_label(self.agent, chosen, self.host)
         if acc.error and not self.stopped:
             msg["error"] = str(acc.error)[:2000]
+        if self.phase and not msg["text"] and not msg.get("error"):
+            msg["error"] = f"{AGENTS[self.agent]['name']} 沒有回傳結果，自動交接已停止。"
+        return msg, acc
+
+    def followup(self, msg, assignment, completed):
+        if self.stopped or msg.get("error"):
+            return None
+        if self.phase == "nickname_work" and self.caller:
+            if not completed:
+                msg["error"] = "Hermes 未確認工作完成，自動交接已停止。"
+                return None
+            source = self.caller
+            task = (f"【原始需求】\n{self.user_msg['text']}\n\n【你交辦的工作】\n{self.assignment}"
+                    f"\n\n【{self.identity.get('instance_name', 'Hermes')} 的回覆】\n{msg['text']}\n\n請檢查結果並回覆使用者。")
+            review = Turn(self.project, source.agent, task, self.files, "nickname_review",
+                          self.assignment, source.instance, source.configured.get("profile") or source.profile)
+            review.user_msg = self.user_msg
+            return review
+        if not self.phase and not assignment and completed:
+            first, newline, task = msg["text"].partition("\n")
+            if newline and first.startswith("@") and handoff.valid_task(task):
+                for name, (key, instance, profile) in self.calls.items():
+                    if first.strip().casefold() != "@" + name.casefold() or key == self.nickname_key:
+                        continue
+                    current = hermes_names(load_config(), self.project).get(name)
+                    if not current or current[0] != key or (current[1] and current[1].get("state") != "ok"):
+                        msg["error"] = "點名的 Hermes 已改名或離線，請重新選擇。"
+                        return None
+                    receiver = Turn(self.project, "hermes", task.strip(), self.files, "nickname_work",
+                                    task.strip(), current[1], profile)
+                    receiver.user_msg, receiver.caller = self.user_msg, self
+                    msg.update(phase="nickname_call", assignment=task.strip())
+                    return receiver
+        if self.agent == "claude" and not self.phase and assignment:
+            agent, phase = "codex", "execute"
+            instruction = "執行 Claude 的委派，完成後回報實際變更、驗證結果和未完成事項，供 Claude 驗收。"
+            msg["phase"] = "delegate"
+            msg["assignment"] = assignment
+        elif self.phase == "execute":
+            agent, phase, assignment = "claude", "review", self.assignment
+            instruction = ("請對照原需求與委派驗收 Codex 的成果。獨立查看實際檔案與變更，必要時執行驗證，"
+                           "再向使用者說明通過項目、缺失與未驗證之處。這是最後的驗收回合。"
+                           "\n\n【Codex 執行結果】\n" + msg["text"])
+        else:
+            return None
+        task = (f"【原始需求】\n{self.user_msg['text']}\n\n【Claude 委派給 Codex 的工作】\n{assignment}"
+                f"\n\n【本輪任務】\n{instruction}")
+        following = Turn(self.project, agent, task, self.files, phase, assignment)
+        following.user_msg = self.user_msg
+        return following
+
+    def finish(self, msg, acc):
         with LOCK:
+            if self.stopped:
+                msg.pop("error", None)
+                msg["stopped"] = True
+            if self.phase:
+                msg["phase"] = self.phase
+            msg.update(self.identity)
+            following = self.followup(msg, acc.delegation, acc.completed and self.proc and self.proc.returncode == 0)
+            if msg.get("phase"):
+                msg["request_id"] = self.user_msg["id"]
             append_message(self.pid, msg)
-            record_activity(self.pid, msg)
             st = state(self.pid)
             # Only keep the session / count the hand-over as delivered if the agent actually got to work.
             worked = not (acc.error and not acc.activity)
             if acc.session_id and worked:
-                st["sessions"][self.agent] = acc.session_id
-                st.setdefault("session_models", {})[self.agent] = (hermes_route(cfg, self.profile)
-                                                                  if self.agent == "hermes" else "")
-            if st["sessions"].get(self.agent) and worked:
-                st["seen"][self.agent] = len(messages(self.pid))
+                st["sessions"][self.key] = acc.session_id
+                if self.agent == "hermes" and self.configured:
+                    st.setdefault("hermes_defaults", {})[self.key] = self.configured
+                if self.agent == "codex":
+                    st["codex_overrides"] = {key: self.cfg["agents"]["codex"].get(key) for key in ("model", "effort")}
+                st.setdefault("session_models", {})[self.key] = self.session_route
+            if st["sessions"].get(self.key) and worked:
+                st["seen"][self.key] = len(messages(self.pid))
             save_state(self.pid, st)
-            RUNNING.pop(self.pid, None)
-        touch_project(self.pid)
-        publish(self.pid, {"type": "turn_end", "message": msg})
-        log(f"turn {self.pid} {self.agent} done ms={msg['ms']} error={bool(msg.get('error'))} stopped={self.stopped}")
+            touch_project(self.pid)
+            if following:
+                RUNNING[self.pid] = following
+            else:
+                RUNNING.pop(self.pid, None)
+                record_activity(self.pid, msg)
+            publish(self.pid, {"type": "turn_end", "message": msg, "next": following.snapshot() if following else None})
+        return following
 
 
-def start_turn(project: dict, agent: str, text: str, files: list | None = None):
+def start_turn(project: dict, agent: str, text: str, files: list | None = None, instance_id="", mention=""):
     with LOCK:
         if project["id"] in RUNNING:
             return None, "這個專案裡還有 agent 在工作，等它做完或按停止。"
-        t = Turn(project, agent, text, files)
+        target_profile = None
+        project = find_project(project["id"]) or project
+        cfg = load_config()
+        if is_host(project) and not hermes_remote(cfg, project):
+            return None, "請先重新配對這個專案的遠端主機。"
+        aliases = hermes_names(cfg, project)
+        if mention:
+            target = next((v for n, v in aliases.items() if isinstance(mention, str) and n.casefold() == mention.casefold()), None)
+            if not target:
+                return None, "這個暱稱已變更或不在目前專案，請重新選擇。"
+        else:
+            target, text = addressed(text, aliases)
+            if not target:
+                all_names = cfg["agents"]["hermes"].get("nicknames", {})
+                unavailable, _ = addressed(text, {name: key for key, name in all_names.items()})
+                if unavailable:
+                    return None, "這個 Hermes 尚未綁定，或屬於另一台機器。"
+        if target:
+            _, item, target_profile = target
+            instance_id, agent = item["id"] if item else "", "hermes"
+            if not text and not files:
+                return None, "請在暱稱後面輸入訊息。"
+        instance = None
+        if instance_id:
+            if agent != "hermes" or is_host(project) or not isinstance(instance_id, str):
+                return None, "請在這台 Mac 的專案中選取本機 Hermes。"
+            instance = LOCAL_HERMES.get(instance_id)
+            if not instance or instance.get("state") != "ok":
+                return None, "這個 Hermes 目前無法使用，請重新檢查。"
+        t = Turn(project, agent, text, files, instance=instance, target_profile=target_profile)
+        if agent == "hermes" and t.nickname_key not in hermes_targets(cfg, project):
+            return None, "這個 Hermes 尚未綁定，請重新綁定或選擇其他 agent。"
         user_msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "user", "agent": agent, "text": text}
+        user_msg.update(t.identity)
         if t.profile:
             user_msg["profile"] = t.profile
         if files:
@@ -1161,17 +1657,22 @@ def start_turn(project: dict, agent: str, text: str, files: list | None = None):
     publish(project["id"], {"type": "turn_start", "agent": agent, "message": user_msg, "started": t.started})
 
     def runner():
+        turn = t
         try:
-            t.run()
-        except Exception as e:  # last resort: record the failure instead of leaving the room stuck
-            log("turn crashed", e)
-            msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": agent,
-                   "text": t.live_text.strip(), "tools": t.tools, "error": f"AgentRoom 內部錯誤：{e}"}
+            while turn:
+                try:
+                    msg, acc = turn.run()
+                except Exception as e:
+                    log("turn crashed", e)
+                    acc = Acc(turn.emit_text, turn.emit_tool)
+                    acc.error = str(e)
+                    msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": turn.agent,
+                           "text": turn.live_text.strip(), "tools": turn.tools, "error": f"AgentRoom 內部錯誤：{e}"}
+                turn = turn.finish(msg, acc)
+        finally:
             with LOCK:
-                append_message(project["id"], msg)
-                record_activity(project["id"], msg)
-                RUNNING.pop(project["id"], None)
-            publish(project["id"], {"type": "turn_end", "message": msg})
+                if turn and RUNNING.get(t.pid) is turn:
+                    RUNNING.pop(t.pid)
 
     threading.Thread(target=runner, daemon=True).start()
     return user_msg, None
@@ -1179,95 +1680,157 @@ def start_turn(project: dict, agent: str, text: str, files: list | None = None):
 
 # ------------------------------------------------------------------ agent status
 
+LOCAL_ROUTES = {}
+HERMES_REFRESH_LOCK = threading.Lock()
+LOCAL_HERMES = {}
+NATIVE_GATEWAY = {}
 STATUS = {a: {"state": "checking", "hint": ""} for a in ORDER}
+REMOTE_HERMES = {"state": "checking"}
 PROFILE_NAME = r"[a-z0-9][a-z0-9_-]{0,39}"  # same as remote/host_gate.py
 
 
 def hermes_models(ac: dict, env: dict) -> dict:
-    """The models the host's gate says Hermes may switch to (see remote/host_gate.py list_models)."""
+    """Read defaults and profile identities from both current and older SSH gates."""
     try:
-        out = subprocess.run(ssh_base(ac, DATA) + ["models"], env=env, capture_output=True, text=True,
+        out = subprocess.run(ssh_base(ac, DATA) + ["models current"], env=env, capture_output=True, text=True,
                              timeout=25, stdin=subprocess.DEVNULL)
         j = json.loads(out.stdout)
-        items = []
-        for m in j.get("models", []):
-            g, name = m.get("group"), m["model"]
-            label = (f"{HN()} 本機 · {name}（{m['size_gb']} GB）" if g == "local" and m.get("size_gb")
-                     else f"{HN()} 本機 · {name}" if g == "local"
-                     else f"Anthropic 付費 · {name}" if g == "paid" else f"Ollama · {name}")
-            items.append([f"{m.get('provider', '')}/{name}", label])  # choice id = provider/model
         profs = [x for x in j.get("profiles") or [] if isinstance(x, dict) and re.fullmatch(PROFILE_NAME, str(x.get("name")))]
-        return {"default_model": j.get("default", {}).get("model", ""), "model_list": items,
+        return {"default_model": j.get("default", {}).get("model", ""), "default_provider": j.get("default", {}).get("provider", ""),
                 "profiles": profs, "active_profile": j.get("active_profile") or "default"}
     except Exception:
-        old = STATUS.get("hermes", {})  # keep the last list if the host didn't answer this time
-        return {k: old[k] for k in ("default_model", "model_list", "profiles", "active_profile") if k in old}
+        return {"default_model": "", "default_provider": "", "profiles": [], "active_profile": ""}
 
 
-def check_agents():
+def refresh_hermes_models(cfg, include_remote):
+    global LOCAL_ROUTES
+    with HERMES_REFRESH_LOCK:
+        ac = cfg["agents"]["hermes"]
+        runtimes = {"native": ac.get("native_gateway") or NATIVE_GATEWAY or {}}
+        runtimes.update({"instance:" + k: v for k, v in LOCAL_HERMES.items() if v.get("state") == "ok"})
+        LOCAL_ROUTES = {key: hermes_instances.configured_route(runtime) for key, runtime in runtimes.items()
+                        if key not in unbound_hermes(cfg)}
+        if include_remote and hermes_remote(cfg):
+            update_remote_hermes(ac, hermes_models(ac, child_env()))
+
+
+def update_remote_hermes(ac, values):
+    with LOCK:
+        if ac.get("remote") == (hermes_remote(load_config()) or {}).get("remote"):
+            REMOTE_HERMES.update(values)
+
+
+CLAUDE_CHECK_LOCK = threading.Lock()
+
+
+def local_claude_binary(env):
+    name = load_config()["agents"]["claude"].get("bin") or "claude"
+    return shutil.which(name, path=env["PATH"])
+
+
+def claude_auth_status(binary, env):
+    if not binary:
+        return {"state": "missing", "hint": "找不到已設定的 Claude CLI"}
+    try:
+        result = subprocess.run([binary, "auth", "status", "--json"], env=env, cwd=Path.home(),
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        status = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        status = None
+    if isinstance(status, dict):
+        if status.get("loggedIn") is True and result.returncode == 0:
+            return {"state": "ok"}
+        if status.get("loggedIn") is False and result.returncode in (0, 1):
+            return {"state": "login", "hint": f"在終端機執行 {shlex.quote(binary)} auth login"}
+    return {"state": "error", "hint": "無法讀取 Claude CLI 登入狀態，請按「重新檢查」。"}
+
+
+def refresh_local_claude():
+    # Publish immediately, including during a full refresh. A slower check of another CLI
+    # must not overwrite the result of an intervening login.
+    with CLAUDE_CHECK_LOCK:
+        if any(t.agent == "claude" and not t.remote for t in list(RUNNING.values())):
+            return
+        if load_config()["agents"]["claude"].get("enabled", True):
+            env = child_env()
+            binary = local_claude_binary(env)
+            result = claude_auth_status(binary, env)
+            if result["state"] == "ok":
+                result.update(claude_cli.catalog(binary, env))
+        else:
+            result = {"state": "off", "hint": "已在設定中關閉"}
+        STATUS["claude"].update({"hint": "", **result})
+
+
+def check_agents(include_remote=True):
     cfg = load_config()
     env = child_env()
+    global LOCAL_HERMES, NATIVE_GATEWAY
+    LOCAL_HERMES = hermes_instances.discover(cfg["agents"]["hermes"], env)
     res = {}
     for a in ORDER:
-        ac = cfg["agents"].get(a, {})
-        if any(t.agent == a for t in list(RUNNING.values())):
-            continue  # don't start a second copy of a CLI that is working right now; keep the last status
-        if a == "hermes" and ac.get("remote") and ac.get("enabled", True):
-            try:
-                out = subprocess.run(ssh_base(ac, DATA) + ["version"], env=env, capture_output=True, text=True,
-                                     timeout=25, stdin=subprocess.DEVNULL)
-                if out.returncode == 0 and "Hermes" in out.stdout:
-                    res[a] = {"state": "ok", "where": HN(), **hermes_models(ac, env)}
-                else:
-                    tail = (out.stderr or out.stdout).strip().splitlines()[-1:] or [""]
-                    res[a] = {"state": "error", "where": HN(), "hint": f"連不到 {HN()} 上的 Hermes：" + tail[0][:160]}
-            except subprocess.TimeoutExpired:
-                res[a] = {"state": "error", "where": HN(), "hint": f"連 {HN()} 逾時"}
+        if a == "claude":
+            refresh_local_claude()
             continue
-        binname = ac.get("bin") or {"claude": "claude", "hermes": "hermes", "gemini": "agy"}[a]
-        path = shutil.which(binname, path=env["PATH"])
+        ac = cfg["agents"].get(a, {})
+        if any(t.agent == a and not t.remote for t in list(RUNNING.values())):
+            continue  # don't start a second copy of a CLI that is working right now; keep the last status
+        binname = ac.get("bin") or ("agy" if a == "gemini" else a)
         if not ac.get("enabled", True):
             res[a] = {"state": "off", "hint": "已在設定中關閉"}
             continue
+        if a == "codex":
+            res[a] = codex_cli.status(codex_cli.executable(binname, env["PATH"]), env)
+            continue
+        path = shutil.which(binname, path=env["PATH"])
+        if a == "gemini":
+            res[a] = antigravity_cli.status(path, env)
+            continue
+        if a == "hermes":
+            if "native" in unbound_hermes(cfg):
+                res[a] = {"state": "off", "hint": "已解除綁定"}
+                continue
+            NATIVE_GATEWAY = hermes_instances.native_gateway(path, ac.get("native_gateway"))
+            if NATIVE_GATEWAY:
+                res[a] = {"state": "ok"}
+                continue
+            if ac.get("native_gateway"):
+                res[a] = {"state": "error", "hint": "無法載入原生 Hermes，請確認安裝路徑和資料夾存取權。"}
+                continue
         if not path:
             res[a] = {"state": "missing", "hint": f"沒有安裝 {binname}"}
             continue
         try:
-            if a == "claude":
-                out = subprocess.run([path, "auth", "status"], env=env, capture_output=True, text=True, timeout=20)
-                try:
-                    ok = bool(json.loads(out.stdout).get("loggedIn"))
-                except Exception:
-                    ok = False
-                res[a] = {"state": "ok"} if ok else {
-                    "state": "login", "hint": "在終端機執行 claude，輸入 /login 用訂閱帳號登入", "cmd": "claude"}
-            elif a == "gemini":
-                out = subprocess.run([path, "models"], env=env, capture_output=True, text=True, timeout=25,
-                                     stdin=subprocess.DEVNULL)
-                blob = out.stdout + out.stderr
-                if "sign in" in blob.lower() or "authentication required" in blob.lower():
-                    res[a] = {"state": "login", "hint": "在終端機執行 agy，用 Google 帳號登入", "cmd": "agy"}
-                else:
-                    models = []
-                    for line in out.stdout.splitlines():
-                        mid, _, label = line.strip().partition("\t")
-                        # keep Gemini's own models; agy also offers Claude, which has its own button here
-                        if mid and not mid.startswith("claude") and " " not in mid:
-                            models.append([mid, label.strip() or mid])
-                    res[a] = {"state": "ok", "model_list": models[:40]}
-            else:
-                out = subprocess.run([path, "--version"], env=env, capture_output=True, text=True, timeout=20)
-                res[a] = {"state": "ok"} if out.returncode == 0 else {"state": "error", "hint": out.stderr[-200:]}
+            out = subprocess.run([path, "--version"], env=env, capture_output=True, text=True, timeout=20)
+            res[a] = {"state": "ok"} if out.returncode == 0 else {"state": "error", "hint": out.stderr[-200:]}
         except subprocess.TimeoutExpired:
             res[a] = {"state": "error", "hint": "檢查逾時"}
         except Exception as e:
             res[a] = {"state": "error", "hint": str(e)[:200]}
-    for a in ("claude", "gemini"):
-        if a in res and STATUS.get(a, {}).get("host"):
-            res[a]["host"] = STATUS[a]["host"]
-    STATUS.update(res)
+    with LOCK:
+        for a in HOST_LOGIN:
+            if a in res and STATUS.get(a, {}).get("host"):
+                res[a]["host"] = STATUS[a]["host"]
+        STATUS.update(res)
+    refresh_hermes_models(cfg, include_remote)
+    if not include_remote or not hermes_remote(cfg):
+        return
+    ac = cfg["agents"]["hermes"]
+    if not ac.get("enabled", True):
+        update_remote_hermes(ac, {"state": "off", "hint": "已在設定中關閉"})
+    elif not any(t.remote and t.agent == "hermes" for t in list(RUNNING.values())):
+        try:
+            out = subprocess.run(ssh_base(ac, DATA) + ["version"], env=env, capture_output=True, text=True,
+                                 timeout=25, stdin=subprocess.DEVNULL)
+            if out.returncode == 0 and "Hermes" in out.stdout:
+                update_remote_hermes(ac, {"state": "ok", "where": HN(), "hint": ""})
+            else:
+                tail = (out.stderr or out.stdout).strip().splitlines()[-1:] or [""]
+                update_remote_hermes(ac, {"state": "error", "where": HN(), "hint": f"連不到 {HN()} 上的 Hermes：" + tail[0][:160]})
+        except (OSError, subprocess.TimeoutExpired) as e:
+            update_remote_hermes(ac, {"state": "error", "where": HN(), "hint": str(e)[:200]})
     host_busy = any(t.host and t.agent in HOST_LOGIN for t in list(RUNNING.values()))
-    if hermes_remote(cfg) and not host_busy:
+    if not host_busy:
         host_status(force=True)
 
 
@@ -1385,22 +1948,63 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(agents_payload())
         if p == ["names"] and method == "POST":
             return self.send_json(save_names(self.body_json()))
+        if p == ["agents", "hermes", "refresh"] and method == "POST":
+            pr = find_project((qs.get("pid") or [""])[0])
+            refresh_hermes_models(load_config(), not is_local(pr))
+            return self.send_json(agents_payload())
+        if p == ["agents", "hermes", "nickname"] and method == "POST":
+            body = self.body_json()
+            try:
+                set_hermes_nickname(body.get("key"), body.get("nickname"))
+            except ValueError as e:
+                return self.send_json({"error": str(e)}, 400)
+            return self.send_json(agents_payload())
+        if p == ["agents", "hermes", "binding"] and method in ("POST", "DELETE"):
+            body = self.body_json()
+            try:
+                if method == "DELETE":
+                    delete_hermes_binding(body.get("key"))
+                else:
+                    set_hermes_binding(body.get("key"), body.get("bound"))
+            except ValueError as e:
+                return self.send_json({"error": str(e)}, 400)
+            return self.send_json(agents_payload())
+        if p == ["agents", "claude", "refresh"] and method == "POST":
+            refresh_local_claude()
+            return self.send_json(agents_payload())
         if p == ["agents", "refresh"] and method == "POST":
-            check_agents()
+            check_agents(include_remote=not is_local(find_project((qs.get("pid") or [""])[0])))
+            return self.send_json(agents_payload())
+        if len(p) == 3 and p[0] == "agents" and p[1] in ("codex", "claude") and p[2] in ("effort", "ultracode") and method == "POST":
+            agent, setting = p[1:]
+            body = self.body_json()
+            host = body.get("host") == "host"
+            prefix = "host_" if host else ""
+            with LOCK:
+                ac = load_config()["agents"][agent]
+                controls = reasoning_controls(agent, ac, host)
+                if controls["model"] != body.get("model"):
+                    return self.send_json({"error": "模型已變更，請重新選擇。"}, 409)
+                value = body.get(setting)
+                if setting == "effort" and isinstance(value, str) and (value == "" or value in controls["efforts"]):
+                    key = prefix + "model_efforts"
+                    save_agent_setting(agent, key, {**(ac.get(key) or {}), controls["model"]: value})
+                elif setting == "ultracode" and controls["supports_ultracode"] and (value is None or isinstance(value, bool)):
+                    save_agent_setting(agent, prefix + setting, value)
+                else:
+                    return self.send_json({"error": "目前的模型不支援這個設定。"}, 400)
             return self.send_json(agents_payload())
         if len(p) == 3 and p[0] == "agents" and p[2] == "model" and method == "POST":
             a = p[1]
-            model = (self.body_json().get("model") or "").strip()
-            if a not in AGENTS or not model_choices(a):
+            body = self.body_json()
+            model = (body.get("model") or "").strip()
+            host = a in ("claude", "codex") and body.get("host") == "host"
+            choices = model_choices(a, host)
+            if a not in AGENTS or not choices:
                 return self.send_json({"error": "這個 agent 不能在這裡選模型"}, 400)
-            if model not in [m for m, _ in model_choices(a)]:
+            if model not in [m for m, _ in choices]:
                 return self.send_json({"error": "沒有這個模型"}, 400)
-            if a == "hermes":  # the choice is "provider/model"; Hermes is told both
-                prov, _, name = model.partition("/")
-                save_agent_setting(a, "provider", prov if model else "")
-                save_agent_setting(a, "model", name if model else "")
-            else:
-                save_agent_setting(a, "model", model)
+            save_agent_setting(a, "host_model" if host else "model", model)
             log(f"model {a} -> {model or 'default'}")
             return self.send_json(agents_payload())
 
@@ -1415,6 +2019,36 @@ class Handler(BaseHTTPRequestHandler):
                               "started": RUNNING[x["id"]].started if x["id"] in RUNNING else None}
                              for x in ps],
                 "agents": {a: AGENTS[a] for a in ORDER}})
+        if p == ["host", "setup", "pair"] and method == "GET":
+            with LOCK:
+                status = dict(PAIR_STATE)
+            return self.send_json(status)
+        if p[:2] == ["host", "setup"] and method == "POST":
+            b = self.body_json()
+            try:
+                if p[2:] == ["disconnect"]:
+                    if self.client_address[0] not in ("127.0.0.1", "::1"):
+                        return self.send_json({"error": "請在筆電上解除遠端主機綁定。"}, 403)
+                    disconnect_host(b.get("target"))
+                    return self.send_json(agents_payload())
+                if p[2:] == ["pair"]:
+                    if self.client_address[0] not in ("127.0.0.1", "::1"):
+                        return self.send_json({"error": "請在筆電上開啟 AgentRoom 進行配對"}, 403)
+                    return self.send_json(begin_pairing(str(b.get("target") or "").strip()))
+                if p[2:] == ["key"]:
+                    return self.send_json({"public_key": setup_public_key()})
+                if p[2:] == ["connect"]:
+                    target = str(b.get("target") or "").strip()
+                    connect_host(target)
+                    threading.Thread(target=check_agents, daemon=True).start()
+                    return self.send_json({"host": target})
+            except (GateError, OSError, ValueError, subprocess.SubprocessError) as e:
+                return self.send_json({"error": str(e)}, 400)
+        if p == ["local", "browse"] and method == "GET":
+            try:
+                return self.send_json(folders.browse((qs.get("path") or ["~"])[0]))
+            except ValueError:
+                return self.send_json({"error": "無法瀏覽這個資料夾"}, 400)
         if p == ["host", "browse"] and method == "GET":
             try:
                 return self.send_json(json.loads(gate_call("browse", {"path": (qs.get("path") or ["~"])[0]})))
@@ -1427,7 +2061,7 @@ class Handler(BaseHTTPRequestHandler):
                                                                      "name": b.get("name") or ""})))
             except GateError as e:
                 return self.send_json({"error": str(e)}, 400)
-        if len(p) == 4 and p[:2] == ["host", "login"] and p[2] in HOST_LOGIN and method == "POST":
+        if len(p) == 4 and p[:2] == ["host", "login"] and p[2] in ("claude", "gemini") and method == "POST":
             a, action = p[2], p[3]
             try:
                 if action == "start":
@@ -1462,34 +2096,45 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["projects"] and method == "POST" and self.body_json().get("host") == "host":
             b = self.body_json()
             try:
-                info = json.loads(gate_call("browse", {"path": (b.get("path") or "").strip()}))
+                candidate = hermes_remote(load_config())
+                if not candidate:
+                    raise GateError("請先配對遠端主機。")
+                info = json.loads(gate_request(candidate, "browse", {"path": (b.get("path") or "").strip()}))
             except GateError as e:
                 return self.send_json({"error": str(e)}, 400)
             if not info.get("ok"):
                 return self.send_json({"error": info.get("why") or "這個資料夾不能當專案"}, 400)
             path = info["path"]
-            pid = hashlib.sha1(("host:" + path).encode()).hexdigest()[:12]
+            target = candidate["remote"]
+            namespace = "host:" if candidate.get("first_remote", target) == target else "host:" + target + ":"
+            pid = hashlib.sha1((namespace + path).encode()).hexdigest()[:12]
             with LOCK:
+                if (hermes_remote(load_config()) or {}).get("remote") != target:
+                    return self.send_json({"error": "主機綁定已變更，請重新選擇。"}, 409)
                 ps = projects()
                 existing = next((x for x in ps if x["id"] == pid), None)
                 if not existing:
                     existing = {"id": pid, "name": (str(b.get("name") or "")[:80] or os.path.basename(path)).strip(),
-                                "path": path, "host": "host", "created": now_ms(), "updated": now_ms()}
+                                "path": path, "host": "host", "ssh_target": target, "created": now_ms(), "updated": now_ms()}
                     ps.append(existing)
                     save_projects(ps)
             log(f"project {pid} on {HN()}: {path}")
             return self.send_json({"project": existing})
         if p == ["projects"] and method == "POST":
             b = self.body_json()
-            path = os.path.realpath(os.path.expanduser((b.get("path") or "").strip()))
-            if not b.get("path") or not os.path.isdir(path):
+            raw_path = (b.get("path") or "").strip()
+            path = os.path.realpath(os.path.expanduser(raw_path))
+            if not raw_path or not os.path.isdir(path):
                 return self.send_json({"error": "找不到這個資料夾"}, 400)
             pid = hashlib.sha1(path.encode()).hexdigest()[:12]
             with LOCK:
                 ps = projects()
                 existing = next((x for x in ps if x["id"] == pid), None)
                 if not existing:
-                    existing = {"id": pid, "name": (b.get("name") or os.path.basename(path) or path).strip(),
+                    why = folders.why_not(path)
+                    if why:
+                        return self.send_json({"error": why}, 400)
+                    existing = {"id": pid, "host": "local", "name": (b.get("name") or os.path.basename(path) or path).strip(),
                                 "path": path, "created": now_ms(), "updated": now_ms()}
                     ps.append(existing)
                     save_projects(ps)
@@ -1515,10 +2160,10 @@ class Handler(BaseHTTPRequestHandler):
                     pr = {**pr, "local": host_local(pr, cfg)}
                 return self.send_json({"project": pr, "messages": messages(pid),
                                        "hermes_profile": hermes_profile(pr, cfg),
-                                       "sessions": {a: bool(st["sessions"].get(a)) for a in ORDER},
+                                       "sessions": {a: bool(st["sessions"].get(a)) for a in [*ORDER, *("hermes:" + k for k in LOCAL_HERMES)]},
                                        # False = Hermes runs on the host but this folder isn't synced there
                                        "hermes_files": True if is_host(pr) else
-                                       (map_path(pr["path"], cfg) is not None) if hermes_remote(cfg) else True,
+                                       (map_path(pr["path"], cfg) is not None) if hermes_remote(cfg, pr) else True,
                                        "running": t.snapshot() if t else None})
             if rest == ["send"] and method == "POST":
                 b = self.body_json()
@@ -1531,7 +2176,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "訊息是空的"}, 400)
                 if not is_host(pr) and not os.path.isdir(pr["path"]):
                     return self.send_json({"error": "專案資料夾不見了"}, 400)
-                msg, err = start_turn(pr, agent, text, files)
+                msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""))
                 if err:
                     return self.send_json({"error": err}, 409)
                 return self.send_json({"message": msg})
@@ -1548,7 +2193,7 @@ class Handler(BaseHTTPRequestHandler):
                 name = unquote(self.headers.get("X-File-Name") or "file")
                 if is_host(pr):
                     try:
-                        rec = json.loads(gate_call("put", {"cwd": pr["path"], "name": name}, data=data, timeout=180))
+                        rec = json.loads(gate_call("put", {"cwd": pr["path"], "name": name}, data=data, timeout=180, project=pr))
                     except GateError as e:
                         return self.send_json({"error": str(e)}, 400)
                 else:
@@ -1582,14 +2227,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"port": PREVIEW_PORT, "pages": preview_pages(root), "why": ""})
                 if is_host(pr):  # only on the host: the preview reads its files through the gate
                     try:
-                        pages = json.loads(gate_call("view", {"cwd": pr["path"], "kind": "pages"}, timeout=30))
+                        pages = json.loads(gate_call("view", {"cwd": pr["path"], "kind": "pages"}, timeout=30, project=pr))
                     except (GateError, ValueError):
                         pages = []
                     return self.send_json({"port": PREVIEW_PORT, "pages": pages, "why": ""})
                 return self.send_json({"port": None, "pages": [], "why": "找不到這個專案的資料夾"})
             if rest == ["hermes-profile"] and method == "POST":
                 want = str(self.body_json().get("profile") or "").strip()
-                if want and want not in [c["id"] for c in profile_choices()]:
+                cfg = load_config()
+                if want and (not hermes_remote(cfg, pr) or want not in [c["id"] for c in profile_choices()]
+                             or remote_hermes_key(cfg, want) in unbound_hermes(cfg)):
                     return self.send_json({"error": f"{HN()} 上沒有這個 Hermes agent"}, 400)
                 with LOCK:
                     ps = projects()
@@ -1603,9 +2250,10 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"hermes profile {pid} -> {want or 'default'}")
                 return self.send_json({"hermes_profile": want})
             if rest == ["stop"] and method == "POST":
-                t = RUNNING.get(pid)
-                if t:
-                    t.stop()
+                with LOCK:
+                    t = RUNNING.get(pid)
+                    if t:
+                        t.stop()
                 return self.send_json({"ok": True, "was_running": bool(t)})
             if rest == ["reset"] and method == "POST":
                 with LOCK:
@@ -1627,7 +2275,7 @@ class Handler(BaseHTTPRequestHandler):
     def skills_api(self, method, p, qs):
         try:
             if p == [] and method == "GET":
-                return self.send_json(skills_installed())
+                return self.send_json(skills_installed(find_project((qs.get("pid") or [""])[0])))
             if p == ["menu"] and method == "GET":
                 agent = (qs.get("agent") or [""])[0]
                 if agent not in AGENTS:
@@ -1662,7 +2310,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "keep-alive")
         self.end_headers()
-        q = subscribe(pid)
+        with LOCK:
+            q = subscribe(pid)
+            t = RUNNING.get(pid)
+            q.put_nowait({"type": "sync", "messages": messages(pid), "running": t.snapshot() if t else None})
         try:
             self.wfile.write(b"retry: 2000\n\n")
             self.wfile.flush()
@@ -1797,7 +2448,7 @@ class PreviewHandler(BaseHTTPRequestHandler):
     def from_host(self, pr: dict, rel: list, u, head=False):
         """A project that lives only on the host: the gate reads the file (or folder) there."""
         try:
-            data = gate_call("view", {"cwd": pr["path"], "path": "/".join(rel)}, timeout=60)
+            data = gate_call("view", {"cwd": pr["path"], "path": "/".join(rel)}, timeout=60, project=pr)
         except GateError as e:
             return self.reply(404, f"{HN()}：{e}".encode(), "text/plain; charset=utf-8", head)
         if not data.startswith(VIEW_DIR_MARK):
@@ -1857,9 +2508,10 @@ def start_preview_server():
 
 def shutdown(signum, frame):
     """The app is quitting: stop agents that are still working, then exit."""
-    turns = list(RUNNING.values())
-    for t in turns:
-        t.stop()
+    with LOCK:
+        turns = list(RUNNING.values())
+        for t in turns:
+            t.stop()
     if turns:
         time.sleep(2)
     log("shutting down")
@@ -1880,4 +2532,18 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--login-antigravity"]:
+        env = child_env()
+        binary = shutil.which(load_config()["agents"]["gemini"].get("bin") or "agy", path=env["PATH"])
+        if not binary:
+            sys.exit(antigravity_cli.unavailable()["hint"])
+        os.chdir(Path.home())
+        os.execve(binary, [binary, "login"], env)
+    if sys.argv[1:] == ["--login-claude"]:
+        env = child_env()
+        binary = local_claude_binary(env)
+        if not binary:
+            sys.exit("找不到已設定的 Claude CLI")
+        os.chdir(Path.home())
+        os.execve(binary, [binary, "auth", "login"], env)
     main()

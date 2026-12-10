@@ -2,7 +2,7 @@
 // and shows its page. Running the service under the app (not launchd) is what lets macOS
 // grant it, and the agents it starts, access to ~/Documents (projects live in
 // ~/Documents/GitHub). The app also adds what a web page can't: a folder picker, Finder
-// reveal, and opening Terminal for the one-time Claude / Gemini logins.
+// reveal, and opening Terminal for the one-time Claude / Antigravity logins.
 // Closing the window keeps the service running; ⌘Q stops it.
 // Native extras: a notification when an agent finishes while you're elsewhere, an unread count on
 // the Dock icon, a menu-bar icon that shows who is working (its menu jumps to a project), the same
@@ -14,12 +14,13 @@ import WebKit
 
 let baseURL = URL(string: "http://127.0.0.1:8790/")!
 let home = FileManager.default.homeDirectoryForCurrentUser
-let rootPath = (Bundle.main.object(forInfoDictionaryKey: "AgentRoomRoot") as? String)
-    ?? home.appendingPathComponent("Documents/GitHub/agentroom").path
-let agentOrder = ["claude", "hermes", "gemini"]
+let servicePath = "\(home.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+let rootPath = Bundle.main.resourceURL!.appendingPathComponent("AgentRoom").path
+let agentOrder = ["claude", "hermes", "gemini", "codex"]
 let agentColors: [String: NSColor] = [
     "claude": NSColor(srgbRed: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x57 / 255.0, alpha: 1),
     "hermes": NSColor(srgbRed: 0x7C / 255.0, green: 0x5C / 255.0, blue: 0xFF / 255.0, alpha: 1),
+    "codex": NSColor(srgbRed: 0x71 / 255.0, green: 0xC9 / 255.0, blue: 0xB2 / 255.0, alpha: 1),
     "gemini": NSColor(srgbRed: 0x1A / 255.0, green: 0x73 / 255.0, blue: 0xE8 / 255.0, alpha: 1),
 ]
 
@@ -40,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     var unseen = 0              // replies that came in while AgentRoom wasn't the front app
     var viewingPid: String?     // the project the page shows (the page tells us)
     var projectsSnapshot: [[String: Any]] = []
-    var agentNames: [String: String] = ["claude": "Claude", "hermes": "Hermes", "gemini": "Gemini"]
+    var agentNames: [String: String] = ["claude": "Claude", "hermes": "Hermes", "gemini": "Antigravity", "codex": "Codex"]
     var statusItem: NSStatusItem?
     var pulse = false
 
@@ -69,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.contentView = web
         window.setFrameAutosaveName("AgentRoomMain")
         if !window.setFrameUsingName("AgentRoomMain") { window.center() }
+        fitWindowToScreen()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         showMessage("正在連線…")
@@ -83,7 +85,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         startPoller()
     }
 
+    func fitWindowToScreen() {
+        guard let window = window, !window.styleMask.contains(.fullScreen),
+              let screen = window.screen ?? NSScreen.main else { return }
+        let bounds = screen.visibleFrame
+        var frame = window.frame
+        frame.size.width = min(frame.width, bounds.width)
+        frame.size.height = min(frame.height, bounds.height)
+        frame.origin.x = min(max(frame.minX, bounds.minX), bounds.maxX - frame.width)
+        frame.origin.y = min(max(frame.minY, bounds.minY), bounds.maxY - frame.height)
+        if frame != window.frame { window.setFrame(frame, display: true) }
+    }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        fitWindowToScreen()
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
+        web?.evaluateJavaScript("window.refreshClaudeOnReturn?.(); window.refreshHermes?.(); void 0")
         unseen = 0
         updateBadge()
         if let pid = viewingPid { clearNotifications(pid: pid) }
@@ -212,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
-    // menu-bar icon: three dots; the one(s) working are lit and blink, the rest fade
+    // menu-bar icon: a dot per agent; the one(s) working are lit and blink, the rest fade
 
     func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -227,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let running = Set(projectsSnapshot.compactMap { $0["running"] as? String })
         pulse.toggle()
         let lit = pulse
-        let img = NSImage(size: NSSize(width: 24, height: 16), flipped: false) { rect in
+        let img = NSImage(size: NSSize(width: CGFloat(agentOrder.count * 7 + 3), height: 16), flipped: false) { rect in
             for (i, a) in agentOrder.enumerated() {
                 let on = running.contains(a)
                 let d: CGFloat = on ? 6.5 : 5.5
@@ -385,7 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         p.arguments = [script]
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "\(home.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = servicePath
         env["LANG"] = "en_US.UTF-8"
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -444,20 +463,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                   let host = url.host, hosts.contains(host) else { return }
             NSWorkspace.shared.open(url)
         case "openTerminal":
-            let allowed = ["claude", "agy", "hermes"]
+            let allowed = ["claude", "agy", "hermes", "codex"]
             guard let cmd = body["cmd"] as? String, allowed.contains(cmd) else { return }
             // log in on the host instead: ssh there with the user's own password (the AgentRoom key can't open a shell)
             let host = (body["host"] as? String) ?? ""
-            let onHost = host.range(of: "^[A-Za-z0-9._-]+@[A-Za-z0-9.:-]+$", options: .regularExpression) != nil
+            let onHost = host.range(of: "^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.:-]*$", options: .regularExpression) != nil
+            guard host.isEmpty || onHost else { return }
             let file = FileManager.default.temporaryDirectory
                 .appendingPathComponent("agentroom-login-\(onHost ? "host-" : "")\(cmd).command")
-            let hint = cmd == "claude" ? "進去後輸入 /login，選訂閱帳號登入；登入完可以關掉這個視窗。"
-                                       : "照畫面用 Google 帳號登入；登入完可以關掉這個視窗。"
+            let hint: String
+            switch cmd {
+            case "codex": hint = "請依 Codex 提示登入，完成後回到 AgentRoom 按「重新檢查」。"
+            case "claude": hint = "請依 Claude 提示登入，完成後切回 AgentRoom。"
+            default: hint = "照畫面提示登入，完成後可以關掉這個視窗。"
+            }
             // on the host, remote/host_login.sh walks through a login that the host's SSH sessions can read
             let which = cmd == "agy" ? "gemini" : cmd
+            // The helper resolves the same CLI as the server, including the desktop app bundle.
+            func quoted(_ value: String) -> String {
+                "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+            }
+            let localLogin: String
+            switch cmd {
+            case "claude", "agy":
+                let data = ProcessInfo.processInfo.environment["AGENTROOM_DATA"]
+                    ?? home.appendingPathComponent("Library/Application Support/AgentRoom").path
+                let helper = quoted(rootPath + "/server/agentroom.py")
+                let action = cmd == "agy" ? "--login-antigravity" : "--login-claude"
+                localLogin = "AGENTROOM_DATA=\(quoted(data)) PATH=\(quoted(servicePath)) /usr/bin/python3 -B \(helper) \(action)"
+            case "codex":
+                localLogin = "/usr/bin/python3 -B " + quoted(rootPath + "/server/codex_cli.py")
+            default: localLogin = cmd
+            }
             let script = onHost
-                ? "#!/bin/zsh -l\necho '這是在主機上登入：先輸入主機的登入密碼（不是 AgentRoom 的）。'\necho\nssh -t \(host) '~/.agentroom-remote/login.sh \(which)'\n"
-                : "#!/bin/zsh -l\necho '\(hint)'\necho\ncd ~\n\(cmd)\n"
+                ? "#!/bin/zsh -l\necho '這是在主機上登入：先輸入主機的登入密碼（不是 AgentRoom 的）。'\necho\nssh -t -- \(host) '~/.agentroom-remote/login.sh \(which)'\n"
+                : "#!/bin/zsh -l\necho '\(hint)'\necho\ncd ~\n\(localLogin)\n"
             try? script.write(to: file, atomically: true, encoding: .utf8)
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
             NSWorkspace.shared.open(file)

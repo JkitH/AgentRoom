@@ -1,0 +1,773 @@
+"""End-to-end project routing tests with disposable rooms, CLI and SSH transport."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# Never consult the developer's installed CLIs, credentials or gate.
+CLI = '''#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+from pathlib import Path
+if sys.argv[1:] in (["auth", "status", "--json"], ["auth", "status"]):
+    fixture = Path(__file__).with_suffix(".auth-status")
+    print(fixture.read_text() if fixture.exists() else '{"loggedIn":true}')
+    sys.exit(1 if fixture.exists() else 0)
+elif sys.argv[1:] == ["auth", "login"]:
+    Path(__file__).with_suffix(".login-called").touch()
+elif sys.argv[1:] == ["login", "status"]:
+    if Path(__file__).with_suffix(".logged-out").exists():
+        print("Not logged in", file=sys.stderr)
+        sys.exit(1)
+    print("Logged in using ChatGPT")
+elif sys.argv[1:] == ["debug", "models"]:
+    name = "mini-test" if Path(__file__).name == "codex" else "laptop-test"
+    print(json.dumps({"models":[{"slug":name,"display_name":name,"visibility":"list",
+        "supported_reasoning_levels":[{"effort":"low"},{"effort":"xhigh"},{"effort":"ultra"}]},
+        {"slug":"internal","visibility":"hide"}]}))
+elif "--input-format" in sys.argv:
+    request = json.loads(sys.stdin.readline())
+    assert request["request"]["subtype"] == "initialize"
+    data = {"claude_code_version":"2.1.337","models":[{"value":"default","displayName":"Default",
+        "supportedEffortLevels":["low","high"]},{"value":"opus","displayName":"Opus","description":"Opus 5.5 · test",
+        "supportedEffortLevels":["low","high","xhigh","max"]},{"value":"haiku","displayName":"Haiku"}]}
+    print(json.dumps({"type":"control_response","response":{"request_id":request["request_id"],"response":data}}))
+elif sys.argv[1:2] == ["exec"]:
+    prompt = sys.stdin.read()
+    Path(__file__).with_suffix(".turn-args").write_text(json.dumps(sys.argv[1:]))
+    session = "01234567-1234-4321-abc0-123456789abc"
+    if "resume" in sys.argv:
+        assert sys.argv[-3:] == ["--", session, "-"]
+    assert "--json" in sys.argv and "workspace-write" in sys.argv and sys.argv[-1] == "-"
+    print(json.dumps({"type":"thread.started","thread_id":session}), flush=True)
+    print(json.dumps({"type":"item.started","item":{"type":"command_execution","command":"pwd"}}), flush=True)
+    text = "continued" if "resume" in sys.argv else str(Path.cwd())
+    if "【Claude 委派給 Codex 的工作】" in prompt:
+        assert "check the fixture" in prompt and "HANDOFF_TEST" in prompt
+        text = "Codex verified the fixture in " + str(Path.cwd())
+        if "FAIL_CODEX" in prompt:
+            print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":text}}), flush=True)
+            sys.exit(3)
+    print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":text}}), flush=True)
+    if "WAIT_FOR_STOP" in prompt:
+        time.sleep(15)
+    print(json.dumps({"type":"turn.completed","usage":{}}))
+elif sys.argv[1:] == ["models"]:
+    print("gemini-test")
+elif sys.argv[1:] == ["--version"]:
+    print("Hermes test")
+else:
+    prompt = sys.stdin.read()
+    if "-p" in sys.argv:
+        Path(__file__).with_suffix(".turn-args").write_text(json.dumps(sys.argv[1:]))
+    print(json.dumps({"type":"text","text":"working"}), flush=True)
+    reply = str(Path.cwd())
+    if "【Codex 執行結果】" in prompt:
+        assert "--mcp-config" not in sys.argv and "--resume" in sys.argv
+        assert "Codex verified the fixture in " + str(Path.cwd()) in prompt
+        reply = "Claude reviewed the result"
+    elif "HANDOFF_TEST" in prompt and "-p" in sys.argv:
+        settings = json.loads(sys.argv[sys.argv.index("--mcp-config")+1])
+        tool = settings["mcpServers"]["agentroom_handoff"]
+        rpc = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delegate_to_codex","arguments":{"task":"check the fixture"}}}
+        res = subprocess.run([tool["command"], *tool["args"]], input=json.dumps(rpc), text=True, capture_output=True, check=True)
+        block = {"type":"tool_use","id":"delegate-1","name":"mcp__agentroom_handoff__delegate_to_codex","input":{"task":"check the fixture"}}
+        print(json.dumps({"type":"assistant","message":{"content":[block]}}))
+        block = {"type":"tool_result","tool_use_id":"delegate-1","is_error":bool(json.loads(res.stdout)["result"]["isError"])}
+        print(json.dumps({"type":"user","message":{"content":[block]}}))
+        reply = "Claude delegated to Codex"
+    elif "WAIT_FOR_STOP" in prompt:
+        time.sleep(15)
+    print(json.dumps({"type":"result","result":reply,"text":reply,"session_id":"test-session"}), flush=True)
+'''
+
+class Locations(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.home = self.root / "laptop"
+        self.project = self.home / "demo"
+        self.project.mkdir(parents=True)
+        self.mini = self.root / "Mac mini" / "demo"
+        self.mini.mkdir(parents=True)
+        self.data = self.root / "Application Support" / "AgentRoom"
+        self.data.mkdir(parents=True)
+        self.cli = self.root / "cli"
+        self.cli.write_text(CLI)
+        self.cli.chmod(0o700)
+        self.ssh = self.root / "ssh"
+        self.ssh.write_text("#!/bin/sh\nexit 42\n")
+        self.ssh.chmod(0o700)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        opener = self.bin / "open"
+        opener.write_text('#!/bin/sh\n[ "$1" = -a ] && [ "$2" = Terminal ] || exit 1\n"$3" </dev/null &\n')
+        opener.chmod(0o700)
+        self.cfg = {"agents": {a: {"bin": str(self.cli)} for a in ("claude", "gemini", "hermes", "codex")}}
+        self.cfg["agents"]["hermes"]["docker_bin"] = "/usr/bin/false"
+        self.configure()
+        self.srv = None
+        self.addCleanup(self.stop_service)
+        self.log = (self.root / "service.log").open("w+")
+        self.addCleanup(self.log.close)
+        self.start_service()
+
+    def configure(self):
+        (self.data / "config.json").write_text(json.dumps(self.cfg))
+
+    def start_service(self):
+        import socket
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        self.url = f"http://127.0.0.1:{port}"
+        env = dict(os.environ, HOME=str(self.home), CODEX_HOME=str(self.home / ".codex"), AGENTROOM_DATA=str(self.data), AGENTROOM_SSH=str(self.ssh),
+                   PATH=str(self.bin) + os.pathsep + os.environ["PATH"], AGENTROOM_PORT=str(port), AGENTROOM_HOST="127.0.0.1",
+                   AGENTROOM_SKILLS_HOME=str(self.home), PYTHONDONTWRITEBYTECODE="1")
+        self.srv = subprocess.Popen([sys.executable, str(ROOT / "server" / "agentroom.py")],
+                                    env=env, stdout=self.log, stderr=subprocess.STDOUT)
+        for _ in range(100):
+            if self.srv.poll() is not None:
+                self.fail((self.root / "service.log").read_text())
+            try:
+                with urllib.request.urlopen(self.url + "/api/health", timeout=1) as response:
+                    if response.status == 200:
+                        break
+            except OSError:
+                time.sleep(.05)
+        else:
+            self.fail("Service did not start")
+        self.token = (self.data / "token").read_text().strip()
+
+    def stop_service(self):
+        if self.srv and self.srv.poll() is None:
+            self.srv.terminate()
+            self.srv.wait(timeout=8)
+
+    def api(self, path, body=None, method=None):
+        req = urllib.request.Request(self.url + "/api/" + path, method=method, headers={"X-AgentRoom-Token": self.token},
+                                     data=json.dumps(body).encode() if body is not None else None)
+        with urllib.request.urlopen(req, timeout=5) as response:
+            return json.load(response)
+
+    def send(self, pid, text):
+        return self.api(f"projects/{pid}/send", {"agent": "hermes", "text": text})
+
+    def wait_done(self, pid):
+        for _ in range(100):
+            room = self.api(f"projects/{pid}/messages")
+            if room["running"] is None:
+                return room["messages"][-1]
+            time.sleep(.05)
+        self.fail("Turn did not finish")
+
+    def test_local_browser_stream_stop_restart_and_offline_host(self):
+        self.assertTrue(any(d["name"] == "demo" for d in self.api("local/browse")["dirs"]))
+        (self.home / ".ssh").mkdir()
+        (self.home / "alias").symlink_to(self.home / ".ssh", target_is_directory=True)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.api("projects", {"path": str(self.home / "alias")})
+        self.assertEqual(error.exception.code, 400)
+        project = self.api("projects", {"path": str(self.project), "host": "local"})["project"]
+        pid = project["id"]
+        self.assertEqual(project["host"], "local")
+        self.assertEqual(pid, hashlib.sha1(str(self.project).encode()).hexdigest()[:12])
+        self.send(pid, "hello")
+        self.assertEqual(self.wait_done(pid)["text"], str(self.project))
+        self.stop_service()
+
+        # Enable an unreachable remote after creating the room.
+        self.cfg["agents"]["hermes"]["remote"] = "user@unavailable"
+        self.configure()
+        self.start_service()
+        self.assertEqual(self.api("projects")["projects"][0]["id"], pid)
+        room = self.api(f"projects/{pid}/messages")
+        self.assertEqual(room["messages"][-1]["text"], str(self.project))
+        self.assertTrue(room["hermes_files"])
+        self.assertEqual(self.api(f"skills/menu?agent=hermes&pid={pid}")["place"], "laptop:hermes")
+        states = self.api(f"agents/refresh?pid={pid}", {})
+        self.assertEqual(states["agents"]["hermes"]["local"]["state"], "ok")
+        with urllib.request.urlopen(self.url + f"/api/projects/{pid}/events?t={self.token}", timeout=6) as stream:
+            self.assertTrue(stream.readline().startswith(b"retry:"))
+            self.send(pid, "WAIT_FOR_STOP")
+            while True:
+                line = stream.readline()
+                if line.startswith(b"data:") and json.loads(line[5:]).get("type") == "delta":
+                    break
+            self.assertTrue(self.api(f"projects/{pid}/stop", {})["was_running"])
+            self.assertTrue(self.wait_done(pid)["stopped"])
+
+    def install_test_gate(self, public_key):
+        # Exercise the real host installer and forced-command gate with an isolated home.
+        host = self.mini.parent
+        env = dict(os.environ, HOME=str(host), LAPTOP_IP="100.64.0.2")
+        subprocess.run([str(ROOT / "remote" / "setup_host.sh"), public_key], env=env, check=True,
+                       capture_output=True)
+        hermes = host / ".local/bin/hermes"
+        hermes.parent.mkdir(parents=True)
+        shutil.copy2(self.cli, hermes)
+        shutil.copy2(self.cli, hermes.with_name("codex"))
+        shutil.copy2(self.cli, hermes.with_name("claude"))
+        gate = host / ".agentroom-remote/gate.py"
+        self.ssh.write_text(f"""#!{sys.executable}
+import os, sys
+os.environ.update(HOME={str(host)!r}, SSH_ORIGINAL_COMMAND=sys.argv[-1])
+os.execv(sys.executable, [sys.executable, {str(gate)!r}])
+""")
+
+    def test_pair_real_gate_and_keep_projects_independent(self):
+        target = "test@mini.example"
+        local = self.api("projects", {"host": "local", "path": str(self.project)})["project"]
+        old_dir = self.home / "existing"
+        old_dir.mkdir()
+        old_id = hashlib.sha1(str(old_dir).encode()).hexdigest()[:12]
+        legacy = {"id": old_id, "name": "existing", "path": str(old_dir)}
+        (self.data / "projects.json").write_text(json.dumps([local, legacy]))
+        self.assertFalse((self.home / ".ssh").exists())
+        key = self.api("host/setup/key", {})["public_key"]
+        self.assertEqual(key, self.api("host/setup/key", {})["public_key"])
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api("host/setup/connect", {"target": target})
+        self.assertEqual(self.api("agents")["host"], "")
+        self.install_test_gate(key)
+        self.assertEqual(self.api("host/setup/connect", {"target": target})["host"], target)
+        self.assertEqual(self.api("host/browse")["path"], str(self.mini.parent))
+        self.send(old_id, "same location")
+        self.assertEqual(self.wait_done(old_id)["text"], str(old_dir))
+        remote = self.api("projects", {"host": "host", "path": str(self.mini)})["project"]
+        self.assertEqual(remote["id"], hashlib.sha1(("host:" + str(self.mini)).encode()).hexdigest()[:12])
+        self.assertEqual(self.api("projects", {"host": "host", "path": str(self.mini)})["project"]["id"], remote["id"])
+        agents = self.api("agents/refresh", {})["agents"]
+        self.assertEqual(agents["codex"]["host"]["models"][-1][0], "mini-test")
+        self.api("agents/codex/model", {"host":"local", "model":"laptop-test"})
+        self.api("agents/codex/model", {"host":"host", "model":"mini-test"})
+        self.api("agents/codex/effort", {"host":"host", "model":"mini-test", "effort":"ultra"})
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api("agents/codex/model", {"host":"host", "model":"laptop-test"})
+        self.api(f"projects/{remote['id']}/send", {"agent": "codex", "text": "where"})
+        self.assertEqual(self.wait_done(remote["id"])["text"], str(self.mini))
+        argv = json.loads((self.mini.parent / ".local/bin/codex.turn-args").read_text())
+        self.assertIn("mini-test", argv)
+        self.assertIn('model_reasoning_effort="ultra"', argv)
+        self.assertEqual(self.api("agents")["agents"]["codex"]["model"], "laptop-test")
+        self.send(remote["id"], "where")
+        self.assertEqual(self.wait_done(remote["id"])["text"], str(self.mini))
+        self.send(local["id"], "where")
+        self.assertEqual(self.wait_done(local["id"])["text"], str(self.project))
+
+        # A later setup cannot redirect existing remote rooms to a different machine.
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api("host/setup/connect", {"target": "test@another.example"})
+        self.ssh.write_text("#!/bin/sh\nexit 42\n")
+        self.stop_service()
+        self.start_service()
+        self.assertEqual(self.api("agents")["host"], target)
+        projects = self.api("projects")["projects"]
+        self.assertEqual({p["id"] for p in projects}, {local["id"], remote["id"], old_id})
+        self.send(local["id"], "still local")
+        self.assertEqual(self.wait_done(local["id"])["text"], str(self.project))
+        self.assertEqual(self.api(f"projects/{remote['id']}/messages")["messages"][-1]["text"], str(self.mini))
+
+    def test_local_claude_login_and_status_use_configured_cli(self):
+        marker = self.cli.with_suffix(".auth-status")
+
+        def status():
+            return self.api("agents/claude/refresh", {})["agents"]["claude"]["state"]
+
+        self.assertEqual(status(), "ok")
+        marker.write_text('{"loggedIn": false}')
+        self.assertEqual(status(), "login")
+        for invalid in ("", "status unavailable", '{"loggedIn": "false"}', "null"):
+            marker.write_text(invalid)
+            self.assertEqual(status(), "error")
+        env = dict(os.environ, HOME=str(self.home), AGENTROOM_DATA=str(self.data))
+        subprocess.run([sys.executable, "-B", str(ROOT / "server/agentroom.py"), "--login-claude"],
+                       env=env, check=True)
+        self.assertTrue(self.cli.with_suffix(".login-called").exists())
+        marker.unlink()
+        self.assertEqual(status(), "ok")
+        self.assertEqual(self.api("agents")["agents"]["claude"]["state"], "ok")
+
+    def test_automatic_handoff_and_review_on_laptop_and_host(self):
+        self.install_test_gate(self.api("host/setup/key", {})["public_key"])
+        self.api("host/setup/connect", {"target":"test@mini.example"})
+        for host, path in [("local", self.project), ("host", self.mini)]:
+            pid = self.api("projects", {"host":host, "path":str(path)})["project"]["id"]
+            sent = self.api(f"projects/{pid}/send", {"agent":"claude", "text":"HANDOFF_TEST"})
+            self.assertEqual(self.wait_done(pid)["text"], "Claude reviewed the result")
+            log = self.api(f"projects/{pid}/messages")["messages"]
+            self.assertEqual([m["role"] for m in log], ["user","agent","agent","agent"])
+            self.assertEqual([(m["agent"],m["phase"]) for m in log[1:]],
+                             [("claude","delegate"),("codex","execute"),("claude","review")])
+            self.assertTrue(all(m["request_id"] == sent["message"]["id"] for m in log[1:]))
+            self.assertEqual(log[1]["assignment"], "check the fixture")
+            self.assertIn(str(path), log[2]["text"])
+            activity = self.api("activity")["events"]
+            self.assertEqual([e["agent"] for e in activity if e["pid"] == pid], ["claude"])
+        self.stop_service()
+        self.start_service()
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], log)
+
+    def test_stop_or_failed_codex_ends_the_handoff(self):
+        pid = self.api("projects", {"host":"local", "path":str(self.project)})["project"]["id"]
+        send = f"projects/{pid}/send"
+        self.api(send, {"agent":"claude","text":"HANDOFF_TEST WAIT_FOR_STOP"})
+        for _ in range(150):
+            live = self.api(f"projects/{pid}/messages")["running"]
+            if live and live["phase"] == "execute" and live["text"]:
+                break
+            time.sleep(.03)
+        else:
+            self.fail("Codex never took over")
+        with self.assertRaises(urllib.error.HTTPError) as conflict:
+            self.api(send, {"agent":"claude","text":"another message"})
+        self.assertEqual(conflict.exception.code, 409)
+        self.assertTrue(self.api(f"projects/{pid}/stop", {})["was_running"])
+        self.assertTrue(self.wait_done(pid)["stopped"])
+        self.api(f"projects/{pid}/reset", {})
+        self.api(send, {"agent":"claude","text":"HANDOFF_TEST FAIL_CODEX"})
+        self.assertTrue(self.wait_done(pid)["error"])
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"][-1]["phase"], "execute")
+
+    def test_model_and_effort_reach_cli_and_survive_restart(self):
+        pid = self.api("projects", {"path": str(self.project), "host":"local"})["project"]["id"]
+        agents = self.api("agents/refresh", {})["agents"]
+        self.assertEqual(agents["codex"]["models"], [["","使用 CLI 預設"],["laptop-test","laptop-test"]])
+        self.assertIn(["opus","Opus 5.5"], agents["claude"]["models"])
+        def turn_args(agent):
+            self.api(f"projects/{pid}/send", {"agent":agent,"text":"where"})
+            self.assertFalse(self.wait_done(pid).get("error"))
+            return json.loads(self.cli.with_suffix(".turn-args").read_text())
+        for agent, model in [("codex","laptop-test"),("claude","opus")]:
+            self.api(f"agents/{agent}/model", {"model":model})
+            self.api(f"agents/{agent}/effort", {"model":model,"effort":"xhigh"})
+        self.api("agents/claude/ultracode", {"model":"opus","ultracode":True})
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api("agents/claude/effort", {"model":"opus","effort":"ultra"})
+        self.stop_service()
+        self.start_service()
+        agents = self.api("agents/refresh", {})["agents"]
+        self.assertEqual(agents["codex"]["effort"], "xhigh")
+        self.assertTrue(agents["claude"]["ultracode"])
+        argv = turn_args("codex")
+        self.assertIn("laptop-test", argv)
+        self.assertIn('model_reasoning_effort="xhigh"', argv)
+        self.assertIn("resume", turn_args("codex"))
+        self.api("agents/codex/model", {"model":""})
+        argv = turn_args("codex")
+        self.assertNotIn("resume", argv)
+        self.assertNotIn("--model", argv)
+        self.assertNotIn("-c", argv)
+        argv = turn_args("claude")
+        self.assertEqual(argv[argv.index("--effort")+1], "xhigh")
+        self.assertEqual(json.loads(argv[argv.index("--settings")+1]), {"ultracode":True})
+        self.api("agents/claude/model", {"model":"haiku"})
+        argv = turn_args("claude")
+        self.assertNotIn("--effort", argv)
+        self.assertNotIn("--settings", argv)
+
+    def test_codex_local_status_stream_stop_and_resume(self):
+        pid = self.api("projects", {"path": str(self.project), "host": "local"})["project"]["id"]
+
+        def status():
+            return self.api(f"agents/refresh?pid={pid}", {})["agents"]["codex"]["state"]
+
+        self.assertEqual(status(), "ok")
+        self.cli.with_suffix(".logged-out").touch()
+        self.assertEqual(status(), "login")
+        self.cli.with_suffix(".logged-out").unlink()
+        self.cfg["agents"]["codex"]["bin"] = str(self.root / "absent-cli")
+        self.configure()
+        self.assertEqual(status(), "missing")
+        self.cfg["agents"]["codex"]["bin"] = str(self.cli)
+        self.configure()
+        self.api(f"projects/{pid}/send", {"agent": "codex", "text": "where"})
+        reply = self.wait_done(pid)
+        self.assertEqual(reply["text"], str(self.project))
+        self.assertEqual(reply["tools"][0]["detail"], "pwd")
+        self.stop_service()
+        self.start_service()
+        with urllib.request.urlopen(self.url + f"/api/projects/{pid}/events?t={self.token}", timeout=8) as events:
+            self.assertTrue(events.readline().startswith(b"retry:"))
+            self.api(f"projects/{pid}/send", {"agent": "codex", "text": "WAIT_FOR_STOP"})
+            for line in events:
+                if line.startswith(b"data:"):
+                    event = json.loads(line[5:])
+                    if event.get("type") == "delta" and "continued" in event.get("text", ""):
+                        break
+            self.assertTrue(self.api(f"projects/{pid}/stop", {})["was_running"])
+            self.assertTrue(self.wait_done(pid)["stopped"])
+
+    def test_local_hermes_instances_keep_their_own_session_and_history_cursor(self):
+        runtime = self.root / "hermes-python"
+        runtime.write_text(f"#!{sys.executable}\n" + """import json, os, sys
+from pathlib import Path
+key = Path(os.environ['HERMES_HOME']).name
+def send(obj):
+    print(json.dumps(obj), flush=True)
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg['id'] == 1:
+        resume = msg['method'] == 'session.resume'
+        if resume and msg['params']['session_id'] != key:
+            raise RuntimeError('wrong runtime')
+        send({'id': 1, 'result': {'session_id': 'live', 'stored_session_id': key}})
+    elif msg['id'] == 2:
+        prompt = msg['params']['text']
+        answer = ('resumed' if resume else 'new') + '/' + key
+        if resume:
+            assert 'other runtime message' in prompt and 'first runtime message' not in prompt
+        for kind, data in [('message.delta', {'text': answer}), ('message.complete', {'text': answer})]:
+            send({'method': 'event', 'params': {'session_id': 'live', 'type': kind, 'payload': data}})
+""")
+        runtime.chmod(0o700)
+        self.cfg["agents"]["hermes"]["instances"] = [
+            {"id": name, "name": name, "python": str(runtime), "home": str(self.root / name)}
+            for name in ("alpha", "beta")]
+        self.configure()
+        pid = self.api("projects", {"path": str(self.project), "host": "local"})["project"]["id"]
+        def check_catalog():
+            rows = self.api("agents/refresh?pid=" + pid, {})["hermes_instances"]
+            self.assertTrue({"alpha", "beta"}.issubset({r["id"] for r in rows if r["state"] == "ok"}))
+        check_catalog()
+        for instance, prompt, expected in (("alpha", "first runtime message", "new/alpha"),
+                                           ("beta", "other runtime message", "new/beta"),
+                                           ("alpha", "resume please", "resumed/alpha")):
+            if expected.startswith("resumed"):
+                self.stop_service()
+                self.start_service()
+                check_catalog()
+            self.api(f"projects/{pid}/send", {"agent": "hermes", "instance": instance, "text": prompt})
+            answer = self.wait_done(pid)
+            self.assertEqual(answer["text"], expected, answer.get("error"))
+            self.assertEqual(answer["instance"], instance)
+            self.assertIn(instance, answer["instance_name"])
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api(f"projects/{pid}/send", {"agent": "hermes", "instance": "unknown", "text": "hello"})
+
+        # Old laptop folders keep their SSH default, but an explicit local instance stays local.
+        legacy_path = self.home / "old-room"
+        legacy_path.mkdir()
+        legacy_id = hashlib.sha1(str(legacy_path).encode()).hexdigest()[:12]
+        projects_file = self.data / "projects.json"
+        existing = json.loads(projects_file.read_text())
+        existing.append({"id": legacy_id, "name": "Old", "path": str(legacy_path)})
+        projects_file.write_text(json.dumps(existing))
+        self.cfg["agents"]["hermes"]["remote"] = "user@unavailable"
+        self.configure()
+        self.api(f"projects/{legacy_id}/send", {"agent": "hermes", "instance": "beta", "text": "local reply"})
+        self.assertEqual(self.wait_done(legacy_id)["text"], "new/beta")
+
+    def test_readonly_models_and_named_handoffs(self):
+        runtime = self.root / "named-hermes"
+        runtime.write_text(f"#!{sys.executable}\n" + """import json, os, sys
+from pathlib import Path
+home = Path(os.environ['HERMES_HOME'])
+name = home.name
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg['id'] == 1:
+        resumed = msg['method'] == 'session.resume'
+        assert not msg['params'].get('model') and not msg['params'].get('provider')
+        print(json.dumps({'id':1,'result':{'session_id':'live','stored_session_id':name}}), flush=True)
+    elif msg['id'] == 2:
+        prompt = msg['params']['text']
+        if '請檢查結果並回覆使用者' in prompt and name == 'alpha':
+            answer = 'reviewed on alpha'
+        elif name == 'alpha' and 'CALL_NICK' in prompt:
+            assert '@小藍' in prompt
+            answer = '@小藍' + chr(10) + 'VERIFY_NICK'
+        else:
+            answer = ('resumed/' if resumed else 'new/') + name
+        print(json.dumps({'method':'event','params':{'session_id':'live','type':'message.complete',
+              'payload':{'text':answer,'status':'complete'}}}), flush=True)
+""")
+        runtime.chmod(0o700)
+        instances = []
+        for name in ("alpha", "beta"):
+            home = self.root / name
+            home.mkdir()
+            (home / "config.yaml").write_text("model:\n  default: old:7b\n  provider: custom\n")
+            instances.append({"id":name, "python":str(runtime), "home":str(home), "model":"obsolete-pin"})
+        self.cfg["agents"]["hermes"].update(instances=instances, model="obsolete-pin")
+        self.configure()
+        pid = self.api("projects", {"path":str(self.project), "host":"local"})["project"]["id"]
+        def rows(refresh):
+            return {x["id"]: x for x in self.api("agents/" + refresh + "?pid=" + pid, {})["hermes_instances"]}
+        self.assertEqual(rows("refresh")["beta"]["model"], "old:7b")
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api("agents/hermes/model", {"model":"something-else"})
+        def rename(key, name):
+            self.api("agents/hermes/nickname", {"key":"instance:" + key, "nickname":name})
+        rename("alpha","紫色")
+        rename("beta","小藍")
+        with self.assertRaises(urllib.error.HTTPError):
+            rename("beta","紫色")
+        with self.assertRaises(urllib.error.HTTPError):
+            rename("beta","cOdeX")
+        def send(text):
+            self.api(f"projects/{pid}/send", {"agent":"claude", "text":text})
+            return self.wait_done(pid)
+        self.assertEqual(send("@紫色：CALL_NICK")["text"], "reviewed on alpha")
+        turns = self.api(f"projects/{pid}/messages")["messages"]
+        self.assertEqual([m["instance"] for m in turns], ["alpha","alpha","beta","alpha"])
+        self.assertEqual([m["phase"] for m in turns[1:]], ["nickname_call","nickname_work","nickname_review"])
+        self.assertEqual(turns[2]["instance_name"], "小藍")
+        rename("beta","小藍二號")
+        self.stop_service()
+        self.start_service()
+        self.assertEqual(rows("refresh")["beta"]["nickname"], "小藍二號")
+        self.assertEqual(send("@小藍二號 續聊")["text"], "resumed/beta")
+        (self.root / "beta/config.yaml").write_text(json.dumps({"model":{"default":"new:12b","provider":"custom"}}))
+        catalog = rows("hermes/refresh")
+        self.assertEqual([catalog[n]["model"] for n in ("alpha","beta")], ["old:7b","new:12b"])
+        self.assertEqual(send("@小藍二號 換模型")["text"], "new/beta")
+        rename("beta","")
+        self.assertEqual(rows("hermes/refresh")["beta"]["nickname"], "")
+
+    def test_remote_profile_model_and_nickname_follow_the_host(self):
+        key = self.api("host/setup/key", {})["public_key"]
+        self.install_test_gate(key)
+        profile = self.mini.parent / ".hermes/profiles/editor"
+        profile.mkdir(parents=True)
+        config = profile / "config.yaml"
+        config.write_text("model:\n  default: remote:7b\n  provider: custom\n")
+        (profile.parent.parent / "active_profile").write_text("editor")
+        target = "test@100.64.0.3"
+        self.api("host/setup/connect", {"target": target})
+        pr = self.api("projects", {"path":str(self.mini),"host":"host"})["project"]
+        def status():
+            return self.api("agents/hermes/refresh?pid=" + pr["id"], {})["agents"]["hermes"]
+        remote = status()
+        self.assertEqual(remote["model"], "remote:7b")
+        self.api("agents/hermes/nickname", {"key":remote["nickname_key"], "nickname":"小主機"})
+        self.api("agents/hermes/nickname", {"key":"native", "nickname":"小筆電"})
+        self.api(f"projects/{pr['id']}/send", {"agent":"claude", "text":"@小主機：where"})
+        msg = self.wait_done(pr["id"])
+        self.assertEqual((msg["text"],msg["instance_name"]), (str(self.mini),"小主機"))
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api(f"projects/{pr['id']}/send", {"agent":"claude", "text":"@小筆電 where"})
+        config.write_text("model: 'remote:14b'\n")
+        self.assertEqual(status()["model"], "remote:14b")
+        key = remote["nickname_key"]
+        catalog = self.api("agents/hermes/binding", {"key":key, "bound":False})
+        self.assertEqual(catalog["host"], target)
+        self.assertNotIn(key, [p["nickname_key"] for p in catalog["agents"]["hermes"]["profiles"]])
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api(f"projects/{pr['id']}/send", {"agent":"hermes", "text":"@小主機 where"})
+        self.api("agents/hermes/binding", {"key":key, "bound":True})
+        self.assertEqual(status()["nickname"], "小主機")
+        self.api("agents/hermes/binding", {"key":key, "bound":False})
+        self.api("agents/hermes/binding", {"key":key}, method="DELETE")
+        catalog = self.api("agents/hermes/refresh?pid=" + pr["id"], {})
+        self.assertNotIn(key, catalog["unbound_hermes"])
+        self.assertNotIn(key, [p["nickname_key"] for p in catalog["agents"]["hermes"]["profiles"]])
+        self.assertEqual(catalog["agents"]["hermes"]["local"]["nickname"], "小筆電")
+        self.assertTrue(config.is_file())
+        self.assertEqual(self.api("projects")["projects"][0]["id"], pr["id"])
+
+    def test_unbind_one_hermes_and_restore_after_restart(self):
+        self.cfg["agents"]["hermes"]["instances"] = [{"id":"other", "name":"Second Hermes", "python":str(self.cli)}]
+        self.configure()
+        self.api("agents/refresh", {})
+        pid = self.api("projects", {"path":str(self.project), "host":"local"})["project"]["id"]
+        self.send(pid, "original chat")
+        self.wait_done(pid)
+        history = self.api(f"projects/{pid}/messages")["messages"]
+        self.api("agents/hermes/nickname", {"key":"native", "nickname":"小紫"})
+        def bind(key, enabled):
+            return self.api("agents/hermes/binding", {"key":key, "bound":enabled})
+        self.assertEqual(bind("native", False)["unbound_hermes"], {"native":"小紫"})
+        self.stop_service()
+        self.start_service()
+        status = self.api("agents/refresh", {})
+        self.assertIn("native", status["unbound_hermes"])
+        self.assertEqual([i["id"] for i in status["hermes_instances"]], ["other"])
+        with self.assertRaises(urllib.error.HTTPError):
+            self.send(pid, "direct call")
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api(f"projects/{pid}/send", {"agent":"claude", "text":"@小紫 hello"})
+        self.assertEqual(history, self.api(f"projects/{pid}/messages")["messages"])
+        self.assertEqual(bind("instance:other", False)["hermes_instances"], [])
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api(f"projects/{pid}/send", {"agent":"hermes", "instance":"other", "text":"stale client"})
+        self.assertEqual(bind("instance:other", True)["hermes_instances"][0]["id"], "other")
+        self.assertEqual(bind("native", True)["unbound_hermes"], {})
+        self.api(f"projects/{pid}/send", {"agent":"claude", "text":"@小紫 welcome back"})
+        self.assertEqual(self.wait_done(pid)["instance_name"], "小紫")
+
+    def test_permanently_delete_only_unbound_hermes(self):
+        self.cfg["agents"]["hermes"]["instances"] = [{"id":"other", "python":str(self.cli)}]
+        self.configure()
+        self.api("agents/refresh", {})
+        pid = self.api("projects", {"path":str(self.project), "host":"local"})["project"]["id"]
+        self.send(pid, "keep this conversation")
+        self.wait_done(pid)
+        history = self.api(f"projects/{pid}/messages")["messages"]
+        path = "agents/hermes/binding"
+        self.api("agents/hermes/nickname", {"key":"native", "nickname":"小紫"})
+        with self.assertRaises(urllib.error.HTTPError) as exc:
+            self.api(path, {"key":"native"}, method="DELETE")
+        self.assertEqual(exc.exception.code, 400)
+        self.api(path, {"key":"native", "bound":False})
+        self.api(path, {"key":"native"}, method="DELETE")
+        self.api(path, {"key":"native"}, method="DELETE")  # a retried request is safe
+        self.stop_service()
+        self.start_service()
+        catalog = self.api("agents/refresh", {})
+        self.assertEqual(catalog["unbound_hermes"], {})
+        self.assertEqual(catalog["deleted_hermes"], ["native"])
+        self.assertEqual([i["id"] for i in catalog["hermes_instances"]], ["other"])
+        for bound in [False, True]:
+            with self.assertRaises(urllib.error.HTTPError):
+                self.api(path, {"key":"native", "bound":bound})
+        with self.assertRaises(urllib.error.HTTPError):
+            self.send(pid, "stale selection")
+        self.api("agents/hermes/nickname", {"key":"instance:other", "nickname":"小紫"})
+        self.api(path, {"key":"instance:other", "bound":False})
+        self.api(path, {"key":"instance:other"}, method="DELETE")
+        catalog = self.api("agents/refresh", {})
+        self.assertEqual(catalog["hermes_instances"], [])
+        self.assertEqual(catalog["unbound_hermes"], {})
+        self.assertTrue(self.cli.is_file())
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], history)
+
+    def test_unpair_host_offline_and_reconnect_with_original_history(self):
+        self.install_test_gate(self.api("host/setup/key", {})["public_key"])
+        first, second = "test@100.64.0.20", "test@100.64.0.21"
+        def connect(target):
+            self.api("host/setup/connect", {"target":target})
+        def disconnect(target):
+            return self.api("host/setup/disconnect", {"target":target})
+        def add():
+            return self.api("projects", {"host":"host", "path":str(self.mini)})["project"]["id"]
+        connect(first)
+        pid = add()
+        self.api(f"projects/{pid}/send", {"agent":"codex", "text":"where"})
+        self.assertEqual(self.wait_done(pid)["text"], str(self.mini))
+        history = self.api(f"projects/{pid}/messages")["messages"]
+        authorized = self.mini.parent / ".ssh/authorized_keys"
+        keys = authorized.read_bytes()
+        with self.assertRaises(urllib.error.HTTPError):
+            disconnect(second)
+        # The host can be offline. Unbinding must work without even starting SSH.
+        transport = self.ssh.read_text()
+        self.ssh.write_text("#!/bin/sh\nexit 42\n")
+        self.assertEqual(disconnect(first)["host"], "")
+        self.stop_service()
+        self.start_service()
+        self.assertFalse(self.api("agents")["host"])
+        self.assertEqual(authorized.read_bytes(), keys)
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], history)
+        with self.assertRaises(urllib.error.HTTPError):
+            self.send(pid, "offline")
+        self.ssh.write_text(transport)
+        connect(second)
+        self.assertNotEqual(add(), pid)
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api(f"projects/{pid}/send", {"agent":"claude", "text":"wrong host"})
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api(f"projects/{pid}/files?name=wrong-host.txt", {"test":"wrong host"})
+        disconnect(second)
+        connect(first)
+        self.assertEqual(add(), pid)
+        self.api(f"projects/{pid}/send", {"agent":"codex", "text":"resume"})
+        self.assertEqual(self.wait_done(pid)["text"], "continued")
+
+    def test_add_existing_keeps_unmarked_room_and_history(self):
+        pid = hashlib.sha1(str(self.project).encode()).hexdigest()[:12]
+        legacy = {"path": str(self.project), "name": "Old", "id": pid}
+        (self.data / "projects.json").write_text(json.dumps([legacy]))
+        self.cfg["agents"]["hermes"]["remote"] = "user@unavailable"
+        self.configure()
+        self.assertEqual(self.api("projects", {"host":"local", "path":str(self.project)})["project"], legacy)
+        self.assertFalse(self.api(f"projects/{pid}/messages")["hermes_files"])
+        self.send(pid, "hello")
+        self.assertIn("42", self.wait_done(pid)["error"])
+
+    def enable_pairing_transport(self):
+        # Stand in for the SSH login only. Run the bundled installer and the actual
+        # forced command independently, under a disposable host home without a checkout.
+        host = self.mini.parent
+        self.ssh.write_text(f"""#!{sys.executable}
+import os, shlex, sys
+from pathlib import Path
+home = Path({str(host)!r})
+os.environ["HOME"] = str(home)
+if sys.argv[-1].startswith("/bin/sh -c "):
+    assert "StrictHostKeyChecking=ask" in sys.argv
+    os.environ["SSH_CONNECTION"] = (home / "peer").read_text() + " 5555 100.64.0.20 22"
+    os.execv("/bin/sh", ["/bin/sh", "-c", sys.argv[-1]])
+assert "IdentitiesOnly=yes" in sys.argv and "BatchMode=yes" in sys.argv
+pub = Path(sys.argv[sys.argv.index("-i") + 1] + ".pub").read_text().split()[1]
+entry = next(line for line in (home / ".ssh/authorized_keys").read_text().splitlines() if shlex.split(line)[1:3] == ["ssh-ed25519", pub])
+assert entry.startswith('from="' + (home / "peer").read_text() + '",')
+forced = shlex.split(entry)[0].split("command=", 1)[1].split(",no-port-forwarding")[0]
+os.environ["SSH_ORIGINAL_COMMAND"] = sys.argv[-1]
+os.execv("/bin/sh", ["/bin/sh", "-c", forced])
+""")
+        (host / "peer").write_text("100.64.0.2")
+        hermes = host / ".local/bin/hermes"
+        hermes.parent.mkdir(parents=True)
+        shutil.copy2(self.cli, hermes)
+        shutil.copy2(self.cli, hermes.with_name("codex"))
+
+    def pairing_result(self):
+        for _ in range(120):
+            job = self.api("host/setup/pair")
+            if job["state"] != "working":
+                return job
+            time.sleep(.05)
+        self.fail("Pairing never finished")
+
+    def test_automatic_pairing_retry_and_reconnect(self):
+        target = {"target": "test@mini.example"}
+        self.assertEqual(self.api("host/setup/pair"), {})
+        self.api("host/setup/pair", target)
+        self.assertEqual(self.pairing_result()["state"], "error")
+        self.assertEqual(self.api("agents")["host"], "")
+
+        self.enable_pairing_transport()
+        host = self.mini.parent
+        keys = host / ".ssh/authorized_keys"
+        keys.parent.mkdir()
+        pub = (self.home / ".ssh/agentroom_host.pub").read_bytes().split()
+        other = b"ssh-ed25519 OtherPublicKey comment mentions " + b" ".join(pub[:2]) + b"\n"
+        keys.write_bytes(other)
+        start = self.api("host/setup/pair", target)
+        self.assertEqual(self.api("host/setup/pair", target)["id"], start["id"])
+        result = self.pairing_result()
+        self.assertEqual(result["state"], "ready", result)
+        self.assertEqual(self.api("host/browse")["path"], str(host))
+        self.assertEqual(self.api("agents")["host"], target["target"])
+        first = keys.read_bytes()
+        self.assertTrue(first.startswith(other + b'from="100.64.0.2",command='))
+        self.assertIn(b'no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 ', first)
+        self.assertFalse((host / ".ssh/agentroom_host").exists())
+        (host / "peer").write_text("100.64.0.8")
+        self.api("host/setup/pair", target)
+        result = self.pairing_result()
+        self.assertEqual(result["state"], "ready", result)
+        self.assertEqual(keys.read_bytes(), first.replace(b"100.64.0.2", b"100.64.0.8"))
+        self.stop_service()
+        self.start_service()
+        self.assertEqual(self.api("host/browse")["path"], str(host))
+        custom = keys.read_bytes().replace(b',command=', b',restrict,command=')
+        keys.write_bytes(custom)
+        self.api("host/setup/pair", target)
+        self.assertEqual(self.pairing_result()["state"], "error")
+        self.assertEqual(keys.read_bytes(), custom)
+
+
+if __name__ == "__main__":
+    unittest.main()

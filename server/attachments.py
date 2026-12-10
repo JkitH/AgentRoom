@@ -1,7 +1,7 @@
 """Files the user attaches to a message (screenshots, photos, PDFs, any file).
 
 They are saved inside the project folder, in `.agentroom/files/`, because that is the one place
-all three agents can open: Claude and Gemini work in that folder on the laptop, and Hermes works in
+all three agents can open: Claude and Antigravity work in that folder on the laptop, and Hermes works in
 the host's synced copy of it. `.agentroom/.gitignore` keeps them out of the project's git.
 """
 from __future__ import annotations
@@ -93,7 +93,7 @@ def prompt_note(files: list, project_path: str, agent: str, visible: bool = True
         lines.append(f"- {os.path.join(project_path, x['path'])}（{what}，原檔名 {x['name']}）")
     if not visible:
         return ("【附件】使用者附了這些檔案，但它們在使用者的筆電上，你這一輪打不開：\n"
-                + "\n".join(lines) + "\n需要內容的話，請使用者描述，或請 Claude / Gemini 看完轉述。")
+                + "\n".join(lines) + "\n需要內容的話，請使用者描述，或請 Claude / Antigravity 看完轉述。")
     return ("【附件】使用者這則訊息附了這些檔案（已存在專案資料夾裡）：\n" + "\n".join(lines)
             + "\n請先打開來看再回答：" + HOW_TO_OPEN.get(agent, "用你的讀檔工具打開。"))
 

@@ -1,123 +1,54 @@
 # AgentRoom
 
-[繁體中文](#繁體中文) · [简体中文](#简体中文) · [English](#english)
+**English** · [繁體中文](README.zh-TW.md)
 
----
+AgentRoom brings Claude Code, Codex, Antigravity, and Hermes into one conversation per project. You can ask Claude to delegate a change to Codex, let Codex edit and test it, then read Claude’s review in the same thread.
 
-## 繁體中文
+Install AgentRoom on the Mac you work from. It serves the interface to its own window and to Safari or Chrome on that Mac. Each project can use a local folder or a folder on another Mac over SSH.
 
-**一個專案資料夾＝一段對話。** Claude、Gemini、Hermes 等多個 AI agent 在同一段對話裡接力工作；
-換人時，新的 agent 會自動拿到「它不在時發生的事」，不用從頭講。
+## Start on one Mac
 
-目標：用一台低規的筆電或手機，遠端操作家裡／辦公室主機上的專案開發，讓多個 agent 交叉協作，
-沒有技術背景也能上手。
+1. **Install the app.** Download and unzip this repository, or open your existing checkout in Finder. Double-click the installer named [安裝 AgentRoom.command](安裝%20AgentRoom.command). If macOS prompts for Command Line Tools, click **Install** and leave the Terminal window open. AgentRoom opens when the build finishes. You can then close Terminal.
+2. **Add a folder.** Use the app window or open [AgentRoom in your browser](http://127.0.0.1:8790/). Click **加入專案資料夾** (Add project folder), choose **這台 Mac** (This Mac), then select your project directory. You can skip SSH entirely.
+3. **Try a turn.** Pick an agent installed and signed in on this Mac. Send “Run `pwd` and show me the result.” The path in the streamed reply should match the folder you selected. Use **停止** (Stop) to interrupt a running turn.
 
-> ⚠️ **開發中（早期版本）**：目前是作者自用的「筆電＋主機」雙機版本，需要 macOS、Tailscale 和一些終端機操作。
-> 正在改成「主機跑全部、筆電只開網頁」的版本，進度見 [ROADMAP.md](ROADMAP.md)。
+For daily use, launch AgentRoom from the Applications folder in your home directory. Closing its window keeps the browser session available. **⌘Q** stops the service. Open the app again and select the same project to return to its conversation.
 
-### 現有功能
-- 每個專案一段對話，Claude / Gemini / Hermes 隨時換手並自動交接
-- 選模型、思考強度；每則回覆標示是哪個模型
-- 附件：貼上截圖、拖曳檔案、iPhone HEIC 自動轉檔
-- Skills：從 GitHub／zip／資料夾安裝，輸入框打 `/` 叫出
-- 右側預覽面板：專案網頁、開發伺服器、桌面／手機寬度
-- 手機版排版
-- 兩台機器的名字可以自己取（左下角「機器名稱」）
-- 介面可切換繁體／簡體中文（左上角「简／繁」）
+## Let Claude delegate to Codex
 
-### 安裝（目前版本）
-需要：兩台 Mac（筆電＋主機）、兩台都裝 [Tailscale](https://tailscale.com)、主機上裝好 `hermes`，筆電上裝好 `claude`／`agy`。
+With Claude Code and Codex both signed in on the Mac that holds the project, select **Claude** and send one request, for example:
 
-```bash
-HOST_SSH=你的帳號@主機的Tailscale位址 ./install.sh
-```
-接著在主機上執行（`LAPTOP_IP` 是筆電的 Tailscale 位址，最後一個參數是上一步印出的鑰匙）：
-```bash
-LAPTOP_IP=100.x.y.z ./remote/setup_host.sh "ssh-ed25519 AAAA…"
-```
-完整說明：[docs/USAGE.zh-TW.md](docs/USAGE.zh-TW.md)（[简体中文](docs/USAGE.zh-CN.md)）
+> Ask Codex to fix the failing test and run it. When Codex finishes, review the diff and tell me whether the fix addresses the failure.
 
-### ⚠️ 安全提醒
-- 目前版本的 agent **全部指令免核准**，可以在你的電腦上執行任何指令。只在你信任的專案使用。
-- AgentRoom 只呼叫各家官方 CLI，使用你自己的帳號登入；請遵守各家服務條款，不要共用帳號或 token。
+The thread shows Claude’s assignment, Codex’s result, and Claude’s review in order. You can close the browser tab while the app keeps running. **Stop** cancels the remaining handoff steps. To choose the next agent yourself, use the buttons below the message box.
 
----
+## Work on a Mac mini over SSH
 
-## 简体中文
+| Where | First-time setup |
+| --- | --- |
+| Mac mini | Enable **System Settings → General → Sharing → Remote Login** for your account. Install the agent CLI you want to use there. The mini needs to be reachable from the laptop over your LAN or Tailscale. |
+| Laptop, in AgentRoom | Click **加入專案資料夾 → 遠端主機（SSH）**. Enter the mini’s account and address, such as `alex@mac-mini.local`, then click **連線並設定** (Connect and set up). |
+| Laptop, in Terminal | AgentRoom opens Terminal for you. Verify the host fingerprint and enter the mini’s login password if prompted. AgentRoom installs its SSH helper, sets up a dedicated key, and checks the connection. |
 
-**一个项目文件夹＝一段对话。** Claude、Gemini、Hermes 等多个 AI agent 在同一段对话里接力工作；
-换人时，新的 agent 会自动拿到「它不在时发生的事」，不用从头讲。
+Return to the folder picker and select a folder on the mini. The agents run there and edit those files. Only the laptop runs AgentRoom.app. If the mini was paired with an older version, click **重新配對** (Pair again) in the remote folder picker to update the helper for automatic handoffs.
 
-目标：用一台低规的笔记本或手机，远程操作家里／办公室主机上的项目开发，让多个 agent 交叉协作，
-没有技术背景也能上手。
+## Agents and settings
 
-> ⚠️ **开发中（早期版本）**：目前是作者自用的「笔记本＋主机」双机版本，需要 macOS、Tailscale 和一些终端操作。
-> 正在改成「主机跑全部、笔记本只开网页」的版本，进度见 [ROADMAP.md](ROADMAP.md)（繁体中文）。
+| Agent | What you can change in AgentRoom |
+| --- | --- |
+| Claude Code and Codex | Choose a model and a supported reasoning effort in the sidebar. The next message uses your selection. |
+| Antigravity | Choose a Gemini model offered by Google’s `agy` CLI. AgentRoom needs the CLI even if the Antigravity desktop app is installed. |
+| Hermes | Select a native installation or a Docker instance. Give each a nickname and address it with `@nickname`. Change its model in Hermes, then return to AgentRoom or click **重新檢查** (Recheck) to see the new model. |
 
-### 现有功能
-- 每个项目一段对话，Claude / Gemini / Hermes 随时换手并自动交接
-- 选模型、思考强度；每则回复标示是哪个模型
-- 附件：粘贴截图、拖拽文件、iPhone HEIC 自动转格式
-- Skills：从 GitHub／zip／文件夹安装，输入框打 `/` 叫出
-- 右侧预览面板：项目网页、开发服务器、桌面／手机宽度
-- 手机版排版
-- 两台机器的名字可以自己取（左下角「机器名称」）
-- 界面可切换繁体／简体中文（左上角「简／繁」，或网址加 `?lang=zh-CN`）
+- **Multiple Hermes instances.** Start Docker Desktop and click **Recheck**. For an existing container, mount the project directory so Hermes can edit it. AgentRoom can also use an existing `hermes-data` volume with the official image. Each instance keeps its own agent session.
+- **Removing a Hermes instance.** Unbind it in the sidebar, then expand the unbound list. Choose **重新綁定** (Rebind) to use it again, or **永久刪除** (Delete permanently) to keep it out of AgentRoom after rescans and restarts. Its installation, Docker data, and past conversations are preserved.
+- **Disconnecting a Mac mini.** Disconnect the remote Mac from the project picker. Project history, the host’s SSH key authorization, and CLI sign-ins such as Claude Code and Codex are preserved.
+- **Execution permissions.** Codex uses a `workspace-write` sandbox. Claude Code, Antigravity, and the legacy Hermes CLI can run commands without individual approval. Native and Docker Hermes gateways use their instance’s approval settings. Choose projects you trust.
 
-### 安装（目前版本）
-需要：两台 Mac（笔记本＋主机）、两台都装 [Tailscale](https://tailscale.com)、主机上装好 `hermes`，笔记本上装好 `claude`／`agy`。
-
-```bash
-HOST_SSH=你的账号@主机的Tailscale地址 ./install.sh
-```
-接着在主机上运行（`LAPTOP_IP` 是笔记本的 Tailscale 地址，最后一个参数是上一步打印出的密钥）：
-```bash
-LAPTOP_IP=100.x.y.z ./remote/setup_host.sh "ssh-ed25519 AAAA…"
-```
-完整说明：[docs/USAGE.zh-CN.md](docs/USAGE.zh-CN.md)
-
-### ⚠️ 安全提醒
-- 目前版本的 agent **全部指令免核准**，可以在你的电脑上运行任何指令。只在你信任的项目使用。
-- AgentRoom 只调用各家官方 CLI，使用你自己的账号登录；请遵守各家服务条款，不要共用账号或 token。
-
----
-
-## English
-
-**One project folder = one conversation.** Several AI agents (Claude, Gemini, Hermes, …) take turns in the
-same conversation; when you switch agents, the new one is handed what happened while it was away.
-
-Goal: drive development on a home/office host from a low-spec laptop or phone, with multiple agents
-collaborating — simple enough for non-technical users.
-
-> ⚠️ **Early, work in progress.** The current version is the author's own two-Mac setup (laptop + host) and needs
-> macOS, Tailscale and some terminal work. It is being reworked into "the host runs everything, the laptop just opens
-> a web page". See [ROADMAP.md](ROADMAP.md) (Traditional Chinese).
-
-### Features today
-- One conversation per project; hand off between Claude / Gemini / Hermes at any time
-- Pick model and reasoning effort; each reply shows which model answered
-- Attachments: paste screenshots, drag files, HEIC auto-conversion
-- Skills: install from GitHub / zip / folders, invoke with `/`
-- Side preview panel for project pages and dev servers, desktop / phone width
-- Mobile layout
-- Name the two machines whatever you like ("機器名稱" at the bottom left)
-- UI in Traditional or Simplified Chinese ("简/繁" at the top left, or `?lang=zh-CN`); English UI is on the roadmap
-
-### Install (current version)
-Requires two Macs (laptop + host) on [Tailscale](https://tailscale.com), `hermes` on the host, `claude` / `agy` on the laptop.
-
-```bash
-HOST_SSH=user@host-tailscale-ip ./install.sh
-```
-Then on the host (`LAPTOP_IP` = the laptop's Tailscale address; the last argument is the key printed above):
-```bash
-LAPTOP_IP=100.x.y.z ./remote/setup_host.sh "ssh-ed25519 AAAA…"
-```
-
-### ⚠️ Security
-- Agents currently run with **all approvals off** and can run any command on your machine. Use only on projects you trust.
-- AgentRoom only calls each vendor's official CLI with your own login. Follow each vendor's terms; don't share accounts or tokens.
+You can also paste screenshots, attach files, invoke installed skills with `/`, and preview project pages alongside the chat. For profile settings and host permissions, see the [detailed usage guide (Traditional Chinese)](docs/USAGE.zh-TW.md).
 
 ## License
-[MIT](LICENSE)
+
+AgentRoom is distributed under the [MIT License](LICENSE), copyright © 2026 JkitH.
+
+Hermes Agent also uses MIT. If you distribute a fork or a copy of Hermes Agent, its maintainers require you to use your own Google Cloud OAuth client. See the [Hermes Agent license and credential notice](https://github.com/NousResearch/hermes-agent/blob/main/LICENSE).

@@ -4,7 +4,7 @@ A skill is a folder with a SKILL.md (YAML frontmatter with `name` and `descripti
 looks for them in its own place:
 
   Claude   ~/.claude/skills/<name>/
-  Gemini   ~/.gemini/config/skills/<name>/          (agy's global customization root)
+  Antigravity   ~/.gemini/config/skills/<name>/          (agy's global customization root)
   Hermes   ~/.hermes/skills/<category>/<name>/
 
 The laptop's service (server/agentroom.py) and the host's gate (remote/host_gate.py) both use this file,
@@ -34,6 +34,7 @@ MARK = ".agentroom-skill.json"  # where AgentRoom notes the source of a skill it
 SKIP_PARTS = {"__MACOSX", ".git", "node_modules", "__pycache__", ".DS_Store"}
 
 AGENT_DIRS = {
+    "codex": (".agents", "skills"),
     "claude": (".claude", "skills"),
     "gemini": (".gemini", "config", "skills"),
     "hermes": (".hermes", "skills"),
