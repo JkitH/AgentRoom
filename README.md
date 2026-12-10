@@ -23,6 +23,7 @@
 - 右側預覽面板：專案網頁、開發伺服器、桌面／手機寬度
 - 手機版排版
 - 兩台機器的名字可以自己取（左下角「機器名稱」）
+- 介面可切換繁體／簡體中文（左上角「简／繁」）
 
 ### 安裝（目前版本）
 需要：兩台 Mac（筆電＋主機）、兩台都裝 [Tailscale](https://tailscale.com)、主機上裝好 `hermes`，筆電上裝好 `claude`／`agy`。
@@ -52,7 +53,6 @@ LAPTOP_IP=100.x.y.z ./remote/setup_host.sh "ssh-ed25519 AAAA…"
 
 > ⚠️ **开发中（早期版本）**：目前是作者自用的「笔记本＋主机」双机版本，需要 macOS、Tailscale 和一些终端操作。
 > 正在改成「主机跑全部、笔记本只开网页」的版本，进度见 [ROADMAP.md](ROADMAP.md)（繁体中文）。
-> 界面目前只有繁体中文。
 
 ### 现有功能
 - 每个项目一段对话，Claude / Gemini / Hermes 随时换手并自动交接
@@ -62,6 +62,7 @@ LAPTOP_IP=100.x.y.z ./remote/setup_host.sh "ssh-ed25519 AAAA…"
 - 右侧预览面板：项目网页、开发服务器、桌面／手机宽度
 - 手机版排版
 - 两台机器的名字可以自己取（左下角「机器名称」）
+- 界面可切换繁体／简体中文（左上角「简／繁」，或网址加 `?lang=zh-CN`）
 
 ### 安装（目前版本）
 需要：两台 Mac（笔记本＋主机）、两台都装 [Tailscale](https://tailscale.com)、主机上装好 `hermes`，笔记本上装好 `claude`／`agy`。
@@ -101,6 +102,7 @@ collaborating — simple enough for non-technical users.
 - Side preview panel for project pages and dev servers, desktop / phone width
 - Mobile layout
 - Name the two machines whatever you like ("機器名稱" at the bottom left)
+- UI in Traditional or Simplified Chinese ("简/繁" at the top left, or `?lang=zh-CN`); English UI is on the roadmap
 
 ### Install (current version)
 Requires two Macs (laptop + host) on [Tailscale](https://tailscale.com), `hermes` on the host, `claude` / `agy` on the laptop.
