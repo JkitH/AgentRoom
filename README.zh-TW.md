@@ -47,4 +47,8 @@ AgentRoom 讓 Claude Code、Codex、Antigravity 和 Hermes 在同一個專案裡
 
 你也可以貼上截圖、附加檔案、輸入 `/` 呼叫已安裝的技能，或在對話旁預覽專案網頁。Hermes profile、主機權限和其他操作請見[完整使用說明](docs/USAGE.zh-TW.md)。
 
-[MIT 授權條款](LICENSE)
+## 授權條款
+
+AgentRoom 採用 [MIT 授權條款](LICENSE)，著作權為 © 2026 JkitH。
+
+Hermes Agent 同樣採用 MIT。若你散布 Hermes Agent 的分支或副本，依其維護者的規定，須使用自己的 Google Cloud OAuth 用戶端。詳見 [Hermes Agent 授權條款與憑證說明](https://github.com/NousResearch/hermes-agent/blob/main/LICENSE)。

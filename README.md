@@ -47,4 +47,8 @@ Return to the folder picker and select a folder on the mini. The agents run ther
 
 You can also paste screenshots, attach files, invoke installed skills with `/`, and preview project pages alongside the chat. For profile settings and host permissions, see the [detailed usage guide (Traditional Chinese)](docs/USAGE.zh-TW.md).
 
-[MIT License](LICENSE)
+## License
+
+AgentRoom is distributed under the [MIT License](LICENSE), copyright © 2026 JkitH.
+
+Hermes Agent also uses MIT. If you distribute a fork or a copy of Hermes Agent, its maintainers require you to use your own Google Cloud OAuth client. See the [Hermes Agent license and credential notice](https://github.com/NousResearch/hermes-agent/blob/main/LICENSE).
