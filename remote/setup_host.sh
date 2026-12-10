@@ -20,6 +20,8 @@ BASE=~/.agentroom-remote
 mkdir -p $BASE/scratch $BASE/runs
 # install (not cp) replaces the read-only copies when this is run again to update the gate
 install -m 400 "$HERE/../server/project_folders.py" $BASE/project_folders.py
+install -m 400 "$HERE/../server/codex_cli.py" $BASE/codex_cli.py
+install -m 400 "$HERE/../server/claude_cli.py" $BASE/claude_cli.py
 install -m 500 "$HERE/host_gate.py" $BASE/gate.py
 install -m 400 "$HERE/../server/syncstate.py" $BASE/syncstate.py
 install -m 400 "$HERE/../server/attachments.py" $BASE/attachments.py

@@ -34,6 +34,7 @@ MARK = ".agentroom-skill.json"  # where AgentRoom notes the source of a skill it
 SKIP_PARTS = {"__MACOSX", ".git", "node_modules", "__pycache__", ".DS_Store"}
 
 AGENT_DIRS = {
+    "codex": (".agents", "skills"),
     "claude": (".claude", "skills"),
     "gemini": (".gemini", "config", "skills"),
     "hermes": (".hermes", "skills"),

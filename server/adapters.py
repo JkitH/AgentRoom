@@ -6,6 +6,9 @@ streamed text, tool activity, and the final answer plus the session id to resume
 """
 from __future__ import annotations
 
+import claude_cli
+import codex_cli
+
 import base64
 import json
 import os
@@ -15,8 +18,9 @@ AGENTS = {
     "claude": {"name": "Claude", "color": "#E08262"},
     "hermes": {"name": "Hermes", "color": "#9B82F3"},
     "gemini": {"name": "Gemini", "color": "#E5A23C"},
+    "codex": {"name": "Codex", "color": "#71C9B2"},
 }
-ORDER = ["claude", "hermes", "gemini"]
+ORDER = list(AGENTS)
 
 # The user wants nothing blocked (2026-12-05). Claude and Hermes run with approvals off; agy has
 # no known "allow everything" switch here, so Gemini gets every everyday command, shells included.
@@ -105,8 +109,8 @@ def claude_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     argv = [cfg.get("bin") or "claude", "-p",
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--permission-mode", "bypassPermissions",  # the user wants nothing blocked (2026-12-05)
-            "--effort", cfg.get("effort") or DEFAULT_EFFORT,
             "--append-system-prompt", WORK_STANDARD]
+    argv += claude_cli.reasoning_flags(cfg.get("effort", DEFAULT_EFFORT), cfg.get("ultracode"))
     if cfg.get("model"):
         argv += ["--model", cfg["model"]]
     if session:
@@ -341,6 +345,41 @@ def gemini_model_from_log(started_s: float) -> str:
     return found[-1] if found else ""
 
 
+def codex_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
+    name = cfg.get("bin") or "codex"
+    return codex_cli.command(codex_cli.executable(name) or name, session, cfg.get("model"), cfg.get("effort")), prompt
+
+
+def codex_parse(ev: dict, acc: Acc):
+    kind = ev.get("type")
+    if kind == "thread.started":
+        acc.session_id = ev.get("thread_id")
+    elif kind == "turn.failed":
+        acc.error = (ev.get("error") or {}).get("message") or "Codex 執行失敗"
+    elif kind == "error":
+        # The CLI also emits error events for recoverable retries. A completed turn clears them.
+        acc.error = ev.get("message") or "Codex 執行失敗"
+    elif kind == "turn.completed":
+        acc.error = None
+    elif kind in ("item.started", "item.completed"):
+        item = ev.get("item") or {}
+        item_type = item.get("type")
+        if kind == "item.completed" and item_type == "agent_message":
+            text = item.get("text") or ""
+            acc.need_sep = bool(acc.text)
+            acc.text_delta(text)
+        elif item_type == "command_execution":
+            if kind == "item.started":
+                acc.tool("執行指令", item.get("command", "")[:160])
+            elif item.get("exit_code") not in (0, None):
+                acc.tool("指令失敗", item.get("command", "")[:160], error=True)
+        elif kind == "item.completed" and item_type == "file_change":
+            for change in item.get("changes") or []:
+                acc.tool("修改檔案", change.get("path", ""))
+        elif kind == "item.started" and item_type == "mcp_tool_call":
+            acc.tool(item.get("tool") or "MCP", item.get("server") or "")
+
+
 def raw_default(line: str, acc: Acc):
     pass
 
@@ -349,8 +388,9 @@ ADAPTERS = {
     "claude": (claude_cmd, claude_parse, raw_default),
     "hermes": (hermes_cmd, hermes_parse, raw_default),
     "gemini": (gemini_cmd, gemini_parse, gemini_raw),
+    "codex": (codex_cmd, codex_parse, raw_default),
 }
 
-RESUME_ERROR = re.compile(r"(no (conversation|session)|session.*not found|conversation.*not found|"
+RESUME_ERROR = re.compile(r"(no (conversation|session)|session.*not found|conversation.*not found|thread.*not found|"
                           r"could not (find|resume)|unknown (session|conversation)|invalid (session|conversation))",
                           re.I)

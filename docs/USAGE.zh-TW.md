@@ -2,7 +2,7 @@
 
 > 服務在筆電上執行。首次使用請在 Finder 雙擊 [安裝 AgentRoom.command](../安裝%20AgentRoom.command)，安裝完成會自動打開 App。Safari 和 Chrome 也可以開啟 [本機網頁](http://127.0.0.1:8790/)。「筆電」是你手上那台、「主機」是透過 SSH 連線的遠端 Mac；兩個名字都可以在左下角「機器名稱」改成你喜歡的。開源後的方向見 [ROADMAP.md](../ROADMAP.md)。
 
-一個專案資料夾 = 一段對話。對話中隨時可以換 Claude / Hermes / Gemini 接手；
+一個專案資料夾 = 一段對話。對話中隨時可以換 Claude / Hermes / Gemini / Codex 接手；
 換人時，新的 agent 會拿到「它不在時發生的事」，不用從頭講。
 
 ## 誰在哪台跑
@@ -14,10 +14,11 @@
 |---|---|---|
 | App + 服務 | 筆電（`~/Applications/AgentRoom.app`） | — |
 | Claude | 筆電 | 筆電上 `claude` 的訂閱帳號 |
+| Codex | 筆電 | 筆電上 Codex CLI 登入的帳號 |
 | Gemini | 筆電 | 筆電上 `agy`（Antigravity CLI）的 Google 帳號 |
 | Hermes | 主機 | 主機的 `~/.hermes`（預設 profile） |
 
-專案資料夾在主機上（清單裡標「主機」）時，三個 agent 都在主機上跑，改的就是主機上的檔案，
+專案資料夾在主機上（清單裡標「主機」）時，四個 agent 都在主機上跑，改的就是主機上的檔案，
 用主機自己的 Claude / Gemini 登入（見「主機上的專案」）。
 
 ## 怎麼用
@@ -26,10 +27,11 @@
 - 按「＋ 加入專案資料夾」選「這台 Mac」或「遠端主機（SSH）」。側欄的機器名稱標示資料夾在哪裡。
 - 選「這台 Mac」時，桌面 App 會開原生選擇器，Safari 或 Chrome 會開網頁資料夾選擇器。即使已設定 SSH，每個新本機專案仍使用本機的 CLI。
 - 第一次選 SSH 時，先在 Mac mini 開啟「遠端登入」。在筆電填入 Mac mini 的帳號和位址，按「連線並設定」，依自動開啟的終端機提示登入。網頁會在配對成功後顯示遠端資料夾。
-- 輸入框底列的 Claude｜Hermes｜Gemini 選誰回答（⌘1 / ⌘2 / ⌘3），或訊息開頭打 `@hermes`；輸入框和送出鍵跟著換成那個 agent 的顏色。工作中送出鍵變成「停止 <agent>」
-- 「停止」中止工作中的 agent；「新對話」封存目前對話、三個 agent 都從頭開始
-- 左側每個 agent 下面可以選模型，每則回覆下方會標出是哪個模型回的：
-  - Claude：Opus / Sonnet / Haiku
+- 輸入框底列的 Claude｜Hermes｜Gemini｜Codex 選誰回答（⌘1 到 ⌘4），或訊息開頭打 `@hermes`；輸入框和送出鍵跟著換成那個 agent 的顏色。工作中送出鍵變成「停止 <agent>」
+- 「停止」中止工作中的 agent；「新對話」封存目前對話、四個 agent 都從頭開始
+- Claude 和 Codex 登入後，在左側各自的模型選單調整模型，再按「推理強度」選該模型支援的等級。設定從下一則訊息生效，各台 Mac 分別記住你的選擇。Claude 提供 Ultracode 時，可以在同一處開關。
+- 左側支援選擇模型的 agent 會顯示選單，每則回覆下方會標出是哪個模型回的：
+  - Claude 和 Codex 的模型清單由專案所在 Mac 的 CLI 提供，也可以選「使用 CLI 預設」。
   - Gemini：`agy` 提供的 Gemini 模型
   - Hermes（「預設」=主機設定的主模型），三組，清單由主機門衛即時整理：
     - `Ollama · …`：Hermes 平常用的 Ollama 雲端模型（Hermes 自己的快取）
@@ -60,11 +62,11 @@
   其他地方 → 只在主機上（點標題的路徑會說筆電上沒有副本）
 - 不能當專案的：家目錄本身、`Library`、家目錄裡放設定和金鑰的隱藏資料夾，以及任何包含金鑰檔的資料夾
   （例外開放：程式資料夾 `~/.hermes/skills`、`plugins`、`scripts`、`hooks`）
-- 三個 agent 都由主機門衛啟動，權限跟筆電上一樣（見「權限」），指令列寫死在門衛裡，筆電只能選 agent、資料夾和模型
+- 四個 agent 都由主機門衛啟動，權限跟筆電上一樣（見「權限」），指令列寫死在門衛裡，筆電只能選 agent、資料夾和模型
 - 附件存到主機上專案的 `.agentroom/files/`；畫面上的圖片經門衛讀回來（附件快取一天）
 - 預覽（右上「預覽」）：有筆電副本就讀副本；只在主機上的專案，經門衛的 `view` 即時讀主機上的檔案
   （網頁、圖片、程式碼都能看，資料夾會列清單；隱藏檔不給看，單檔上限 40 MB）
-- 不用等同步：三個 agent 在同一台機器上
+- 不用等同步：四個 agent 在同一台機器上
 
 **第一次要在主機上登入 Claude 和 Gemini**（左下角各有一行「主機上：…」，未登入時有「主機登入」按鈕）：
 按下去 AgentRoom 會跳出登入視窗，並在筆電的瀏覽器打開登入網頁；登入後把網頁顯示的**授權碼**貼回視窗、按「完成登入」。
@@ -81,7 +83,7 @@
 - **通知**：agent 做完（或出錯、被中止）而你沒在看那個專案時，跳系統通知；點通知直接打開那個專案。
   第一次開會問「允許通知」。你正看著那個專案就不跳
 - **Dock 數字**：AgentRoom 不在前景時進來的回覆數，切回來就清掉
-- **選單列小圖示**：三個點；有 agent 在工作時它那顆會亮著閃，其他變淡。點開看每個專案誰在工作、做多久，點一下直接打開；
+- **選單列小圖示**：四個點；有 agent 在工作時它那顆會亮著閃，其他變淡。點開看每個專案誰在工作、做多久，點一下直接打開；
   也有「登入時自動開啟」和「結束」
 - **Dock 右鍵選單**：同一份專案清單
 - 這些都靠 App 每 2 秒問一次服務的 `/api/activity`（只在本機）
@@ -90,7 +92,7 @@
 
 - 輸入框左邊的迴紋針選檔，或直接 ⌘V 貼上截圖、把檔案拖進視窗；可以只附檔不打字
 - 檔案存在專案資料夾的 `.agentroom/files/`（裡面有 `.gitignore`，不會進 git）。
-  放這裡是因為三個 agent 都打得開：Claude、Gemini 在筆電上直接讀，Hermes 讀主機上同步過去的那一份
+  放這裡是因為四個 agent 都打得開：Claude、Gemini、Codex 在筆電上直接讀，Hermes 讀主機上同步過去的那一份
 - agent 收到的是檔案路徑，自己打開看：Claude 用 Read（圖片、PDF 都行），Gemini 用它的讀檔工具，
   Hermes 用 vision_analyze（主機設定的看圖模型）
 - iPhone 照片（HEIC）、TIFF、BMP 上傳時自動轉成 JPG；單檔上限 40 MB
@@ -164,7 +166,7 @@
 
 - 筆電：`~/.ssh/agentroom_host`（AgentRoom 專用）
 - 主機：`~/.ssh/authorized_keys` 裡這把鑰匙限定只能從配對時 Mac mini 看到的筆電 IP 登入，
-  而且登入後只能執行 `~/.agentroom-remote/gate.py`：叫三個 agent、列可選模型和登入狀態、在主機上登入 Claude / Gemini、瀏覽 / 建立專案資料夾、
+  而且登入後只能執行 `~/.agentroom-remote/gate.py`：叫四個 agent、列可選模型和登入狀態、在主機上登入 Claude / Gemini、瀏覽 / 建立專案資料夾、
   存取專案附件、比對資料夾、停止，其他一律拒絕
   （紀錄在 `~/.agentroom-remote/gate.log`）
 - 收回權限：在主機 `authorized_keys` 移除對應筆電公鑰且指定 `~/.agentroom-remote/gate.py` 的那一行
@@ -177,12 +179,12 @@ Gemini 的模型名稱若已帶強度（如 `gemini-4-hydrogen-high`），就以
 
 ## 權限
 
-目前版本預設：不要有任何指令被擋下（全放行）。⚠️ agent 可以在你的電腦上執行任何指令，只在你信任的專案使用。開源版會改成預設要核准，見 ROADMAP。
+Codex 在專案的 workspace-write 沙盒中執行。其餘三個 agent 使用下列權限。⚠️ agent 可以在你的電腦上執行任何指令，只在你信任的專案使用。開源版會改成預設要核准，見 ROADMAP。
 
 - Claude：`bypassPermissions`，所有工具和指令都不需核准
 - Hermes：帶 `HERMES_YOLO_MODE=1` 啟動，跳過危險指令核准
 - Gemini：`--dangerously-skip-permissions`，所有指令自動核准（放行清單只留作備援）
-- 「刪除、安裝、對外發送前先問」只剩協作說明裡的約定，工具本身不再攔
+- 上述 Claude、Hermes、Gemini 的執行權限由各自的 CLI 控制。
 
 ## 檔案
 

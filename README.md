@@ -6,7 +6,7 @@
 
 ## 繁體中文
 
-**一個專案資料夾＝一段對話。** Claude、Gemini、Hermes 等多個 AI agent 在同一段對話裡接力工作；
+**一個專案資料夾＝一段對話。** Claude、Gemini、Hermes、Codex 等多個 AI agent 在同一段對話裡接力工作；
 換人時，新的 agent 會自動拿到「它不在時發生的事」，不用從頭講。
 
 目標：用一台低規的筆電或手機，遠端操作家裡／辦公室主機上的專案開發，讓多個 agent 交叉協作，
@@ -19,6 +19,8 @@
 1. **在筆電安裝。** 用 Finder 開啟這份 README 所在的資料夾，雙擊 **[安裝 AgentRoom.command](安裝%20AgentRoom.command)**。如果 macOS 提示安裝命令列工具，按「安裝」，讓終端機視窗開著。安裝完成會自動開啟 AgentRoom.app。
 2. **在筆電開網頁。** 用 Safari 或 Chrome 開啟 [AgentRoom](http://127.0.0.1:8790/)，按「加入專案資料夾」。專案在筆電就選「這台 Mac」並挑選資料夾。專案在 Mac mini 就選「遠端主機（SSH）」，首次連線依下方步驟配對。
 3. **試跑第一則訊息。** 選一個已登入的 agent，送出「請執行 pwd」，確認回覆是剛選的專案路徑。
+
+Claude 和 Codex 登入後，在左側欄選模型與「推理強度」，下一則訊息就會使用新設定。用輸入框下方的 agent 按鈕讓另一個 agent 接手同一段對話。Codex 若顯示「未登入」，在 App 按「登入」，或在專案所在的 Mac 執行 `codex login`，完成後按「重新檢查」。已配對的 Mac mini 請在遠端資料夾選擇器按「重新配對」更新門衛。
 
 往後只要在筆電打開 AgentRoom.app 和瀏覽器書籤。關閉 App 視窗後仍可用瀏覽器操作，按 ⌘Q 才會停止服務。
 
@@ -42,7 +44,7 @@
 
 ### 現有功能
 
-- 每個專案一段對話，Claude / Gemini / Hermes 隨時換手並自動交接
+- 每個專案一段對話，Claude / Gemini / Hermes / Codex 隨時換手並自動交接
 - 選模型、思考強度；每則回覆標示是哪個模型
 - 附件：貼上截圖、拖曳檔案、iPhone HEIC 自動轉檔
 - Skills：從 GitHub／zip／資料夾安裝，輸入框打 `/` 叫出
@@ -51,14 +53,14 @@
 - 兩台機器的名字可以自己取（左下角「機器名稱」）
 
 ### ⚠️ 安全提醒
-- 目前版本的 agent **全部指令免核准**，可以在你的電腦上執行任何指令。只在你信任的專案使用。
+- Codex 使用 `workspace-write` 沙盒修改專案檔案。Claude、Gemini 和 Hermes 的指令免核准，可以在你的電腦上執行任何指令。只在你信任的專案使用。
 - AgentRoom 只呼叫各家官方 CLI，使用你自己的帳號登入；請遵守各家服務條款，不要共用帳號或 token。
 
 ---
 
 ## English
 
-**One project folder = one conversation.** Several AI agents (Claude, Gemini, Hermes, …) take turns in the
+**One project folder = one conversation.** Several AI agents (Claude, Gemini, Hermes, Codex, …) take turns in the
 same conversation; when you switch agents, the new one is handed what happened while it was away.
 
 Goal: drive development on a home/office host from a low-spec laptop or phone, with multiple agents
@@ -71,6 +73,8 @@ collaborating — simple enough for non-technical users.
 1. **Install on the laptop.** In Finder, double-click **[安裝 AgentRoom.command](安裝%20AgentRoom.command)** in the folder containing this README. If macOS prompts for Command Line Tools, click Install and leave the Terminal window open. AgentRoom.app opens when installation finishes.
 2. **Open the laptop web page.** In Safari or Chrome, open [AgentRoom](http://127.0.0.1:8790/) and click **加入專案資料夾** (Add project folder). Choose **這台 Mac** (This Mac) for a laptop project. Choose **遠端主機（SSH）** (Remote host) for a Mac mini project and follow the first-time pairing steps below.
 3. **Try a message.** Select a signed-in agent and send “Run pwd.” The reply should match the project folder you chose.
+
+Once signed in, choose a model and reasoning effort under Claude or Codex in the sidebar. The next message uses those settings. Use the agent buttons below the composer to hand the same conversation to another agent. If Codex needs a login, click **登入** in the app or run `codex login` on the Mac that holds the project, then click **重新檢查**. For a previously paired mini, use **重新配對** in the remote folder picker to update the gate.
 
 For daily use, open AgentRoom.app on the laptop and use your browser bookmark. You can close the app window. Quitting the app with ⌘Q stops the service.
 
@@ -92,7 +96,7 @@ For daily use, open AgentRoom.app on the laptop and use your browser bookmark. Y
 
 ### Features today
 
-- One conversation per project; hand off between Claude / Gemini / Hermes at any time
+- One conversation per project; hand off between Claude / Gemini / Hermes / Codex at any time
 - Pick model and reasoning effort; each reply shows which model answered
 - Attachments: paste screenshots, drag files, HEIC auto-conversion
 - Skills: install from GitHub / zip / folders, invoke with `/`
@@ -101,7 +105,7 @@ For daily use, open AgentRoom.app on the laptop and use your browser bookmark. Y
 - Name the two machines whatever you like ("機器名稱" at the bottom left)
 
 ### ⚠️ Security
-- Agents currently run with **all approvals off** and can run any command on your machine. Use only on projects you trust.
+- Codex runs with the `workspace-write` sandbox. Claude, Gemini and Hermes run with **all approvals off** and can run any command on your machine. Use only on projects you trust.
 - AgentRoom only calls each vendor's official CLI with your own login. Follow each vendor's terms; don't share accounts or tokens.
 
 ## License

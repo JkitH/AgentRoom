@@ -34,6 +34,9 @@ case "${1:-}" in
       echo "試跑沒成功，token 可能貼錯了；可以再按一次「登入」重來。"
     fi
     ;;
+  codex)
+    exec /usr/bin/python3 -B "$BASE/codex_cli.py" --device-auth
+    ;;
   gemini)
     echo "在主機上登入 Gemini：照畫面用你的 Google 帳號登入。"
     echo "登入完成、看到輸入框後，輸入 /quit 離開，再回 AgentRoom 按「重新檢查」。"
@@ -41,7 +44,7 @@ case "${1:-}" in
     cd ~ && agy
     ;;
   *)
-    echo "usage: login.sh claude|gemini"
+    echo "usage: login.sh claude|gemini|codex"
     exit 2
     ;;
 esac

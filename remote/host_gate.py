@@ -53,6 +53,8 @@ LOG = os.path.join(BASE, "gate.log")
 MAX_PROMPT = 4 * 1024 * 1024
 
 sys.path.insert(0, BASE)
+import claude_cli
+import codex_cli
 from project_folders import SYNC_ROOT, browse, browsable, inside, project_dir, short, why_not
 from syncstate import fingerprint  # noqa: E402
 import attachments as att  # noqa: E402
@@ -270,7 +272,7 @@ def agent_env(agent):
 
 
 def agent_status():
-    out = {}
+    out = {"codex": codex_cli.status(codex_cli.executable(), agent_env("codex"))}
     if not os.path.exists(CLAUDE):
         out["claude"] = {"state": "missing"}
     else:
@@ -281,6 +283,8 @@ def agent_status():
         except Exception:
             ok = False
         out["claude"] = {"state": "ok" if ok else "login"}
+        if ok:
+            out["claude"].update(claude_cli.catalog(CLAUDE, agent_env("claude")))
     if not os.path.exists(AGY):
         out["gemini"] = {"state": "missing"}
     else:
@@ -517,9 +521,13 @@ WORK_STANDARD = ("你在 AgentRoom 裡替使用者做正式工作，不是快問
 def run_turn(req, agent):
     run_id = check(req.get("run_id"), r"[a-f0-9]{8,40}", "run id")
     session = check(req.get("session"), r"[A-Za-z0-9_.:-]{0,200}", "session")
-    model = check(req.get("model"), r"[A-Za-z0-9._:/@-]{0,120}", "model")
-    effort = req.get("effort") or "high"  # same default as the laptop (server/adapters.py DEFAULT_EFFORT)
-    if effort not in ("low", "medium", "high", "xhigh", "max"):
+    model_pattern = r"[A-Za-z0-9._:/@-]{0,120}" + (r"(?:\[1m\])?" if agent == "claude" else "")
+    model = check(req.get("model"), model_pattern, "model")
+    effort = req.get("effort", "" if agent == "codex" else "high")
+    allowed_efforts = ("", "low", "medium", "high", "xhigh", "max")
+    if agent == "codex":
+        allowed_efforts += ("none", "minimal", "ultra")
+    if effort not in allowed_efforts:
         fail("bad effort")
     cwd = req.get("cwd") or ""
     if agent == "hermes" and cwd.startswith("scratch:"):
@@ -547,11 +555,18 @@ def run_turn(req, agent):
         if session:
             argv += ["--resume", session]
         env = dict(os.environ, HERMES_YOLO_MODE="1")  # skip Hermes' dangerous-command approvals
+    elif agent == "codex":
+        binary = codex_cli.executable()
+        if not binary:
+            fail("Codex CLI is not installed")
+        argv = codex_cli.command(binary, session, model, effort)
+        env = agent_env("codex")
     elif agent == "claude":
         # The user wants nothing blocked (2026-12-05): full access, no approval prompts.
         argv = [CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                "--permission-mode", "bypassPermissions", "--effort", effort,
+                "--permission-mode", "bypassPermissions",
                 "--append-system-prompt", WORK_STANDARD]
+        argv += claude_cli.reasoning_flags(effort, req.get("ultracode"))
         if model:
             argv += ["--model", model]
         if session:
@@ -567,7 +582,7 @@ def run_turn(req, agent):
         if model:
             argv += ["--model", model]
         if not re.search(r"-(low|medium|high|xhigh|max)$", model):
-            argv += ["--effort", effort]  # a model like gemini-4-x-high already carries its effort (agy refuses both)
+            argv += ["--effort", effort or "high"]  # a model like gemini-4-x-high already carries its effort
         if session:
             argv += ["--conversation", session]
         argv += ["-p", prompt.decode("utf-8", "replace")]
@@ -749,14 +764,14 @@ def main():
         if sp is None:
             fail("skillpack missing: run setup_host.sh again")
         if cmd == "skills":
-            out = {a: sp.list_installed(a, HOME) for a in ("hermes", "claude", "gemini")}
+            out = {a: sp.list_installed(a, HOME) for a in ("hermes", "claude", "gemini", "codex")}
             # each Hermes profile has its own skills folder (the "/" menu follows the project's profile)
             out["hermes_profiles"] = {n: sp.list_dir(os.path.join(profile_home(n), "skills"), categories=True)
                                       for n in profile_names() if n != "default"}
             print(json.dumps(out, ensure_ascii=False))
             return
         req = decode(arg)
-        agent = check(req.get("agent"), r"claude|hermes|gemini", "agent")
+        agent = check(req.get("agent"), r"claude|hermes|gemini|codex", "agent")
         name = check(req.get("name"), sp.NAME_RE.pattern, "skill name")
         category = check(req.get("category"), r"(" + sp.CATEGORY_RE.pattern + r")?", "category")
         try:
@@ -777,7 +792,7 @@ def main():
 
     if cmd == "run":
         req = decode(arg)
-        run_turn(req, check(req.get("agent"), r"claude|hermes|gemini", "agent"))
+        run_turn(req, check(req.get("agent"), r"claude|hermes|gemini|codex", "agent"))
 
     if cmd == "chat":
         run_turn(decode(arg), "hermes")

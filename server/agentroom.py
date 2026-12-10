@@ -20,6 +20,7 @@ import os
 import queue
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -32,10 +33,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from adapters import (ADAPTERS, AGENTS, CLAUDE_MODELS, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
+from adapters import (ADAPTERS, AGENTS, CLAUDE_MODELS, DEFAULT_EFFORT, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
                       TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, hermes_remote_cmd, known_hosts_option, ssh_base)
 from syncstate import fingerprint  # noqa: E402
 import attachments as att  # noqa: E402
+import claude_cli
+import codex_cli
 import pairing
 import project_folders as folders
 import skillpack as sp  # noqa: E402
@@ -55,6 +58,7 @@ DEFAULT_CONFIG = {
         "hermes": {"enabled": True, "bin": "hermes", "profile": "", "model": "",
                    "remote": "", "ssh_key": "~/.ssh/agentroom_host"},
         "gemini": {"enabled": True, "bin": "agy", "model": ""},
+        "codex": {"enabled": True, "bin": "codex", "model": ""},
     },
     # [local prefix, remote prefix] pairs for folders that Resilio keeps identical on both machines
     "path_map": [],
@@ -144,15 +148,40 @@ def save_agent_setting(agent: str, key: str, value):
     with LOCK:
         p = DATA / "config.json"
         user = read_json(p, {}) or {}
-        user.setdefault("agents", {}).setdefault(agent, {})[key] = value
+        ac = user.setdefault("agents", {}).setdefault(agent, {})
+        if agent in ("claude", "codex") and key == "model":
+            # Older configs shared one model across machines. Keep that host selection.
+            ac.setdefault("host_model", ac.get("model", ""))
+        ac[key] = value
         write_json(p, user)
 
 
-def model_choices(agent: str) -> list:
+def agent_status_at(agent, host):
+    st = STATUS.get(agent, {})
+    return st.get("host", {}) if host else st
+
+
+def reasoning_controls(agent, ac, host):
+    st = agent_status_at(agent, host)
+    prefix = "host_" if host else ""
+    model = ac.get(prefix + "model", ac.get("model")) or ""
+    levels = st.get("effort_levels", {}).get(model, [])
+    default = ac.get("effort", DEFAULT_EFFORT if agent == "claude" else "")
+    effort = (ac.get(prefix + "model_efforts") or {}).get(model, default)
+    if "effort_levels" in st and effort not in levels:
+        effort = ""
+    ultra = bool(st.get("supports_ultracode") and "xhigh" in levels)
+    return {"model": model, "efforts": levels, "effort": effort, "supports_ultracode": ultra,
+            "ultracode": ac.get(prefix + "ultracode") if ultra else None}
+
+
+def model_choices(agent: str, host: bool = False) -> list:
     if agent == "claude":
-        return CLAUDE_MODELS
+        return agent_status_at(agent, host).get("model_list") or CLAUDE_MODELS
     if agent == "gemini":
         return [["", "預設"]] + STATUS.get("gemini", {}).get("model_list", [])
+    if agent == "codex":
+        return [["", "使用 CLI 預設"]] + agent_status_at(agent, host).get("model_list", [])
     if agent == "hermes":
         st = REMOTE_HERMES
         if not st.get("model_list"):
@@ -162,8 +191,8 @@ def model_choices(agent: str) -> list:
     return []
 
 
-def model_label(agent: str, model: str) -> str:
-    for mid, label in model_choices(agent):
+def model_label(agent: str, model: str, host: bool = False) -> str:
+    for mid, label in model_choices(agent, host):
         if mid == model:
             return label
     return model
@@ -223,9 +252,15 @@ def agents_payload() -> dict:
     h = hermes_remote(cfg)
     for a in ORDER:
         status = REMOTE_HERMES if a == "hermes" and h else STATUS.get(a, {})
-        st = {k: v for k, v in status.items() if k not in ("model_list", "profiles")}
+        st = {k: v for k, v in status.items() if k not in ("model_list", "profiles", "effort_levels")}
         chosen = route_key(cfg, a) if a == "hermes" else (cfg["agents"].get(a, {}).get("model") or "")
         out[a] = {**AGENTS[a], **st, "model": chosen, "models": model_choices(a)}
+        if a in ("claude", "codex"):
+            ac = cfg["agents"][a]
+            out[a].update(reasoning_controls(a, ac, False))
+            if "host" in st:
+                out[a]["host"] = {k: v for k, v in st["host"].items() if k not in ("model_list", "effort_levels")}
+                out[a]["host"].update(reasoning_controls(a, ac, True), models=model_choices(a, True))
         if a == "hermes":
             out[a]["profiles"] = profile_choices() if h else []
             out[a]["local"] = {**AGENTS[a], **STATUS[a], "model": chosen, "where": LN(), "profiles": []}
@@ -415,6 +450,7 @@ def host_local(pr: dict, cfg: dict) -> str:
 
 
 HOST_LOGIN = {  # "{host}" = the host's name, filled in when shown
+    "codex": "請在 {host} 上執行 codex login 完成登入，回到 AgentRoom 按「重新檢查」。",
     "claude": "{host} 上的 Claude 還沒登入。點左下角 Claude 那一行的「{host} 登入」：在打開的網頁用訂閱帳號登入，"
               "把網頁顯示的授權碼貼回 AgentRoom 的登入視窗。好了再送一次。",
     "gemini": "{host} 上的 Gemini 還沒登入。點左下角 Gemini 那一行的「{host} 登入」：在打開的網頁用 Google 帳號登入，"
@@ -423,18 +459,24 @@ HOST_LOGIN = {  # "{host}" = the host's name, filled in when shown
 
 
 def host_status(force: bool = False) -> dict:
-    """Are Claude / Gemini installed and logged in on the host (cached in STATUS[a]["host"])."""
-    if not force and all(STATUS.get(a, {}).get("host") for a in ("claude", "gemini")):
-        return {a: STATUS[a]["host"] for a in ("claude", "gemini")}
+    """Are the host CLIs installed and logged in (cached in STATUS[a]["host"])."""
+    if not force and all(STATUS.get(a, {}).get("host") for a in HOST_LOGIN):
+        return {a: STATUS[a]["host"] for a in HOST_LOGIN}
     try:
         j = json.loads(gate_call("status", timeout=70))
     except Exception as e:
         log("host status failed", e)
-        j = {}  # the gate is unreachable; publish the current state for both agents
+        j = {}  # the gate is unreachable; publish the current state for each agent
     out = {}
-    for a in ("claude", "gemini"):
+    for a in HOST_LOGIN:
         v = j.get(a) or {"state": "error"}
-        out[a] = {"state": v.get("state", "error")}
+        if a == "codex" and j and a not in j:
+            v = {"state": "error", "hint": "請在遠端資料夾選擇器按「重新配對」更新門衛"}
+        out[a] = {"state": v.get("state", "error"), "hint": v.get("hint", "")}
+        if a in ("claude", "codex"):
+            out[a].update({k: v[k] for k in ("model_list", "effort_levels", "supports_ultracode") if k in v})
+            if a == "codex" and v.get("state") == "ok" and "model_list" not in v:
+                out[a]["hint"] = "請在遠端資料夾選擇器按「重新配對」，更新主機的模型清單功能。"
         STATUS.setdefault(a, {})["host"] = out[a]
     return out
 
@@ -472,7 +514,7 @@ SKILL_BACKUPS = DATA / "skill-backups"
 SKILL_STAGE: dict = {}  # id -> {"files", "skills", "source", "t"}
 GITHUB_RE = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?"
                        r"(?:/(tree|blob)/(.+?))?/?(?:[?#].*)?$")
-AGENT_PLACES = [("laptop", "claude"), ("laptop", "gemini"), ("laptop", "hermes"), ("host", "hermes"), ("host", "claude"), ("host", "gemini")]
+AGENT_PLACES = [("laptop", "claude"), ("laptop", "gemini"), ("laptop", "hermes"), ("host", "hermes"), ("host", "claude"), ("host", "gemini"), ("laptop", "codex"), ("host", "codex")]
 GATE_OLD = "{host} 的門衛還是舊版，不會裝 skill：請在遠端資料夾選擇器按「重新配對」更新門衛"
 
 
@@ -600,7 +642,7 @@ def place_listing(place_id: str, force: bool = False) -> dict:
     except GateError as e:
         return {"skills": [], "categories": [], "error": str(e)}  # not cached: try again next time
     t = time.time()
-    for a in ("hermes", "claude", "gemini"):
+    for a in ORDER:
         SKILL_CACHE[f"host:{a}"] = (t, host.get(a) or {"skills": [], "categories": []})
     for prof, listing in (host.get("hermes_profiles") or {}).items():  # each Hermes profile's own skills
         SKILL_CACHE[f"host:hermes@{prof}"] = (t, listing)
@@ -619,7 +661,7 @@ def skills_installed(pr=None) -> dict:
 
 
 # where each agent looks for skills inside a project folder (they win over the personal ones)
-PROJECT_SKILL_DIRS = {"claude": (".claude", "skills"), "gemini": (".agents", "skills")}
+PROJECT_SKILL_DIRS = {"codex": (".agents", "skills"), "claude": (".claude", "skills"), "gemini": (".agents", "skills")}
 
 
 def skill_place_for(agent: str, pr: dict | None) -> str:
@@ -898,7 +940,7 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
             "刪除檔案、安裝套件、對外發送或付費之前，先問使用者。\n")
         parts.append(
             "【AgentRoom 協作說明】\n"
-            f"你正在 AgentRoom 裡工作。使用者在同一段對話中可以隨時改叫 Claude、Hermes 或 Gemini 接手，這一輪輪到你（{name}）。\n"
+            f"你正在 AgentRoom 裡工作。使用者在同一段對話中可以隨時改叫 Claude、Hermes、Gemini 或 Codex 接手，這一輪輪到你（{name}）。\n"
             + folder +
             f"對話紀錄裡 {others} 說的話與做的事是他們的，不是你的；需要時可直接看專案資料夾裡的實際檔案確認。\n"
             "要給使用者看圖片時，把圖存在專案資料夾裡，用 Markdown 圖片語法 ![說明](圖片完整路徑)，AgentRoom 會直接顯示。\n"
@@ -953,6 +995,9 @@ class Turn:
         self.folder_missing = False  # the project folder never showed up on the host
         self.cfg = load_config()
         self.host = is_host(project)  # the folder is on the host: every agent runs there
+        if agent in ("claude", "codex"):
+            ac = self.cfg["agents"][agent]
+            ac.update(reasoning_controls(agent, ac, self.host))
         self.remote = hermes_remote(self.cfg, project) if (agent == "hermes" or self.host) else None
         self.profile = hermes_profile(project, self.cfg) if agent == "hermes" else ""
         if self.host:
@@ -1038,6 +1083,12 @@ class Turn:
         if session and self.agent == "hermes" and st.get("session_models", {}).get(self.agent, "") != want:
             log(f"turn {self.pid} hermes: profile/model changed to {want or 'default'}, starting a new Hermes session")
             session = None
+        if session and self.agent == "codex":
+            # A resumed Codex thread inherits old overrides when a flag is omitted.
+            ac = cfg["agents"]["codex"]
+            previous = st.get("codex_overrides") or {}
+            if any(previous.get(key) and not ac.get(key) for key in ("model", "effort")):
+                session = None
         cmd_fn, parse_fn, raw_fn = ADAPTERS[self.agent]
         user_text = skill_directive(self.agent, self.project, self.text) if self.text else \
             "（使用者沒有寫字，只附了檔案，請看附件。）"
@@ -1053,13 +1104,15 @@ class Turn:
                 if ns != "ok":
                     acc.error = (HOST_LOGIN[self.agent].format(host=HN()) if ns == "login" else
                                  f"{HN()} 上沒有安裝 {AGENTS[self.agent]['name']}。" if ns == "missing" else
-                                 f"查不到 {HN()} 上 {AGENTS[self.agent]['name']} 的狀態（{HN()} 可能連不上），等一下再試。")
+                                 f"查不到 {HN()} 上 {AGENTS[self.agent]['name']} 的狀態（請確認連線或重新配對），等一下再試。")
                     return acc, session, []
             prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None)
             ac = cfg["agents"].get(self.agent, {})
             model = ac.get("model") or ""
             req = {"agent": self.agent, "cwd": self.project["path"], "session": session or "",
                    "run_id": self.run_id, "model": model, "effort": ac.get("effort") or ""}
+            if self.agent == "claude" and isinstance(ac.get("ultracode"), bool):
+                req["ultracode"] = ac["ultracode"]
             if self.agent == "hermes":
                 req.update(profile=self.profile, provider=(ac.get("provider") or "") if model else "")
             argv, stdin_text = ssh_base(self.remote, DATA) + ["run " + b64(req)], prompt
@@ -1223,7 +1276,7 @@ class Turn:
             msg["profile"] = self.profile
         # what the agent says it ran on beats the menu's short name ("claude-opus-5-5" over "Opus")
         if acc.model or chosen:
-            msg["model"] = acc.model or model_label(self.agent, chosen)
+            msg["model"] = acc.model or model_label(self.agent, chosen, self.host)
         if self.stopped:
             msg["stopped"] = True
         if acc.error and not self.stopped:
@@ -1236,6 +1289,8 @@ class Turn:
             worked = not (acc.error and not acc.activity)
             if acc.session_id and worked:
                 st["sessions"][self.agent] = acc.session_id
+                if self.agent == "codex":
+                    st["codex_overrides"] = {key: cfg["agents"]["codex"].get(key) for key in ("model", "effort")}
                 st.setdefault("session_models", {})[self.agent] = (hermes_route(cfg, self.profile)
                                                                   if self.agent == "hermes" else "")
             if st["sessions"].get(self.agent) and worked:
@@ -1307,32 +1362,72 @@ def hermes_models(ac: dict, env: dict) -> dict:
         return {k: old[k] for k in ("default_model", "model_list", "profiles", "active_profile") if k in old}
 
 
+CLAUDE_CHECK_LOCK = threading.Lock()
+
+
+def local_claude_binary(env):
+    name = load_config()["agents"]["claude"].get("bin") or "claude"
+    return shutil.which(name, path=env["PATH"])
+
+
+def claude_auth_status(binary, env):
+    if not binary:
+        return {"state": "missing", "hint": "找不到已設定的 Claude CLI"}
+    try:
+        result = subprocess.run([binary, "auth", "status", "--json"], env=env, cwd=Path.home(),
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        status = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        status = None
+    if isinstance(status, dict):
+        if status.get("loggedIn") is True and result.returncode == 0:
+            return {"state": "ok"}
+        if status.get("loggedIn") is False and result.returncode in (0, 1):
+            return {"state": "login", "hint": f"在終端機執行 {shlex.quote(binary)} auth login"}
+    return {"state": "error", "hint": "無法讀取 Claude CLI 登入狀態，請按「重新檢查」。"}
+
+
+def refresh_local_claude():
+    # Publish immediately, including during a full refresh. A slower check of another CLI
+    # must not overwrite the result of an intervening login.
+    with CLAUDE_CHECK_LOCK:
+        if any(t.agent == "claude" and not t.remote for t in list(RUNNING.values())):
+            return
+        if load_config()["agents"]["claude"].get("enabled", True):
+            env = child_env()
+            binary = local_claude_binary(env)
+            result = claude_auth_status(binary, env)
+            if result["state"] == "ok":
+                result.update(claude_cli.catalog(binary, env))
+        else:
+            result = {"state": "off", "hint": "已在設定中關閉"}
+        STATUS["claude"].update({"hint": "", **result})
+
+
 def check_agents(include_remote=True):
     cfg = load_config()
     env = child_env()
     res = {}
     for a in ORDER:
+        if a == "claude":
+            refresh_local_claude()
+            continue
         ac = cfg["agents"].get(a, {})
         if any(t.agent == a and not t.remote for t in list(RUNNING.values())):
             continue  # don't start a second copy of a CLI that is working right now; keep the last status
-        binname = ac.get("bin") or {"claude": "claude", "hermes": "hermes", "gemini": "agy"}[a]
-        path = shutil.which(binname, path=env["PATH"])
+        binname = ac.get("bin") or ("agy" if a == "gemini" else a)
         if not ac.get("enabled", True):
             res[a] = {"state": "off", "hint": "已在設定中關閉"}
             continue
+        if a == "codex":
+            res[a] = codex_cli.status(codex_cli.executable(binname, env["PATH"]), env)
+            continue
+        path = shutil.which(binname, path=env["PATH"])
         if not path:
             res[a] = {"state": "missing", "hint": f"沒有安裝 {binname}"}
             continue
         try:
-            if a == "claude":
-                out = subprocess.run([path, "auth", "status"], env=env, capture_output=True, text=True, timeout=20)
-                try:
-                    ok = bool(json.loads(out.stdout).get("loggedIn"))
-                except Exception:
-                    ok = False
-                res[a] = {"state": "ok"} if ok else {
-                    "state": "login", "hint": "在終端機執行 claude，輸入 /login 用訂閱帳號登入", "cmd": "claude"}
-            elif a == "gemini":
+            if a == "gemini":
                 out = subprocess.run([path, "models"], env=env, capture_output=True, text=True, timeout=25,
                                      stdin=subprocess.DEVNULL)
                 blob = out.stdout + out.stderr
@@ -1353,7 +1448,7 @@ def check_agents(include_remote=True):
             res[a] = {"state": "error", "hint": "檢查逾時"}
         except Exception as e:
             res[a] = {"state": "error", "hint": str(e)[:200]}
-    for a in ("claude", "gemini"):
+    for a in HOST_LOGIN:
         if a in res and STATUS.get(a, {}).get("host"):
             res[a]["host"] = STATUS[a]["host"]
     STATUS.update(res)
@@ -1492,22 +1587,47 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(agents_payload())
         if p == ["names"] and method == "POST":
             return self.send_json(save_names(self.body_json()))
+        if p == ["agents", "claude", "refresh"] and method == "POST":
+            refresh_local_claude()
+            return self.send_json(agents_payload())
         if p == ["agents", "refresh"] and method == "POST":
             check_agents(include_remote=not is_local(find_project((qs.get("pid") or [""])[0])))
             return self.send_json(agents_payload())
+        if len(p) == 3 and p[0] == "agents" and p[1] in ("codex", "claude") and p[2] in ("effort", "ultracode") and method == "POST":
+            agent, setting = p[1:]
+            body = self.body_json()
+            host = body.get("host") == "host"
+            prefix = "host_" if host else ""
+            with LOCK:
+                ac = load_config()["agents"][agent]
+                controls = reasoning_controls(agent, ac, host)
+                if controls["model"] != body.get("model"):
+                    return self.send_json({"error": "模型已變更，請重新選擇。"}, 409)
+                value = body.get(setting)
+                if setting == "effort" and isinstance(value, str) and (value == "" or value in controls["efforts"]):
+                    key = prefix + "model_efforts"
+                    save_agent_setting(agent, key, {**(ac.get(key) or {}), controls["model"]: value})
+                elif setting == "ultracode" and controls["supports_ultracode"] and (value is None or isinstance(value, bool)):
+                    save_agent_setting(agent, prefix + setting, value)
+                else:
+                    return self.send_json({"error": "目前的模型不支援這個設定。"}, 400)
+            return self.send_json(agents_payload())
         if len(p) == 3 and p[0] == "agents" and p[2] == "model" and method == "POST":
             a = p[1]
-            model = (self.body_json().get("model") or "").strip()
-            if a not in AGENTS or not model_choices(a):
+            body = self.body_json()
+            model = (body.get("model") or "").strip()
+            host = a in ("claude", "codex") and body.get("host") == "host"
+            choices = model_choices(a, host)
+            if a not in AGENTS or not choices:
                 return self.send_json({"error": "這個 agent 不能在這裡選模型"}, 400)
-            if model not in [m for m, _ in model_choices(a)]:
+            if model not in [m for m, _ in choices]:
                 return self.send_json({"error": "沒有這個模型"}, 400)
             if a == "hermes":  # the choice is "provider/model"; Hermes is told both
                 prov, _, name = model.partition("/")
                 save_agent_setting(a, "provider", prov if model else "")
                 save_agent_setting(a, "model", name if model else "")
             else:
-                save_agent_setting(a, "model", model)
+                save_agent_setting(a, "host_model" if host else "model", model)
             log(f"model {a} -> {model or 'default'}")
             return self.send_json(agents_payload())
 
@@ -1559,7 +1679,7 @@ class Handler(BaseHTTPRequestHandler):
                                                                      "name": b.get("name") or ""})))
             except GateError as e:
                 return self.send_json({"error": str(e)}, 400)
-        if len(p) == 4 and p[:2] == ["host", "login"] and p[2] in HOST_LOGIN and method == "POST":
+        if len(p) == 4 and p[:2] == ["host", "login"] and p[2] in ("claude", "gemini") and method == "POST":
             a, action = p[2], p[3]
             try:
                 if action == "start":
@@ -2016,4 +2136,11 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--login-claude"]:
+        env = child_env()
+        binary = local_claude_binary(env)
+        if not binary:
+            sys.exit("找不到已設定的 Claude CLI")
+        os.chdir(Path.home())
+        os.execve(binary, [binary, "auth", "login"], env)
     main()

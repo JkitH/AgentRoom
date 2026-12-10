@@ -18,14 +18,51 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI = '''#!/usr/bin/env python3
 import json, os, sys, time
 from pathlib import Path
-if sys.argv[1:] == ["auth", "status"]:
-    print('{"loggedIn":true}')
+if sys.argv[1:] in (["auth", "status", "--json"], ["auth", "status"]):
+    fixture = Path(__file__).with_suffix(".auth-status")
+    print(fixture.read_text() if fixture.exists() else '{"loggedIn":true}')
+    sys.exit(1 if fixture.exists() else 0)
+elif sys.argv[1:] == ["auth", "login"]:
+    Path(__file__).with_suffix(".login-called").touch()
+elif sys.argv[1:] == ["login", "status"]:
+    if Path(__file__).with_suffix(".logged-out").exists():
+        print("Not logged in", file=sys.stderr)
+        sys.exit(1)
+    print("Logged in using ChatGPT")
+elif sys.argv[1:] == ["debug", "models"]:
+    name = "mini-test" if Path(__file__).name == "codex" else "laptop-test"
+    print(json.dumps({"models":[{"slug":name,"display_name":name,"visibility":"list",
+        "supported_reasoning_levels":[{"effort":"low"},{"effort":"xhigh"},{"effort":"ultra"}]},
+        {"slug":"internal","visibility":"hide"}]}))
+elif "--input-format" in sys.argv:
+    request = json.loads(sys.stdin.readline())
+    assert request["request"]["subtype"] == "initialize"
+    data = {"claude_code_version":"2.1.337","models":[{"value":"default","displayName":"Default",
+        "supportedEffortLevels":["low","high"]},{"value":"opus","displayName":"Opus","description":"Opus 5.5 · test",
+        "supportedEffortLevels":["low","high","xhigh","max"]},{"value":"haiku","displayName":"Haiku"}]}
+    print(json.dumps({"type":"control_response","response":{"request_id":request["request_id"],"response":data}}))
+elif sys.argv[1:2] == ["exec"]:
+    prompt = sys.stdin.read()
+    Path(__file__).with_suffix(".turn-args").write_text(json.dumps(sys.argv[1:]))
+    session = "01234567-1234-4321-abc0-123456789abc"
+    if "resume" in sys.argv:
+        assert sys.argv[-3:] == ["--", session, "-"]
+    assert "--json" in sys.argv and "workspace-write" in sys.argv and sys.argv[-1] == "-"
+    print(json.dumps({"type":"thread.started","thread_id":session}), flush=True)
+    print(json.dumps({"type":"item.started","item":{"type":"command_execution","command":"pwd"}}), flush=True)
+    text = "continued" if "resume" in sys.argv else str(Path.cwd())
+    print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":text}}), flush=True)
+    if "WAIT_FOR_STOP" in prompt:
+        time.sleep(15)
+    print(json.dumps({"type":"turn.completed","usage":{}}))
 elif sys.argv[1:] == ["models"]:
     print("gemini-test")
 elif sys.argv[1:] == ["--version"]:
     print("Hermes test")
 else:
     prompt = sys.stdin.read()
+    if "-p" in sys.argv:
+        Path(__file__).with_suffix(".turn-args").write_text(json.dumps(sys.argv[1:]))
     print(json.dumps({"type":"text","text":"working"}), flush=True)
     if "WAIT_FOR_STOP" in prompt:
         time.sleep(15)
@@ -55,7 +92,7 @@ class Locations(unittest.TestCase):
         opener = self.bin / "open"
         opener.write_text('#!/bin/sh\n[ "$1" = -a ] && [ "$2" = Terminal ] || exit 1\n"$3" </dev/null &\n')
         opener.chmod(0o700)
-        self.cfg = {"agents": {a: {"bin": str(self.cli)} for a in ("claude", "gemini", "hermes")}}
+        self.cfg = {"agents": {a: {"bin": str(self.cli)} for a in ("claude", "gemini", "hermes", "codex")}}
         self.configure()
         self.srv = None
         self.addCleanup(self.stop_service)
@@ -72,7 +109,7 @@ class Locations(unittest.TestCase):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
-        env = dict(os.environ, HOME=str(self.home), AGENTROOM_DATA=str(self.data), AGENTROOM_SSH=str(self.ssh),
+        env = dict(os.environ, HOME=str(self.home), CODEX_HOME=str(self.home / ".codex"), AGENTROOM_DATA=str(self.data), AGENTROOM_SSH=str(self.ssh),
                    PATH=str(self.bin) + os.pathsep + os.environ["PATH"], AGENTROOM_PORT=str(port), AGENTROOM_HOST="127.0.0.1",
                    AGENTROOM_SKILLS_HOME=str(self.home), PYTHONDONTWRITEBYTECODE="1")
         self.srv = subprocess.Popen([sys.executable, str(ROOT / "server" / "agentroom.py")],
@@ -157,6 +194,7 @@ class Locations(unittest.TestCase):
         hermes = host / ".local/bin/hermes"
         hermes.parent.mkdir(parents=True)
         shutil.copy2(self.cli, hermes)
+        shutil.copy2(self.cli, hermes.with_name("codex"))
         gate = host / ".agentroom-remote/gate.py"
         self.ssh.write_text(f"""#!{sys.executable}
 import os, sys
@@ -186,6 +224,19 @@ os.execv(sys.executable, [sys.executable, {str(gate)!r}])
         remote = self.api("projects", {"host": "host", "path": str(self.mini)})["project"]
         self.assertEqual(remote["id"], hashlib.sha1(("host:" + str(self.mini)).encode()).hexdigest()[:12])
         self.assertEqual(self.api("projects", {"host": "host", "path": str(self.mini)})["project"]["id"], remote["id"])
+        agents = self.api("agents/refresh", {})["agents"]
+        self.assertEqual(agents["codex"]["host"]["models"][-1][0], "mini-test")
+        self.api("agents/codex/model", {"host":"local", "model":"laptop-test"})
+        self.api("agents/codex/model", {"host":"host", "model":"mini-test"})
+        self.api("agents/codex/effort", {"host":"host", "model":"mini-test", "effort":"ultra"})
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api("agents/codex/model", {"host":"host", "model":"laptop-test"})
+        self.api(f"projects/{remote['id']}/send", {"agent": "codex", "text": "where"})
+        self.assertEqual(self.wait_done(remote["id"])["text"], str(self.mini))
+        argv = json.loads((self.mini.parent / ".local/bin/codex.turn-args").read_text())
+        self.assertIn("mini-test", argv)
+        self.assertIn('model_reasoning_effort="ultra"', argv)
+        self.assertEqual(self.api("agents")["agents"]["codex"]["model"], "laptop-test")
         self.send(remote["id"], "where")
         self.assertEqual(self.wait_done(remote["id"])["text"], str(self.mini))
         self.send(local["id"], "where")
@@ -203,6 +254,95 @@ os.execv(sys.executable, [sys.executable, {str(gate)!r}])
         self.send(local["id"], "still local")
         self.assertEqual(self.wait_done(local["id"])["text"], str(self.project))
         self.assertEqual(self.api(f"projects/{remote['id']}/messages")["messages"][-1]["text"], str(self.mini))
+
+    def test_local_claude_login_and_status_use_configured_cli(self):
+        marker = self.cli.with_suffix(".auth-status")
+
+        def status():
+            return self.api("agents/claude/refresh", {})["agents"]["claude"]["state"]
+
+        self.assertEqual(status(), "ok")
+        marker.write_text('{"loggedIn": false}')
+        self.assertEqual(status(), "login")
+        for invalid in ("", "status unavailable", '{"loggedIn": "false"}', "null"):
+            marker.write_text(invalid)
+            self.assertEqual(status(), "error")
+        env = dict(os.environ, HOME=str(self.home), AGENTROOM_DATA=str(self.data))
+        subprocess.run([sys.executable, "-B", str(ROOT / "server/agentroom.py"), "--login-claude"],
+                       env=env, check=True)
+        self.assertTrue(self.cli.with_suffix(".login-called").exists())
+        marker.unlink()
+        self.assertEqual(status(), "ok")
+        self.assertEqual(self.api("agents")["agents"]["claude"]["state"], "ok")
+
+    def test_model_and_effort_reach_cli_and_survive_restart(self):
+        pid = self.api("projects", {"path": str(self.project), "host":"local"})["project"]["id"]
+        agents = self.api("agents/refresh", {})["agents"]
+        self.assertEqual(agents["codex"]["models"], [["","使用 CLI 預設"],["laptop-test","laptop-test"]])
+        self.assertIn(["opus","Opus 5.5"], agents["claude"]["models"])
+        def turn_args(agent):
+            self.api(f"projects/{pid}/send", {"agent":agent,"text":"where"})
+            self.assertFalse(self.wait_done(pid).get("error"))
+            return json.loads(self.cli.with_suffix(".turn-args").read_text())
+        for agent, model in [("codex","laptop-test"),("claude","opus")]:
+            self.api(f"agents/{agent}/model", {"model":model})
+            self.api(f"agents/{agent}/effort", {"model":model,"effort":"xhigh"})
+        self.api("agents/claude/ultracode", {"model":"opus","ultracode":True})
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api("agents/claude/effort", {"model":"opus","effort":"ultra"})
+        self.stop_service()
+        self.start_service()
+        agents = self.api("agents/refresh", {})["agents"]
+        self.assertEqual(agents["codex"]["effort"], "xhigh")
+        self.assertTrue(agents["claude"]["ultracode"])
+        argv = turn_args("codex")
+        self.assertIn("laptop-test", argv)
+        self.assertIn('model_reasoning_effort="xhigh"', argv)
+        self.assertIn("resume", turn_args("codex"))
+        self.api("agents/codex/model", {"model":""})
+        argv = turn_args("codex")
+        self.assertNotIn("resume", argv)
+        self.assertNotIn("--model", argv)
+        self.assertNotIn("-c", argv)
+        argv = turn_args("claude")
+        self.assertEqual(argv[argv.index("--effort")+1], "xhigh")
+        self.assertEqual(json.loads(argv[argv.index("--settings")+1]), {"ultracode":True})
+        self.api("agents/claude/model", {"model":"haiku"})
+        argv = turn_args("claude")
+        self.assertNotIn("--effort", argv)
+        self.assertNotIn("--settings", argv)
+
+    def test_codex_local_status_stream_stop_and_resume(self):
+        pid = self.api("projects", {"path": str(self.project), "host": "local"})["project"]["id"]
+
+        def status():
+            return self.api(f"agents/refresh?pid={pid}", {})["agents"]["codex"]["state"]
+
+        self.assertEqual(status(), "ok")
+        self.cli.with_suffix(".logged-out").touch()
+        self.assertEqual(status(), "login")
+        self.cli.with_suffix(".logged-out").unlink()
+        self.cfg["agents"]["codex"]["bin"] = str(self.root / "absent-cli")
+        self.configure()
+        self.assertEqual(status(), "missing")
+        self.cfg["agents"]["codex"]["bin"] = str(self.cli)
+        self.configure()
+        self.api(f"projects/{pid}/send", {"agent": "codex", "text": "where"})
+        reply = self.wait_done(pid)
+        self.assertEqual(reply["text"], str(self.project))
+        self.assertEqual(reply["tools"][0]["detail"], "pwd")
+        self.stop_service()
+        self.start_service()
+        with urllib.request.urlopen(self.url + f"/api/projects/{pid}/events?t={self.token}", timeout=8) as events:
+            self.assertTrue(events.readline().startswith(b"retry:"))
+            self.api(f"projects/{pid}/send", {"agent": "codex", "text": "WAIT_FOR_STOP"})
+            for line in events:
+                if line.startswith(b"data:"):
+                    event = json.loads(line[5:])
+                    if event.get("type") == "delta" and "continued" in event.get("text", ""):
+                        break
+            self.assertTrue(self.api(f"projects/{pid}/stop", {})["was_running"])
+            self.assertTrue(self.wait_done(pid)["stopped"])
 
     def test_add_existing_keeps_unmarked_room_and_history(self):
         pid = hashlib.sha1(str(self.project).encode()).hexdigest()[:12]
@@ -240,6 +380,7 @@ os.execv("/bin/sh", ["/bin/sh", "-c", forced])
         hermes = host / ".local/bin/hermes"
         hermes.parent.mkdir(parents=True)
         shutil.copy2(self.cli, hermes)
+        shutil.copy2(self.cli, hermes.with_name("codex"))
 
     def pairing_result(self):
         for _ in range(120):

@@ -10,15 +10,22 @@ const store = {
   set(k, v) { try { localStorage.setItem("ar." + k, v); } catch (e) {} },
 };
 
-let ORDER = ["claude", "hermes", "gemini"];
+let ORDER = ["claude", "hermes", "gemini", "codex"];
 let AG = {
   claude: { name: "Claude", color: "#E08262" },
   hermes: { name: "Hermes", color: "#9B82F3" },
   gemini: { name: "Gemini", color: "#E5A23C" },
+  codex: { name: "Codex", color: "#71C9B2" },
 };
 let allAgents = AG;
 function selectAgentStatuses() {
   AG = cur?.host === "local" && allAgents.hermes.local ? { ...allAgents, hermes: allAgents.hermes.local } : allAgents;
+  if (onHost()) {
+    AG = { ...AG };
+    for (const a of ["claude", "codex"]) {
+      if (allAgents[a]?.host) AG[a] = { ...allAgents[a], ...allAgents[a].host };
+    }
+  }
 }
 let projects = [];
 let cur = null;        // current project
@@ -383,14 +390,43 @@ async function chooseModel(a, val, lab) {
   closeModelMenu(true);
   if (val === curId) return;
   try {
-    const j = await api(`/agents/${a}/model`, { method: "POST", body: { model: val } });
-    ORDER = j.order; allAgents = j.agents; selectAgentStatuses(); renderAgentStatus();
+    const j = await api(`/agents/${a}/model`, { method: "POST", body: { model: val, host: onHost() ? "host" : "local" } });
+    showAgentStatus(j);
     toast(`${aname(a)} 改用 ${lab}`);
   } catch (e) { toast(e.message); renderAgentStatus(); }
 }
 
 function openModelMenu(a, btn) {
   openMenu(a, btn, modelOptionsOf(a), (AG[a] && AG[a].model) || "", (id, lab) => chooseModel(a, id, lab), color(a));
+}
+
+const effortNames = { none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max", ultra: "Ultra" };
+const ultraOptions = [["", "跟隨 CLI"], ["on", "開啟"], ["off", "關閉"]];
+function reasoningOption(s, setting) {
+  if (setting === "ultracode") return s.ultracode == null ? "" : s.ultracode ? "on" : "off";
+  return s.effort || "";
+}
+function reasoningOptions(s, setting) {
+  if (setting === "ultracode") return ultraOptions;
+  return [["", "跟隨 CLI"], ...s.efforts.map(id => [id, id === "xhigh" && s.name === "Claude" ? "Extra" : effortNames[id] || id])];
+}
+function reasoningButton(a, s, setting, label) {
+  const id = reasoningOption(s, setting);
+  const value = reasoningOptions(s, setting).find(item => item[0] === id)?.[1] || id;
+  return `<button type="button" class="model model-btn" data-agent="${a}" data-reasoning="${setting}" aria-label="${esc(s.name)} ${label} · ${esc(value)}" aria-haspopup="listbox" aria-expanded="false"><span class="mlab">${label} · ${esc(value)}</span>${CHEV_SVG}</button>`;
+}
+function openReasoningMenu(btn) {
+  const { agent, reasoning } = btn.dataset;
+  const s = AG[agent], host = onHost() ? "host" : "local";
+  const current = reasoningOption(s, reasoning);
+  openMenu(agent + reasoning, btn, reasoningOptions(s, reasoning), current, async (id) => {
+    closeModelMenu(true);
+    if (id === current) return;
+    const value = reasoning === "ultracode" ? (id === "" ? null : id === "on") : id;
+    try {
+      showAgentStatus(await api(`/agents/${agent}/${reasoning}`, { method: "POST", body: { host, model: s.model, [reasoning]: value } }));
+    } catch (e) { toast(e.message); loadAgents(false); }
+  }, color(agent));
 }
 
 /* Hermes agents (profiles): [id, name, second line, model]. Each profile is its own agent with its own
@@ -474,9 +510,9 @@ function renderAgentStatus() {
   closeModelMenu();
   $("#agentStatus").innerHTML = ORDER.map((a) => {
     const hostAgent = onHost() && a !== "hermes";
-    const s = hostAgent ? { ...AG[a], state: stateOf(a), hint: "", where: HN } : AG[a];
+    const s = hostAgent ? { ...AG[a], state: stateOf(a), hint: AG[a].host?.hint || "", where: HN } : AG[a];
     const bad = s.state && s.state !== "ok";
-    const label = { login: "未登入", missing: "未安裝", off: "關閉", checking: "檢查中", error: "連不上" }[s.state] || "";
+    const label = { ok: (a === "claude" && !hostAgent) || a === "codex" ? "已登入" : "", login: "未登入", missing: "未安裝", off: "關閉", checking: "檢查中", error: "連不上" }[s.state] || "";
     const act = s.state === "login" ? `<button class="ag-act" ${hostAgent ? "data-host-login" : "data-login"}="${a}">登入</button>` : "";
     const where = s.where ? `<span class="where">${esc(s.where)}</span>` : "";
     let pickModel = "";
@@ -491,12 +527,16 @@ function renderAgentStatus() {
       } else if (s.state === "ok") {
         pickModel = `<span class="model fixed">照 ${esc(s.where || LN)} 的設定</span>`;
       }
-    } else if (s.models && s.models.length > 1 && s.state === "ok") {
+    } else if (s.models && (s.models.length > 1 || (a === "codex" && s.model)) && s.state === "ok") {
       const opts = modelOptionsOf(a);
       const curId = s.model || "";
       const curLab = (opts.find(([id]) => id === curId) || opts[0])[1];
       pickModel = `<button type="button" class="model model-btn" data-model="${a}" aria-haspopup="listbox" aria-expanded="false" title="${esc(s.name)}：${esc(curLab)}"><span class="mlab">${esc(curLab)}</span>${CHEV_SVG}</button>`;
+    } else if (a === "codex" && s.state === "ok") {
+      pickModel = `<div class="ag-sub">${esc(s.hint || "使用 CLI 預設。讀不到模型清單，可按「重新檢查」。")}</div>`;
     }
+    if (s.state === "ok" && s.efforts?.length) pickModel += reasoningButton(a, s, "effort", "推理強度");
+    if (s.state === "ok" && s.supports_ultracode) pickModel += reasoningButton(a, s, "ultracode", "Ultracode");
     let hostLine = "";
     if (!hostAgent && cur?.host !== "local" && HOST_SSH && a !== "hermes" && s.host && s.host.state !== "ok") {  // the host's copy only shows up when it needs you
       const ns = s.host.state;
@@ -505,7 +545,7 @@ function renderAgentStatus() {
       hostLine = `<div class="ag-sub" title="${HN} 上的專案用這個">${HN} 上${nl}${nact}</div>`;
     }
     return `<div class="ag${bad ? " bad" : ""}" style="--c:${s.color}"><div class="ag-row" title="${esc(s.hint || "")}"><i></i><b>${esc(s.name)}</b>${where}<span class="ag-st">${label}</span>${act}</div>${hostLine}${pickModel}</div>`;
-  }).join("") + `<div class="ag-foot"><button id="recheck" title="重新檢查三個 agent 的狀態">重新檢查</button>` +
+  }).join("") + `<div class="ag-foot"><button id="recheck" title="重新檢查 agent 的狀態">重新檢查</button>` +
     `<button id="skillsBtn" title="幫 agent 安裝 skill">Skills</button>` +
     `<button id="namesBtn" title="幫兩台機器取名字">機器名稱</button></div>`;
   document.querySelectorAll("[data-login]").forEach((b) => (b.onclick = () => login(b.dataset.login)));
@@ -516,7 +556,8 @@ function renderAgentStatus() {
   document.querySelectorAll("[data-persona]").forEach((btn) => {
     btn.onclick = (e) => { e.stopPropagation(); openMenu("persona", btn, profileOpts(), hermesProfile, chooseProfile, color("hermes")); };
   });
-  $("#recheck").onclick = async () => { toast("檢查中…"); await loadAgents(true); toast("已更新"); };
+  document.querySelectorAll("[data-reasoning]").forEach(btn => { btn.onclick = () => openReasoningMenu(btn); });
+  $("#recheck").onclick = async () => { toast("檢查中…"); toast(await loadAgents(true) ? "已更新" : "狀態檢查失敗，請再試一次。"); };
   $("#skillsBtn").onclick = openSkills;
   $("#namesBtn").onclick = renameMachines;
 }
@@ -549,18 +590,62 @@ async function renameMachines() {
 }
 
 /* ------------------------------------------------------------ actions */
-async function loadAgents(refresh) {
-  try {
-    const j = refresh ? await api("/agents/refresh?pid=" + encodeURIComponent(cur?.id || ""), { method: "POST" }) : await api("/agents");
-    ORDER = j.order; allAgents = j.agents; selectAgentStatuses(); HOST_SSH = j.host || "";
-    if (j.names) { HN = j.names.host || HN; LN = j.names.laptop || LN; applyNames(); }
-    renderAgentStatus();
-    if (cur) renderSwitch();
-  } catch (e) {}
+let agentStatusRevision = 0;
+function showAgentStatus(j) {
+  agentStatusRevision++;
+  ORDER = j.order; allAgents = j.agents; selectAgentStatuses(); HOST_SSH = j.host || "";
+  if (j.names) { HN = j.names.host || HN; LN = j.names.laptop || LN; applyNames(); }
+  renderAgentStatus();
+  if (cur) renderSwitch();
 }
 
-function login(a, host) {
+async function loadAgents(refresh) {
+  const revision = agentStatusRevision;
+  try {
+    const j = refresh ? await api("/agents/refresh?pid=" + encodeURIComponent(cur?.id || ""), { method: "POST" }) : await api("/agents");
+    if (refresh || revision === agentStatusRevision) showAgentStatus(j);
+    return true;
+  } catch (e) { return false; }
+}
+
+let claudeCheck;
+function checkLocalClaude() {
+  if (!claudeCheck) {
+    claudeCheck = api("/agents/claude/refresh", { method: "POST" })
+      .then(j => { showAgentStatus(j); return j.agents.claude; })
+      .finally(() => { claudeCheck = null; });
+  }
+  return claudeCheck;
+}
+
+function refreshClaudeOnReturn() {
+  if (!document.hidden && ["checking", "login", "error"].includes(allAgents.claude?.state)) {
+    checkLocalClaude().catch(() => {});
+  }
+}
+window.refreshClaudeOnReturn = refreshClaudeOnReturn;
+window.addEventListener("focus", refreshClaudeOnReturn);
+
+let openingClaudeLogin = false;
+async function login(a, host) {
   const cmd = AG[a].cmd || (a === "gemini" ? "agy" : a);
+  if (a === "claude" && !host) {
+    if (openingClaudeLogin) return;
+    openingClaudeLogin = true;
+    try {
+      const status = await checkLocalClaude();
+      if (status.state === "ok") return toast("Claude 已登入，可以開始對話。");
+      if (status.state !== "login" || !NATIVE) return toast(status.hint || "請重新檢查 Claude 的狀態。");
+      bridge.postMessage({ action: "openTerminal", cmd: "claude" });
+    } catch (e) { toast(e.message); }
+    finally { openingClaudeLogin = false; }
+    return;
+  }
+  if (a === "codex") {
+    if (NATIVE) bridge.postMessage({ action: "openTerminal", cmd: "codex", host: host ? HOST_SSH : "" });
+    else toast(host ? `請在 ${HN} 執行 codex login，完成後按「重新檢查」。` : AG[a].hint || "請在終端機執行 codex login");
+    return;
+  }
   if (host) return hostLogin(a);
   if (NATIVE) bridge.postMessage({ action: "openTerminal", cmd });
   else toast(`在終端機執行：${cmd}`);
@@ -1141,7 +1226,7 @@ async function removeProject(id) {
 
 function showEmpty() {
   ++projectRequest;
-  $("#empty").hidden = false; $("#composer").hidden = true; $("#resetBtn").hidden = true;
+  $("#msgs").hidden = true; $("#empty").hidden = false; $("#composer").hidden = true; $("#resetBtn").hidden = true;
   $("#previewBtn").hidden = true; $("#preview").hidden = true; document.body.classList.remove("previewing", "pv-wide");
   $("#msgs").innerHTML = ""; $("#pname").textContent = ""; $("#ppath").textContent = "";
   selectAgentStatuses();
@@ -1165,7 +1250,7 @@ async function openProject(id) {
   renderAgentStatus();  // the agent picker under Hermes is per project
   store.set("project", id);
   if (NATIVE) bridge.postMessage({ action: "viewing", pid: id });  // no notification for the project on screen
-  $("#empty").hidden = true; $("#composer").hidden = false; $("#resetBtn").hidden = false;
+  $("#msgs").hidden = false; $("#empty").hidden = true; $("#composer").hidden = false; $("#resetBtn").hidden = false;
   $("#previewBtn").hidden = false;
   pv.info = null; pv.url = "";
   if (store.get("pvOpen", "") && window.innerWidth > 760) openPreview();
@@ -1229,7 +1314,7 @@ async function send() {
   if (pending.some((p) => p.status === "up")) { toast("檔案還在上傳，好了再送"); return; }
   const files = pending.filter((p) => p.status === "ok").map((p) => ({ name: p.name, path: p.path }));
   if (!text && !files.length) return;
-  const m = text.match(/^@(claude|hermes|gemini)\b[\s,:：，]*/i);
+  const m = text.match(/^@(claude|hermes|gemini|codex)\b[\s,:：，]*/i);
   if (m) { pick(m[1].toLowerCase()); text = text.slice(m[0].length).trim(); if (!text && !files.length) return; }
   const raw = input.value;
   input.value = ""; autosize();
@@ -1243,7 +1328,7 @@ async function send() {
 
 async function resetChat() {
   if (!cur || running) return;
-  if (!confirm("開始新對話？\n目前的對話會封存起來，三個 agent 都從頭開始。")) return;
+  if (!confirm("開始新對話？\n目前的對話會封存起來，所有 agent 都從頭開始。")) return;
   try { await api(`/projects/${cur.id}/reset`, { method: "POST" }); msgs = []; render(); } catch (e) { toast(e.message); }
 }
 
@@ -1468,7 +1553,7 @@ $("#input").addEventListener("keydown", (e) => {
 });
 document.addEventListener("pointerdown", (e) => {
   if (!menuState) return;
-  if (e.target.closest("#modelMenu") || e.target.closest("button[data-model]") || e.target.closest("[data-persona]")) return;
+  if (e.target.closest("#modelMenu, button[data-model], [data-reasoning], [data-persona]")) return;
   closeModelMenu();
 });
 window.addEventListener("resize", () => closeModelMenu());
@@ -1507,15 +1592,22 @@ document.addEventListener("keydown", (e) => {
     if (a) { e.preventDefault(); pick(a); }
   }
 });
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadAgents(false); loadProjects(); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshClaudeOnReturn(); loadAgents(false); loadProjects(); } });
 
 (async function init() {
   await loadAgents(false);
+  refreshClaudeOnReturn();
   if (AG[selected] && AG[selected].state && !["ok", "checking"].includes(AG[selected].state)) {
     const ok = ORDER.find((a) => AG[a].state === "ok");
     if (ok) selected = ok;
   }
-  setInterval(() => loadAgents(false), 60000);
+  function pollAgents() {
+    setTimeout(async () => {
+      await loadAgents(false);
+      pollAgents();
+    }, stateOf("codex") === "checking" ? 1500 : 60000);
+  }
+  pollAgents();
   try { await loadProjects(); } catch (e) { toast("連不到 AgentRoom 服務"); }
   const last = store.get("project", null);
   if (last && projects.find((p) => p.id === last)) openProject(last);
