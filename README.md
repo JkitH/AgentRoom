@@ -14,7 +14,6 @@
 
 > ⚠️ **開發中（早期版本）**：macOS 可在單機使用，也支援透過 SSH 操作遠端主機。
 
-
 ### 現有功能
 - 每個專案一段對話，Claude / Gemini / Hermes 隨時換手並自動交接
 - 選模型、思考強度；每則回覆標示是哪個模型
@@ -27,7 +26,9 @@
 ### 安裝（目前版本）
 本機使用只需要一台 Mac、Xcode 命令列工具和想使用的 agent CLI。在此目錄執行 `./install.sh`，然後打開 `~/Applications/AgentRoom.app`。也可以保持 App 在背景，從 Safari 或 Chrome 開啟 [本機網頁](http://127.0.0.1:8790/)。新加入的本機專案會在這台 Mac 執行所有 agent。
 
-首次安裝就要使用 SSH 時，準備兩台 Mac（筆電＋主機）、兩台都裝 [Tailscale](https://tailscale.com)、主機上裝好 `hermes`，筆電上裝好 `claude`／`agy`。
+按「加入專案資料夾」可選「這台 Mac」或「遠端主機（SSH）」。首次從畫面加入遠端時，兩台 Mac 登入同一個 Tailscale 網路，在主機開啟「遠端登入」，安裝要用的 agent CLI。在主機的 AgentRoom 原始碼目錄執行畫面提供的公鑰授權指令，再回筆電填入 `帳號@主機位址`，測試成功即可選遠端資料夾。
+
+也可以在首次安裝時用指令設定 SSH：
 
 ```bash
 HOST_SSH=你的帳號@主機的Tailscale位址 ./install.sh
@@ -66,7 +67,9 @@ collaborating — simple enough for non-technical users.
 ### Install (current version)
 For local projects, install the Xcode Command Line Tools and your preferred agent CLI on the Mac. Run `./install.sh` from this checkout and open `~/Applications/AgentRoom.app`. With the app running you can also use [Safari or Chrome](http://127.0.0.1:8790/). New local projects run every agent on this Mac.
 
-For SSH at initial installation, use two Macs (laptop + host) on [Tailscale](https://tailscale.com), `hermes` on the host, `claude` / `agy` on the laptop.
+Choose **This Mac** or **Remote host (SSH)** when adding a project. For a first remote connection, join both Macs to the same Tailscale network, enable Remote Login on the host and install the agent CLI you want to use there. Run the public-key setup command shown in the laptop UI from the AgentRoom checkout on the host. Enter `user@host-address` on the laptop to test the connection and browse the host.
+
+Alternatively, configure SSH during the first installation:
 
 ```bash
 HOST_SSH=user@host-tailscale-ip ./install.sh

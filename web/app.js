@@ -335,7 +335,7 @@ function renderProjects() {
   const nav = $("#projects");
   nav.innerHTML = projects.map((p) => `
     <div class="proj${cur && cur.id === p.id ? " on" : ""}${p.exists === false ? " missing" : ""}" data-id="${p.id}">
-      <div class="n"><b>${esc(p.name)}</b><span class="pl">${p.host === "host" ? `<em class="host">${HN}</em>` : ""}<span>&lrm;${esc(tilde(p.path))}&lrm;</span></span></div>
+      <div class="n"><b>${esc(p.name)}</b><span class="pl"><em class="host">${esc(p.host === "host" ? HN : LN)}</em><span>&lrm;${esc(tilde(p.path))}&lrm;</span></span></div>
       ${p.running ? `<i class="live" style="--c:${color(p.running)}"></i>` : ""}
       <button class="x" title="從清單移除（不會刪資料夾）">×</button>
     </div>`).join("");
@@ -473,10 +473,11 @@ function openMenu(key, btn, opts, curId, onPick, c) {
 function renderAgentStatus() {
   closeModelMenu();
   $("#agentStatus").innerHTML = ORDER.map((a) => {
-    const s = AG[a];
+    const hostAgent = onHost() && a !== "hermes";
+    const s = hostAgent ? { ...AG[a], state: stateOf(a), hint: "", where: HN } : AG[a];
     const bad = s.state && s.state !== "ok";
     const label = { login: "未登入", missing: "未安裝", off: "關閉", checking: "檢查中", error: "連不上" }[s.state] || "";
-    const act = s.state === "login" ? `<button class="ag-act" data-login="${a}">登入</button>` : "";
+    const act = s.state === "login" ? `<button class="ag-act" ${hostAgent ? "data-host-login" : "data-login"}="${a}">登入</button>` : "";
     const where = s.where ? `<span class="where">${esc(s.where)}</span>` : "";
     let pickModel = "";
     if (a === "hermes") {
@@ -497,7 +498,7 @@ function renderAgentStatus() {
       pickModel = `<button type="button" class="model model-btn" data-model="${a}" aria-haspopup="listbox" aria-expanded="false" title="${esc(s.name)}：${esc(curLab)}"><span class="mlab">${esc(curLab)}</span>${CHEV_SVG}</button>`;
     }
     let hostLine = "";
-    if (cur?.host !== "local" && HOST_SSH && a !== "hermes" && s.host && s.host.state !== "ok") {  // the host's copy only shows up when it needs you
+    if (!hostAgent && cur?.host !== "local" && HOST_SSH && a !== "hermes" && s.host && s.host.state !== "ok") {  // the host's copy only shows up when it needs you
       const ns = s.host.state;
       const nl = { login: "未登入", missing: "未安裝", error: "查不到" }[ns] || "檢查中";
       const nact = ns === "login" ? `<button class="ag-act" data-host-login="${a}">登入</button>` : "";
@@ -522,7 +523,7 @@ function renderAgentStatus() {
 
 /* the project's folder under its name, with the machine it lives on */
 function renderPath() {
-  $("#ppath").textContent = (onHost() ? `${HN} · ` : "") + tilde(cur.path);
+  $("#ppath").textContent = `${onHost() ? HN : LN} · ${tilde(cur.path)}`;
   $("#ppath").title = onHost() ? (cur.local ? `在 Finder 顯示 ${LN} 上的同步副本` : `這個資料夾只在 ${HN} 上`) : "在 Finder 顯示";
 }
 
@@ -579,6 +580,7 @@ async function addProject(path, host, name) {
     if (name) body.name = name;
     const j = await api("/projects", { method: "POST", body });
     await loadProjects();
+    if (host !== "host" && !j.project.host && HOST_SSH) toast("已開啟原有專案，沿用原本的 Hermes 連線");
     openProject(j.project.id);
     return true;
   } catch (e) { toast(e.message); return false; }
@@ -589,9 +591,52 @@ function askMacFolder() {
   else openPicker("local");
 }
 
+const locationBox = $("#locationBox");
+let setupRequest = 0;
+
 function askFolder() {
-  if (HOST_SSH) openPicker("host"); else askMacFolder();
+  $("#sshSetup").hidden = true;
+  $("#hostChoiceHint").textContent = HOST_SSH || "設定連線並選擇遠端資料夾";
+  $("#setupStatus").textContent = "";
+  locationBox.showModal();
 }
+locationBox.querySelector(".pk-x").onclick = () => locationBox.close();
+locationBox.addEventListener("close", () => { ++setupRequest; });
+$("#chooseLocal").onclick = () => { locationBox.close(); askMacFolder(); };
+$("#chooseHost").onclick = async () => {
+  if (HOST_SSH) { locationBox.close(); openPicker("host"); return; }
+  const request = ++setupRequest;
+  $("#sshSetup").hidden = false;
+  $("#setupCommand").value = "";
+  $("#setupStatus").textContent = "準備 SSH 公鑰中…";
+  $("#connectHost button").disabled = true;
+  try {
+    const j = await api("/host/setup/key", { method: "POST" });
+    if (request !== setupRequest || !locationBox.open) return;
+    $("#setupCommand").value = `LAPTOP_IP=100.x.y.z ./remote/setup_host.sh '${j.public_key}'`;
+    $("#connectHost button").disabled = false;
+    $("#setupStatus").textContent = "";
+    $("#sshTarget").focus();
+  } catch (e) { if (request === setupRequest) $("#setupStatus").textContent = e.message; }
+};
+$("#connectHost").onsubmit = async (e) => {
+  e.preventDefault();
+  const request = ++setupRequest;
+  $("#connectHost button").disabled = true;
+  $("#setupStatus").textContent = "正在確認門衛可以讀取遠端資料夾…";
+  try {
+    const j = await api("/host/setup/connect", { method: "POST", body: { target: $("#sshTarget").value.trim() } });
+    HOST_SSH = j.host;
+    if (request !== setupRequest || !locationBox.open) return;
+    locationBox.close();
+    openPicker("host");
+  } catch (err) {
+    if (request === setupRequest) {
+      $("#setupStatus").textContent = err.message;
+      $("#connectHost button").disabled = false;
+    }
+  }
+};
 
 /* ------------------------------------------------------------ the host folder picker */
 const FOLDER_SVG = `<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.8 2h6.6a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z"/></svg>`;
@@ -625,7 +670,7 @@ async function pkBrowse(path) {
   catch (e) {
     if (seq !== pk.seq) return;
     list.style.opacity = "";
-    if (!pk.info && path !== "~") return pkBrowse("~");
+    if (!pk.info && path !== "~" && (pk.where === "local" || e.message.includes("資料夾"))) return pkBrowse("~");
     if (pk.info && path !== "~") { toast(e.message); return; }
     list.innerHTML = `<div class="pk-msg err">${esc(e.message)}</div>`;
     pkEl(".pk-ok").disabled = true;
@@ -664,9 +709,8 @@ function pkRender() {
   const ok = pkEl(".pk-ok");
   ok.disabled = !info.ok;
   ok.textContent = info.ok ? `選「${name.length > 18 ? name.slice(0, 17) + "…" : name}」` : "選這個資料夾";
-  pkEl(".pk-why").textContent = pk.where === "local" ? info.why : info.ok
-    ? (info.synced ? `這個資料夾在 GitHub 同步資料夾裡，Resilio 會同步到 ${LN}。` : `這個資料夾只在 ${HN} 上，${LN} 上沒有副本。`)
-    : info.why || "";
+  pkEl(".pk-why").textContent = info.why || "";
+  if (info.ok && pk.where === "host") pkEl(".pk-why").textContent = `agent 會在 ${HN} 上的這個資料夾執行。`;
   pkEl(".pk-mk").disabled = false;
 }
 
@@ -1083,6 +1127,7 @@ async function removeProject(id) {
 }
 
 function showEmpty() {
+  ++projectRequest;
   $("#empty").hidden = false; $("#composer").hidden = true; $("#resetBtn").hidden = true;
   $("#previewBtn").hidden = true; $("#preview").hidden = true; document.body.classList.remove("previewing", "pv-wide");
   $("#msgs").innerHTML = ""; $("#pname").textContent = ""; $("#ppath").textContent = "";
@@ -1091,12 +1136,15 @@ function showEmpty() {
   hermesProfile = ""; renderAgentStatus();  // no project: the Hermes agent picker shows the default one
 }
 
+let projectRequest = 0;
 async function openProject(id) {
+  const request = ++projectRequest;
   document.body.classList.remove("drawer");
   if (!cur || cur.id !== id) clearPending();
   if (es) { es.close(); es = null; }
   let j;
   try { j = await api(`/projects/${id}/messages`); } catch (e) { toast(e.message); return; }
+  if (request !== projectRequest) return;
   cur = j.project; msgs = j.messages; running = j.running; hermesFiles = j.hermes_files !== false;
   hermesProfile = j.hermes_profile || "";
   sk.places = null;
@@ -1148,7 +1196,11 @@ function connect(id) {
     clearTimeout(connect._t);
     connect._t = setTimeout(async () => {
       if (!cur || cur.id !== id) return;
-      try { const j = await api(`/projects/${id}/messages`); msgs = j.messages; running = j.running; render(); } catch (e) {}
+      try {
+        const j = await api(`/projects/${id}/messages`);
+        if (cur?.id !== id) return;
+        msgs = j.messages; running = j.running; render();
+      } catch (e) {}
     }, 2500);
   };
 }
@@ -1408,6 +1460,7 @@ document.addEventListener("pointerdown", (e) => {
 });
 window.addEventListener("resize", () => closeModelMenu());
 document.addEventListener("keydown", (e) => {
+  if (locationBox.open) return;
   if (menuState) {
     if (e.key === "Escape") { e.preventDefault(); closeModelMenu(true); return; }
     if (e.key === "ArrowDown") { e.preventDefault(); setMenuActive(menuState.idx + 1); return; }

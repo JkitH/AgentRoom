@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -141,6 +142,62 @@ class Locations(unittest.TestCase):
                     break
             self.assertTrue(self.api(f"projects/{pid}/stop", {})["was_running"])
             self.assertTrue(self.wait_done(pid)["stopped"])
+
+    def install_test_gate(self, public_key):
+        # Exercise the real host installer and forced-command gate with an isolated home.
+        host = self.mini.parent
+        env = dict(os.environ, HOME=str(host), LAPTOP_IP="100.64.0.2")
+        subprocess.run([str(ROOT / "remote" / "setup_host.sh"), public_key], env=env, check=True,
+                       capture_output=True)
+        hermes = host / ".local/bin/hermes"
+        hermes.parent.mkdir(parents=True)
+        shutil.copy2(self.cli, hermes)
+        gate = host / ".agentroom-remote/gate.py"
+        self.ssh.write_text(f"""#!{sys.executable}
+import os, sys
+os.environ.update(HOME={str(host)!r}, SSH_ORIGINAL_COMMAND=sys.argv[-1])
+os.execv(sys.executable, [sys.executable, {str(gate)!r}])
+""")
+
+    def test_pair_real_gate_and_keep_projects_independent(self):
+        target = "test@mini.example"
+        local = self.api("projects", {"host": "local", "path": str(self.project)})["project"]
+        old_dir = self.home / "existing"
+        old_dir.mkdir()
+        old_id = hashlib.sha1(str(old_dir).encode()).hexdigest()[:12]
+        legacy = {"id": old_id, "name": "existing", "path": str(old_dir)}
+        (self.data / "projects.json").write_text(json.dumps([local, legacy]))
+        self.assertFalse((self.home / ".ssh").exists())
+        key = self.api("host/setup/key", {})["public_key"]
+        self.assertEqual(key, self.api("host/setup/key", {})["public_key"])
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api("host/setup/connect", {"target": target})
+        self.assertEqual(self.api("agents")["host"], "")
+        self.install_test_gate(key)
+        self.assertEqual(self.api("host/setup/connect", {"target": target})["host"], target)
+        self.assertEqual(self.api("host/browse")["path"], str(self.mini.parent))
+        self.send(old_id, "same location")
+        self.assertEqual(self.wait_done(old_id)["text"], str(old_dir))
+        remote = self.api("projects", {"host": "host", "path": str(self.mini)})["project"]
+        self.assertEqual(remote["id"], hashlib.sha1(("host:" + str(self.mini)).encode()).hexdigest()[:12])
+        self.assertEqual(self.api("projects", {"host": "host", "path": str(self.mini)})["project"]["id"], remote["id"])
+        self.send(remote["id"], "where")
+        self.assertEqual(self.wait_done(remote["id"])["text"], str(self.mini))
+        self.send(local["id"], "where")
+        self.assertEqual(self.wait_done(local["id"])["text"], str(self.project))
+
+        # A later setup cannot redirect existing remote rooms to a different machine.
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api("host/setup/connect", {"target": "test@another.example"})
+        self.ssh.write_text("#!/bin/sh\nexit 42\n")
+        self.stop_service()
+        self.start_service()
+        self.assertEqual(self.api("agents")["host"], target)
+        projects = self.api("projects")["projects"]
+        self.assertEqual({p["id"] for p in projects}, {local["id"], remote["id"], old_id})
+        self.send(local["id"], "still local")
+        self.assertEqual(self.wait_done(local["id"])["text"], str(self.project))
+        self.assertEqual(self.api(f"projects/{remote['id']}/messages")["messages"][-1]["text"], str(self.mini))
 
     def test_add_existing_keeps_unmarked_room_and_history(self):
         pid = hashlib.sha1(str(self.project).encode()).hexdigest()[:12]

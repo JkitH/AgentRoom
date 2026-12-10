@@ -76,6 +76,24 @@
 <div id="dropzone">放開就附加到這則訊息</div>
 <div id="lightbox" hidden><img alt=""></div>
 <div id="modelMenu" role="listbox" hidden></div>
+<dialog id="locationBox" aria-labelledby="locationTitle">
+  <div class="pk-head"><b id="locationTitle">專案在哪裡？</b><button class="pk-x" aria-label="關閉">×</button></div>
+  <div class="location-options">
+    <button id="chooseLocal"><b>這台 Mac</b><small>在這台 Mac 的資料夾執行 agent</small></button>
+    <button id="chooseHost"><b>遠端主機（SSH）</b><small id="hostChoiceHint">設定連線並選擇遠端資料夾</small></button>
+  </div>
+  <section id="sshSetup" hidden>
+    <p>兩台 Mac 連上 Tailscale 後，在遠端 Mac 開啟「遠端登入」，並準備好 AgentRoom 原始碼。</p>
+    <label for="setupCommand">在遠端的原始碼目錄執行下列指令，將 <code>100.x.y.z</code> 換成筆電的 Tailscale IP。</label>
+    <textarea id="setupCommand" aria-label="遠端門衛安裝指令" rows="4" readonly></textarea>
+    <form id="connectHost">
+      <label for="sshTarget">遠端帳號與位址</label>
+      <input id="sshTarget" placeholder="帳號@主機位址" autocapitalize="off" spellcheck="false" required>
+      <button class="primary" type="submit">測試連線並選擇資料夾</button>
+    </form>
+    <p id="setupStatus" role="status"></p>
+  </section>
+</dialog>
 <div id="picker" hidden>
   <div class="pk" role="dialog" aria-modal="true" aria-labelledby="pkTitle">
     <div class="pk-head">

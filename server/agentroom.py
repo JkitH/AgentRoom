@@ -197,7 +197,7 @@ def profile_choices() -> list:
 def hermes_profile(pr: dict | None, cfg: dict) -> str:
     """The Hermes profile this project works with ("" = the host's default one)."""
     if is_local(pr):
-        return ""  # use the local CLI's active profile
+        return (pr.get("hermes_profile") or "").strip()  # otherwise use the local CLI's active profile
     want = ((pr or {}).get("hermes_profile") or cfg["agents"].get("hermes", {}).get("profile") or "").strip()
     known = profile_choices()
     if want and known and want not in [c["id"] for c in known]:
@@ -298,6 +298,10 @@ def gate_call(cmd: str, req=None, data: bytes | None = None, timeout: int = 30) 
     h = hermes_remote(load_config())
     if not h:
         raise GateError(f"還沒設定 {HN()} 連線（config.json 的 agents.hermes.remote）")
+    return gate_request(h, cmd, req, data, timeout)
+
+
+def gate_request(h: dict, cmd: str, req=None, data: bytes | None = None, timeout: int = 30) -> bytes:
     arg = cmd + (" " + b64(req) if req is not None else "")
     try:
         r = subprocess.run(ssh_base(h, DATA) + [arg], input=data or b"", capture_output=True,
@@ -313,6 +317,55 @@ def gate_call(cmd: str, req=None, data: bytes | None = None, timeout: int = 30) 
         log("gate", cmd, "failed", err[-300:])
         raise GateError(f"連不到 {HN()}" + (f"：{last[:120]}" if last else ""))
     return r.stdout
+
+
+def setup_public_key() -> str:
+    """Return the public part of the laptop's dedicated gate key."""
+    key = Path(load_config()["agents"]["hermes"].get("ssh_key") or "~/.ssh/agentroom_host").expanduser()
+    with LOCK:
+        key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not key.exists():
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "agentroom", "-f", str(key)],
+                           check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
+        pub = Path(str(key) + ".pub")
+        if pub.is_file():
+            line = pub.read_text().strip()
+        else:
+            line = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", str(key)], check=True, capture_output=True,
+                                  text=True, stdin=subprocess.DEVNULL, timeout=15).stdout.strip()
+    fields = line.split()
+    if len(fields) < 2 or fields[0] != "ssh-ed25519" or not re.fullmatch(r"[A-Za-z0-9+/]+=*", fields[1]):
+        raise GateError("AgentRoom 的公鑰格式有誤，請確認 SSH 金鑰設定")
+    return " ".join(fields[:2])
+
+
+def connect_host(target: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}@[A-Za-z0-9][A-Za-z0-9.:-]{0,252}", target):
+        raise GateError("請填寫遠端帳號@主機位址")
+    cfg = load_config()
+    current = hermes_remote(cfg)
+    if current and current["remote"] != target:
+        raise GateError("已有另一台 SSH 主機，請使用原本的連線")
+    candidate = {**cfg["agents"]["hermes"], "remote": target}
+    listing = json.loads(gate_request(candidate, "browse", {"path": "~"}))
+    if not isinstance(listing, dict) or not isinstance(listing.get("dirs"), list) or not listing.get("path"):
+        raise GateError("主機未回傳資料夾清單，請確認已安裝 AgentRoom 門衛")
+    with LOCK:
+        current = hermes_remote(load_config())
+        if current and current["remote"] != target:
+            raise GateError("已有另一台 SSH 主機，請使用原本的連線")
+        if not current:
+            # Before this first connection, every unmarked laptop room ran Hermes locally.
+            # Pin that behavior before enabling SSH; IDs and session files stay in place.
+            ps = projects()
+            unmarked = [pr for pr in ps if not pr.get("host")]
+            if unmarked:
+                for pr in unmarked:
+                    pr["host"] = "local"
+                    if candidate.get("profile") and not pr.get("hermes_profile"):
+                        pr["hermes_profile"] = candidate["profile"]
+                save_projects(ps)
+            save_agent_setting("hermes", "remote", target)
 
 
 def is_host(pr: dict) -> bool:
@@ -341,7 +394,7 @@ def host_status(force: bool = False) -> dict:
         j = json.loads(gate_call("status", timeout=70))
     except Exception as e:
         log("host status failed", e)
-        return {a: STATUS.get(a, {}).get("host") or {"state": "error"} for a in ("claude", "gemini")}
+        j = {}  # the gate is unreachable; publish the current state for both agents
     out = {}
     for a in ("claude", "gemini"):
         v = j.get(a) or {"state": "error"}
@@ -1433,6 +1486,18 @@ class Handler(BaseHTTPRequestHandler):
                               "started": RUNNING[x["id"]].started if x["id"] in RUNNING else None}
                              for x in ps],
                 "agents": {a: AGENTS[a] for a in ORDER}})
+        if p[:2] == ["host", "setup"] and method == "POST":
+            b = self.body_json()
+            try:
+                if p[2:] == ["key"]:
+                    return self.send_json({"public_key": setup_public_key()})
+                if p[2:] == ["connect"]:
+                    target = str(b.get("target") or "").strip()
+                    connect_host(target)
+                    threading.Thread(target=check_agents, daemon=True).start()
+                    return self.send_json({"host": target})
+            except (GateError, OSError, ValueError, subprocess.SubprocessError) as e:
+                return self.send_json({"error": str(e)}, 400)
         if p == ["local", "browse"] and method == "GET":
             try:
                 return self.send_json(folders.browse((qs.get("path") or ["~"])[0]))

@@ -296,6 +296,20 @@ body.dropping #dropzone { display: flex; position: fixed; inset: 12px; z-index: 
   .m.agent { padding-left: 16px; }
 }
 
+/* Project location and first-time SSH setup */
+#locationBox { width: min(440px, calc(100% - 32px)); max-height: calc(100% - 32px); margin: auto;
+  color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 0; }
+#locationBox::backdrop { background: rgba(0,0,0,.5); }
+.location-options { display: grid; gap: 8px; padding: 8px 16px 16px; }
+.location-options button { display: grid; gap: 3px; text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.location-options button:hover, .location-options button:focus-visible { background: var(--soft); }
+.location-options small, #sshSetup p { color: var(--muted); }
+#sshSetup { padding: 0 16px 16px; font-size: 13px; }
+#sshSetup form { display: grid; gap: 6px; }
+#sshSetup textarea, #sshSetup input { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+#setupCommand { margin: 6px 0 12px; resize: vertical; }
+#setupStatus:empty { display: none; }
+
 /* host folder picker */
 #picker, #loginBox, #skillsBox { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; padding: 16px; }
 #picker[hidden], #loginBox[hidden], #skillsBox[hidden] { display: none; }
@@ -340,6 +354,7 @@ body.dropping #dropzone { display: flex; position: fixed; inset: 12px; z-index: 
 .pk-why:not(:empty) { padding: 10px 16px 0; box-shadow: 0 -1px 0 rgba(255,255,255,.06); }
 .pk-foot { display: flex; align-items: center; gap: 6px; padding: 10px 12px 12px 8px; flex-wrap: wrap; }
 .pk-foot button { white-space: nowrap; }
+.pk-foot button[hidden] { display: none; }
 .pk-gap { flex: 1; }
 .pk-ok { font-size: 14px; padding: 7px 14px; }
 .pk-ok:disabled { opacity: .35; cursor: default; }

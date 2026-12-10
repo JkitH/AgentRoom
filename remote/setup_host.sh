@@ -6,6 +6,15 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PUB="${1:?pass the laptop's public key line}"
 LAPTOP_IP="${LAPTOP_IP:?set LAPTOP_IP to the laptop's Tailscale address, e.g. LAPTOP_IP=100.x.y.z}"
+/usr/bin/python3 - "$LAPTOP_IP" "$PUB" <<'PYTHON'
+import ipaddress, re, sys
+try:
+    ipaddress.ip_address(sys.argv[1])
+except ValueError:
+    sys.exit("LAPTOP_IP 請填筆電實際的 Tailscale IP")
+if not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/]+=*(?: [^\r\n]*)?", sys.argv[2]):
+    sys.exit("請提供筆電產生的單行 ed25519 公鑰")
+PYTHON
 BASE=~/.agentroom-remote
 AK=~/.ssh/authorized_keys
 
@@ -19,11 +28,10 @@ install -m 400 "$HERE/../server/skillpack.py" $BASE/skillpack.py
 install -m 500 "$HERE/host_login.sh" $BASE/login.sh
 chmod 700 $BASE
 
-[[ "$PUB" == ssh-ed25519\ * ]] || { echo "not an ed25519 public key"; exit 1; }
 KEYBODY=$(echo "$PUB" | awk '{print $2}')
 mkdir -p -m 700 ~/.ssh
 touch $AK; chmod 600 $AK
-if grep -q "$KEYBODY" $AK; then
+if grep -Fq "ssh-ed25519 $KEYBODY" $AK; then
   echo "key already authorized"
 else
   cp $AK $AK.bak-$(date +%Y%m%d-%H%M%S)-agentroom
