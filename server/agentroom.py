@@ -71,6 +71,7 @@ DEFAULT_CONFIG = {
     "context_chars": 24000,       # how much earlier conversation a joining agent gets
     "per_message_chars": 6000,    # cap for any single earlier message in that hand-over
     "extra_hosts": [],            # e.g. a Tailscale name, for the iPhone app later
+    "debug_raw": False,
     # what the app calls the two machines (shown everywhere in the page; renamable in the app)
     "names": {"laptop": "筆電", "host": "主機"},
 }
@@ -158,6 +159,163 @@ def save_agent_setting(agent: str, key: str, value):
             ac.setdefault("host_model", ac.get("model", ""))
         ac[key] = value
         write_json(p, user)
+
+
+INT_BOUNDS = {
+    "first_output_seconds": (10, 3600, "久無輸出自動逾時需介於 10 到 3600 秒之間"),
+    "sync_wait_seconds": (0, 3600, "同步等待上限需介於 0 到 3600 秒之間"),
+    "context_chars": (1000, 200000, "交接上下文上限需介於 1000 到 200000 字元之間"),
+    "per_message_chars": (500, 100000, "單則交接訊息上限需介於 500 到 100000 字元之間"),
+}
+
+
+def settings_payload() -> dict:
+    cfg = load_config()
+    agents = {}
+    for a in ORDER:
+        ac = cfg["agents"].get(a, {})
+        default_bin = DEFAULT_CONFIG["agents"].get(a, {}).get("bin", a)
+        agents[a] = {
+            "enabled": bool(ac.get("enabled", True)),
+            "bin": ac.get("bin") or default_bin,
+            "default_bin": default_bin,
+            "model": ac.get("model") or "",
+        }
+        if a in ("claude", "codex"):
+            agents[a]["host_model"] = ac.get("host_model", ac.get("model") or "")
+        if a == "hermes":
+            agents[a]["profile"] = ac.get("profile") or ""
+            agents[a]["remote"] = ac.get("remote") or ""
+    return {
+        "agents": agents,
+        "names": {"laptop": LN(), "host": HN()},
+        "general": {
+            "first_output_seconds": int(cfg.get("first_output_seconds", 120)),
+            "sync_wait_seconds": int(cfg.get("sync_wait_seconds", 90)),
+            "context_chars": int(cfg.get("context_chars", 24000)),
+            "per_message_chars": int(cfg.get("per_message_chars", 6000)),
+            "debug_raw": bool(cfg.get("debug_raw", False)),
+            "path_map": [list(pair) for pair in (cfg.get("path_map") or [])
+                         if isinstance(pair, (list, tuple)) and len(pair) == 2],
+            "extra_hosts": [str(h) for h in (cfg.get("extra_hosts") or []) if isinstance(h, str) and h.strip()],
+        },
+    }
+
+
+def save_settings(b: dict) -> dict:
+    if not isinstance(b, dict):
+        raise ValueError("設定格式錯誤")
+    refresh_claude = False
+    refresh_all = False
+    with LOCK:
+        p = DATA / "config.json"
+        cfg = load_config()
+        user = read_json(p, {}) or {}
+        if "names" in b:
+            names_in = b["names"]
+            if not isinstance(names_in, dict):
+                raise ValueError("機器名稱格式錯誤")
+            names = dict(user.get("names") or {})
+            for k in ("laptop", "host"):
+                if k in names_in:
+                    v = str(names_in.get(k) or "").strip()[:20]
+                    if v:
+                        names[k] = v
+            user["names"] = names
+        if "agents" in b:
+            agents_in = b["agents"]
+            if not isinstance(agents_in, dict):
+                raise ValueError("Agent 設定格式錯誤")
+            u_agents = user.setdefault("agents", {})
+            for a, av in agents_in.items():
+                if a not in ORDER or not isinstance(av, dict):
+                    raise ValueError("不認識這個 agent 或設定格式錯誤")
+                ac = u_agents.setdefault(a, {})
+                prev_enabled = bool(cfg["agents"].get(a, {}).get("enabled", True))
+                prev_bin = cfg["agents"].get(a, {}).get("bin") or DEFAULT_CONFIG["agents"].get(a, {}).get("bin", a)
+                if "enabled" in av:
+                    if not isinstance(av["enabled"], bool):
+                        raise ValueError("開關值必須是布林值")
+                    ac["enabled"] = av["enabled"]
+                    if not av["enabled"]:
+                        off = {"state": "off", "hint": "已在設定中關閉"}
+                        host_st = STATUS.get(a, {}).get("host")
+                        STATUS[a] = {**off, **({"host": host_st} if host_st else {})}
+                        if a == "hermes" and hermes_remote(cfg):
+                            REMOTE_HERMES.update(off)
+                        if a == "hermes":
+                            LOCAL_HERMES.clear()
+                    elif not prev_enabled:
+                        STATUS[a] = {"state": "checking", "hint": ""}
+                        if a == "hermes" and hermes_remote(cfg):
+                            REMOTE_HERMES["state"] = "checking"
+                        if a == "claude":
+                            refresh_claude = True
+                        else:
+                            refresh_all = True
+                if "bin" in av:
+                    if not isinstance(av["bin"], str) or any(ch in av["bin"] for ch in "\r\n\0") or len(av["bin"]) > 300:
+                        raise ValueError("CLI 指令路徑格式不正確")
+                    default_bin = DEFAULT_CONFIG["agents"].get(a, {}).get("bin", a)
+                    cleaned = av["bin"].strip() or default_bin
+                    ac["bin"] = cleaned
+                    if cleaned != prev_bin and ac.get("enabled", prev_enabled):
+                        if a == "claude":
+                            refresh_claude = True
+                        else:
+                            refresh_all = True
+                if a == "hermes" and "profile" in av:
+                    want = str(av["profile"] or "").strip()
+                    known = [c["id"] for c in profile_choices()]
+                    if want and known and want not in known:
+                        raise ValueError("找不到這個 Hermes profile")
+                    ac["profile"] = want
+        if "general" in b:
+            gen = b["general"]
+            if not isinstance(gen, dict):
+                raise ValueError("一般設定格式錯誤")
+            for k, (lo, hi, msg) in INT_BOUNDS.items():
+                if k in gen:
+                    v = gen[k]
+                    if isinstance(v, bool) or not isinstance(v, int) or v < lo or v > hi:
+                        raise ValueError(msg)
+                    user[k] = v
+            if "debug_raw" in gen:
+                if not isinstance(gen["debug_raw"], bool):
+                    raise ValueError("除錯開關必須是布林值")
+                user["debug_raw"] = gen["debug_raw"]
+            if "path_map" in gen:
+                pm = gen["path_map"]
+                if not isinstance(pm, list):
+                    raise ValueError("同步資料夾對照格式錯誤")
+                cleaned_pm = []
+                for pair in pm:
+                    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                        raise ValueError("同步資料夾對照每筆需要兩個路徑")
+                    lp, rp = str(pair[0] or "").strip(), str(pair[1] or "").strip()
+                    if not lp or not rp or any(ch in lp + rp for ch in "\r\n\0") or len(lp) > 500 or len(rp) > 500:
+                        raise ValueError("同步資料夾路徑不可為空或包含不合法字元")
+                    cleaned_pm.append([lp, rp])
+                user["path_map"] = cleaned_pm
+            if "extra_hosts" in gen:
+                eh = gen["extra_hosts"]
+                if not isinstance(eh, list):
+                    raise ValueError("額外主機清單格式錯誤")
+                cleaned_eh = []
+                for item in eh:
+                    s = str(item or "").strip()
+                    if not s:
+                        continue
+                    if len(s) > 120 or any(c.isspace() or c in "/\\?" for c in s):
+                        raise ValueError("額外主機名稱不可含空白或斜線")
+                    cleaned_eh.append(s)
+                user["extra_hosts"] = cleaned_eh
+        write_json(p, user)
+    if refresh_all:
+        threading.Thread(target=check_agents, daemon=True).start()
+    elif refresh_claude:
+        threading.Thread(target=refresh_local_claude, daemon=True).start()
+    return {"settings": settings_payload(), "agents": agents_payload()}
 
 
 def agent_status_at(agent, host):
@@ -346,7 +504,10 @@ def agents_payload() -> dict:
         status = REMOTE_HERMES if a == "hermes" and h else STATUS.get(a, {})
         st = {k: v for k, v in status.items() if k not in ("model_list", "profiles", "effort_levels")}
         chosen = cfg["agents"].get(a, {}).get("model") or ""
-        out[a] = {**AGENTS[a], **st, "model": chosen, "models": model_choices(a)}
+        enabled = bool(cfg["agents"].get(a, {}).get("enabled", True))
+        out[a] = {**AGENTS[a], **st, "enabled": enabled, "model": chosen, "models": model_choices(a)}
+        if not enabled:
+            out[a].update(state="off", hint="已在設定中關閉")
         if a in ("claude", "codex"):
             ac = cfg["agents"][a]
             out[a].update(reasoning_controls(a, ac, False))
@@ -355,7 +516,7 @@ def agents_payload() -> dict:
                 out[a]["host"].update(reasoning_controls(a, ac, True), models=model_choices(a, True))
         if a == "hermes":
             local = {**AGENTS[a], **STATUS[a], **identity("native"), "where": LN(), "profiles": [],
-                     "model": LOCAL_ROUTES.get("native", {}).get("model", "")}
+                     "enabled": enabled, "model": LOCAL_ROUTES.get("native", {}).get("model", "")}
             profs = [{**p, **identity(remote_hermes_key(cfg, p["name"]))} for p in profile_choices()
                      if remote_hermes_key(cfg, p["name"]) not in unbound_hermes(cfg)] if h else []
             out[a].update(identity(remote_hermes_key(cfg, profs[0]["name"] if profs else "")) if h else identity("native"))
@@ -1616,6 +1777,8 @@ def start_turn(project: dict, agent: str, text: str, files: list | None = None, 
         target_profile = None
         project = find_project(project["id"]) or project
         cfg = load_config()
+        if not cfg["agents"].get(agent, {}).get("enabled", True):
+            return None, f"{AGENTS[agent]['name']} 已在設定中關閉，請先到設定開啟。"
         if is_host(project) and not hermes_remote(cfg, project):
             return None, "請先重新配對這個專案的遠端主機。"
         aliases = hermes_names(cfg, project)
@@ -1946,6 +2109,13 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, method, p, qs):
         if p == ["agents"] and method == "GET":
             return self.send_json(agents_payload())
+        if p == ["settings"] and method == "GET":
+            return self.send_json(settings_payload())
+        if p == ["settings"] and method == "POST":
+            try:
+                return self.send_json(save_settings(self.body_json()))
+            except ValueError as e:
+                return self.send_json({"error": str(e)}, 400)
         if p == ["names"] and method == "POST":
             return self.send_json(save_names(self.body_json()))
         if p == ["agents", "hermes", "refresh"] and method == "POST":
