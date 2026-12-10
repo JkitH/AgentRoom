@@ -33,9 +33,10 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from adapters import (ADAPTERS, AGENTS, CLAUDE_MODELS, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
-                      TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, hermes_remote_cmd, ssh_base)
+                      TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, hermes_remote_cmd, known_hosts_option, ssh_base)
 from syncstate import fingerprint  # noqa: E402
 import attachments as att  # noqa: E402
+import pairing
 import project_folders as folders
 import skillpack as sp  # noqa: E402
 import urllib.error  # noqa: E402
@@ -339,14 +340,18 @@ def setup_public_key() -> str:
     return " ".join(fields[:2])
 
 
-def connect_host(target: str) -> None:
+def host_candidate(target: str) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}@[A-Za-z0-9][A-Za-z0-9.:-]{0,252}", target):
         raise GateError("請填寫遠端帳號@主機位址")
     cfg = load_config()
     current = hermes_remote(cfg)
     if current and current["remote"] != target:
         raise GateError("已有另一台 SSH 主機，請使用原本的連線")
-    candidate = {**cfg["agents"]["hermes"], "remote": target}
+    return {**cfg["agents"]["hermes"], "remote": target}
+
+
+def connect_host(target: str) -> None:
+    candidate = host_candidate(target)
     listing = json.loads(gate_request(candidate, "browse", {"path": "~"}))
     if not isinstance(listing, dict) or not isinstance(listing.get("dirs"), list) or not listing.get("path"):
         raise GateError("主機未回傳資料夾清單，請確認已安裝 AgentRoom 門衛")
@@ -366,6 +371,37 @@ def connect_host(target: str) -> None:
                         pr["hermes_profile"] = candidate["profile"]
                 save_projects(ps)
             save_agent_setting("hermes", "remote", target)
+
+
+PAIR_STATE: dict = {}
+
+
+def begin_pairing(target: str) -> dict:
+    host_candidate(target)
+    with LOCK:
+        if PAIR_STATE.get("state") == "working":
+            if PAIR_STATE["target"] == target:
+                return dict(PAIR_STATE)
+            raise GateError("另一台主機正在配對，請先完成或取消該次 SSH 登入")
+        PAIR_STATE.update(id=uuid.uuid4().hex, target=target, state="working", error="")
+
+        def worker():
+            try:
+                pub = setup_public_key()
+                pairing.install_gate(ROOT, target, pub, known_hosts_option(DATA))
+                # Verify with the restricted key before making this host available to projects.
+                connect_host(target)
+            except Exception as e:
+                log("pairing failed", target, e)
+                with LOCK:
+                    PAIR_STATE.update(state="error", error=str(e))
+                return
+            with LOCK:
+                PAIR_STATE.update(state="ready")
+            check_agents()
+
+        threading.Thread(target=worker, daemon=True).start()
+        return dict(PAIR_STATE)
 
 
 def is_host(pr: dict) -> bool:
@@ -437,7 +473,7 @@ SKILL_STAGE: dict = {}  # id -> {"files", "skills", "source", "t"}
 GITHUB_RE = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?"
                        r"(?:/(tree|blob)/(.+?))?/?(?:[?#].*)?$")
 AGENT_PLACES = [("laptop", "claude"), ("laptop", "gemini"), ("laptop", "hermes"), ("host", "hermes"), ("host", "claude"), ("host", "gemini")]
-GATE_OLD = "{host} 的門衛還是舊版，不會裝 skill：在 {host} 上重跑 remote/setup_host.sh 更新門衛（見 README）"
+GATE_OLD = "{host} 的門衛還是舊版，不會裝 skill：請在遠端資料夾選擇器按「重新配對」更新門衛"
 
 
 def http_get(url: str, limit: int = sp.MAX_TOTAL) -> bytes:
@@ -1486,9 +1522,17 @@ class Handler(BaseHTTPRequestHandler):
                               "started": RUNNING[x["id"]].started if x["id"] in RUNNING else None}
                              for x in ps],
                 "agents": {a: AGENTS[a] for a in ORDER}})
+        if p == ["host", "setup", "pair"] and method == "GET":
+            with LOCK:
+                status = dict(PAIR_STATE)
+            return self.send_json(status)
         if p[:2] == ["host", "setup"] and method == "POST":
             b = self.body_json()
             try:
+                if p[2:] == ["pair"]:
+                    if self.client_address[0] not in ("127.0.0.1", "::1"):
+                        return self.send_json({"error": "請在筆電上開啟 AgentRoom 進行配對"}, 403)
+                    return self.send_json(begin_pairing(str(b.get("target") or "").strip()))
                 if p[2:] == ["key"]:
                     return self.send_json({"public_key": setup_public_key()})
                 if p[2:] == ["connect"]:

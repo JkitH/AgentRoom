@@ -83,13 +83,11 @@
     <button id="chooseHost"><b>遠端主機（SSH）</b><small id="hostChoiceHint">設定連線並選擇遠端資料夾</small></button>
   </div>
   <section id="sshSetup" hidden>
-    <p>兩台 Mac 連上 Tailscale 後，在遠端 Mac 開啟「遠端登入」，並準備好 AgentRoom 原始碼。</p>
-    <label for="setupCommand">在遠端的原始碼目錄執行下列指令，將 <code>100.x.y.z</code> 換成筆電的 Tailscale IP。</label>
-    <textarea id="setupCommand" aria-label="遠端門衛安裝指令" rows="4" readonly></textarea>
+    <p>先在 Mac mini 開啟「系統設定 → 一般 → 共享 → 遠端登入」。筆電會開啟終端機讓你登入，並自動安裝連線所需的檔案。</p>
     <form id="connectHost">
       <label for="sshTarget">遠端帳號與位址</label>
       <input id="sshTarget" placeholder="帳號@主機位址" autocapitalize="off" spellcheck="false" required>
-      <button class="primary" type="submit">測試連線並選擇資料夾</button>
+      <button class="primary" type="submit">連線並設定</button>
     </form>
     <p id="setupStatus" role="status"></p>
   </section>
@@ -107,6 +105,7 @@
     <div class="pk-why"></div>
     <div class="pk-foot">
       <button class="pk-mac ghost">改選筆電的資料夾</button>
+      <button class="pk-pair ghost">重新配對</button>
       <span class="pk-gap"></span>
       <button class="pk-mk ghost">新資料夾</button>
       <button class="pk-ok primary">選這個資料夾</button>

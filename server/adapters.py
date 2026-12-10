@@ -168,12 +168,18 @@ def hermes_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     return argv, prompt
 
 
+def known_hosts_option(data_dir) -> str:
+    # OpenSSH parses this option again, including whitespace inside Application Support.
+    path = str(data_dir / "known_hosts").replace("\\", "\\\\").replace('"', '\\"')
+    return f'UserKnownHostsFile="{path}"'
+
+
 def ssh_base(cfg: dict, data_dir) -> list:
     """ssh to the host with the dedicated AgentRoom key (the host forces its gate script for this key)."""
     key = os.path.expanduser(cfg.get("ssh_key") or "~/.ssh/agentroom_host")
     return [os.environ.get("AGENTROOM_SSH", "ssh"), "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=10",
-            "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3",
-            "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={data_dir}/known_hosts",
+            "-o", "ControlPath=none", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3",
+            "-o", "StrictHostKeyChecking=accept-new", "-o", known_hosts_option(data_dir),
             "-T", cfg["remote"]]
 
 

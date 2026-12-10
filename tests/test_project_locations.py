@@ -40,16 +40,21 @@ class Locations(unittest.TestCase):
         self.home = self.root / "laptop"
         self.project = self.home / "demo"
         self.project.mkdir(parents=True)
-        self.mini = self.root / "mini" / "demo"
+        self.mini = self.root / "Mac mini" / "demo"
         self.mini.mkdir(parents=True)
-        self.data = self.root / "data"
-        self.data.mkdir()
+        self.data = self.root / "Application Support" / "AgentRoom"
+        self.data.mkdir(parents=True)
         self.cli = self.root / "cli"
         self.cli.write_text(CLI)
         self.cli.chmod(0o700)
         self.ssh = self.root / "ssh"
         self.ssh.write_text("#!/bin/sh\nexit 42\n")
         self.ssh.chmod(0o700)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        opener = self.bin / "open"
+        opener.write_text('#!/bin/sh\n[ "$1" = -a ] && [ "$2" = Terminal ] || exit 1\n"$3" </dev/null &\n')
+        opener.chmod(0o700)
         self.cfg = {"agents": {a: {"bin": str(self.cli)} for a in ("claude", "gemini", "hermes")}}
         self.configure()
         self.srv = None
@@ -68,7 +73,7 @@ class Locations(unittest.TestCase):
             port = sock.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
         env = dict(os.environ, HOME=str(self.home), AGENTROOM_DATA=str(self.data), AGENTROOM_SSH=str(self.ssh),
-                   AGENTROOM_PORT=str(port), AGENTROOM_HOST="127.0.0.1",
+                   PATH=str(self.bin) + os.pathsep + os.environ["PATH"], AGENTROOM_PORT=str(port), AGENTROOM_HOST="127.0.0.1",
                    AGENTROOM_SKILLS_HOME=str(self.home), PYTHONDONTWRITEBYTECODE="1")
         self.srv = subprocess.Popen([sys.executable, str(ROOT / "server" / "agentroom.py")],
                                     env=env, stdout=self.log, stderr=subprocess.STDOUT)
@@ -209,6 +214,78 @@ os.execv(sys.executable, [sys.executable, {str(gate)!r}])
         self.assertFalse(self.api(f"projects/{pid}/messages")["hermes_files"])
         self.send(pid, "hello")
         self.assertIn("42", self.wait_done(pid)["error"])
+
+    def enable_pairing_transport(self):
+        # Stand in for the SSH login only. Run the bundled installer and the actual
+        # forced command independently, under a disposable host home without a checkout.
+        host = self.mini.parent
+        self.ssh.write_text(f"""#!{sys.executable}
+import os, shlex, sys
+from pathlib import Path
+home = Path({str(host)!r})
+os.environ["HOME"] = str(home)
+if sys.argv[-1].startswith("/bin/sh -c "):
+    assert "StrictHostKeyChecking=ask" in sys.argv
+    os.environ["SSH_CONNECTION"] = (home / "peer").read_text() + " 5555 100.64.0.20 22"
+    os.execv("/bin/sh", ["/bin/sh", "-c", sys.argv[-1]])
+assert "IdentitiesOnly=yes" in sys.argv and "BatchMode=yes" in sys.argv
+pub = Path(sys.argv[sys.argv.index("-i") + 1] + ".pub").read_text().split()[1]
+entry = next(line for line in (home / ".ssh/authorized_keys").read_text().splitlines() if shlex.split(line)[1:3] == ["ssh-ed25519", pub])
+assert entry.startswith('from="' + (home / "peer").read_text() + '",')
+forced = shlex.split(entry)[0].split("command=", 1)[1].split(",no-port-forwarding")[0]
+os.environ["SSH_ORIGINAL_COMMAND"] = sys.argv[-1]
+os.execv("/bin/sh", ["/bin/sh", "-c", forced])
+""")
+        (host / "peer").write_text("100.64.0.2")
+        hermes = host / ".local/bin/hermes"
+        hermes.parent.mkdir(parents=True)
+        shutil.copy2(self.cli, hermes)
+
+    def pairing_result(self):
+        for _ in range(120):
+            job = self.api("host/setup/pair")
+            if job["state"] != "working":
+                return job
+            time.sleep(.05)
+        self.fail("Pairing never finished")
+
+    def test_automatic_pairing_retry_and_reconnect(self):
+        target = {"target": "test@mini.example"}
+        self.assertEqual(self.api("host/setup/pair"), {})
+        self.api("host/setup/pair", target)
+        self.assertEqual(self.pairing_result()["state"], "error")
+        self.assertEqual(self.api("agents")["host"], "")
+
+        self.enable_pairing_transport()
+        host = self.mini.parent
+        keys = host / ".ssh/authorized_keys"
+        keys.parent.mkdir()
+        pub = (self.home / ".ssh/agentroom_host.pub").read_bytes().split()
+        other = b"ssh-ed25519 OtherPublicKey comment mentions " + b" ".join(pub[:2]) + b"\n"
+        keys.write_bytes(other)
+        start = self.api("host/setup/pair", target)
+        self.assertEqual(self.api("host/setup/pair", target)["id"], start["id"])
+        result = self.pairing_result()
+        self.assertEqual(result["state"], "ready", result)
+        self.assertEqual(self.api("host/browse")["path"], str(host))
+        self.assertEqual(self.api("agents")["host"], target["target"])
+        first = keys.read_bytes()
+        self.assertTrue(first.startswith(other + b'from="100.64.0.2",command='))
+        self.assertIn(b'no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 ', first)
+        self.assertFalse((host / ".ssh/agentroom_host").exists())
+        (host / "peer").write_text("100.64.0.8")
+        self.api("host/setup/pair", target)
+        result = self.pairing_result()
+        self.assertEqual(result["state"], "ready", result)
+        self.assertEqual(keys.read_bytes(), first.replace(b"100.64.0.2", b"100.64.0.8"))
+        self.stop_service()
+        self.start_service()
+        self.assertEqual(self.api("host/browse")["path"], str(host))
+        custom = keys.read_bytes().replace(b',command=', b',restrict,command=')
+        keys.write_bytes(custom)
+        self.api("host/setup/pair", target)
+        self.assertEqual(self.pairing_result()["state"], "error")
+        self.assertEqual(keys.read_bytes(), custom)
 
 
 if __name__ == "__main__":

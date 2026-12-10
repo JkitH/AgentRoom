@@ -603,40 +603,51 @@ function askFolder() {
 locationBox.querySelector(".pk-x").onclick = () => locationBox.close();
 locationBox.addEventListener("close", () => { ++setupRequest; });
 $("#chooseLocal").onclick = () => { locationBox.close(); askMacFolder(); };
-$("#chooseHost").onclick = async () => {
-  if (HOST_SSH) { locationBox.close(); openPicker("host"); return; }
-  const request = ++setupRequest;
-  $("#sshSetup").hidden = false;
-  $("#setupCommand").value = "";
-  $("#setupStatus").textContent = "準備 SSH 公鑰中…";
-  $("#connectHost button").disabled = true;
-  try {
-    const j = await api("/host/setup/key", { method: "POST" });
-    if (request !== setupRequest || !locationBox.open) return;
-    $("#setupCommand").value = `LAPTOP_IP=100.x.y.z ./remote/setup_host.sh '${j.public_key}'`;
-    $("#connectHost button").disabled = false;
-    $("#setupStatus").textContent = "";
-    $("#sshTarget").focus();
-  } catch (e) { if (request === setupRequest) $("#setupStatus").textContent = e.message; }
+$("#chooseHost").onclick = () => {
+  if (HOST_SSH) { locationBox.close(); openPicker("host"); }
+  else pairHost(false);
 };
-$("#connectHost").onsubmit = async (e) => {
-  e.preventDefault();
+$("#connectHost").onsubmit = (e) => { e.preventDefault(); pairHost(true); };
+
+async function pairHost(submit) {
   const request = ++setupRequest;
-  $("#connectHost button").disabled = true;
-  $("#setupStatus").textContent = "正在確認門衛可以讀取遠端資料夾…";
+  const active = () => request === setupRequest && locationBox.open;
+  const input = $("#sshTarget"), button = $("#connectHost button"), status = $("#setupStatus");
+  const target = submit ? input.value.trim() : HOST_SSH;
+  $("#sshSetup").hidden = false;
+  input.disabled = button.disabled = true;
+  status.textContent = submit ? "正在開啟 SSH 登入…" : "";
   try {
-    const j = await api("/host/setup/connect", { method: "POST", body: { target: $("#sshTarget").value.trim() } });
-    HOST_SSH = j.host;
-    if (request !== setupRequest || !locationBox.open) return;
+    const endpoint = "/host/setup/pair";
+    let job = await api(endpoint, submit ? { method: "POST", body: { target } } : {});
+    if (!active()) return;
+    input.value = target || job.target || "";
+    if (!submit && job.state !== "working" && (HOST_SSH || job.state !== "ready")) {
+      status.textContent = job.error || "";
+      return;
+    }
+    const id = job.id;
+    while (job.state === "working") {
+      status.textContent = "請在筆電的終端機依提示登入。連線驗證完成後，這裡會顯示 Mac mini 的資料夾。";
+      await new Promise(resolve => setTimeout(resolve, 700));
+      if (!active()) return;
+      job = await api(endpoint);
+      if (!active()) return;
+      if (job.id !== id) throw new Error("配對狀態已變更，請重新設定連線。");
+    }
+    if (job.state !== "ready") throw new Error(job.error || "連線中斷，請再試一次。");
+    HOST_SSH = job.target;
     locationBox.close();
     openPicker("host");
   } catch (err) {
-    if (request === setupRequest) {
-      $("#setupStatus").textContent = err.message;
-      $("#connectHost button").disabled = false;
+    if (active()) status.textContent = err.message;
+  } finally {
+    if (active()) {
+      input.disabled = button.disabled = false;
+      input.focus();
     }
   }
-};
+}
 
 /* ------------------------------------------------------------ the host folder picker */
 const FOLDER_SVG = `<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.8 2h6.6a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z"/></svg>`;
@@ -654,6 +665,7 @@ function openPicker(where) {
   pkEl(".pk-up").disabled = true;
   pkEl(".pk-mk").hidden = where !== "host";
   pkEl(".pk-mac").hidden = where !== "host";
+  pkEl(".pk-pair").hidden = where !== "host";
   $("#picker").hidden = false;
   pkEl(".pk-new").hidden = true;
   pkBrowse(store.get(where + "Dir", "~"));
@@ -715,6 +727,7 @@ function pkRender() {
 }
 
 pkEl(".pk-x").onclick = closePicker;
+pkEl(".pk-pair").onclick = () => { closePicker(); askFolder(); pairHost(false); };
 $("#picker").addEventListener("mousedown", (e) => { if (e.target.id === "picker") closePicker(); });
 pkEl(".pk-places").onclick = (e) => { const b = e.target.closest("button[data-path]"); if (b) pkBrowse(b.dataset.path); };
 pkEl(".pk-crumbs").onclick = (e) => { const b = e.target.closest("button[data-path]"); if (b) pkBrowse(b.dataset.path); };

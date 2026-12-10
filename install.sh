@@ -1,7 +1,6 @@
 #!/bin/zsh
-# Run ON THE LAPTOP. Makes the dedicated key for reaching Hermes on the host, writes the
-# default settings, and builds AgentRoom.app (which runs the service itself while open).
-# Then authorize the printed key on the host with remote/setup_host.sh.
+# Build on the laptop. Finder users enter through 安裝 AgentRoom.command and pair in the app.
+# HOST_SSH keeps the legacy noninteractive configuration path for existing CLI callers.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 DATA=~/Library/Application\ Support/AgentRoom

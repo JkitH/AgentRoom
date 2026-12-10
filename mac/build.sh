@@ -3,6 +3,7 @@
 # Build output goes to ~/Library/Caches so nothing binary lands in the Resilio-synced folder.
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
+ROOT=${SRC:h}
 OUT=~/Library/Caches/AgentRoom-build
 mkdir -p $OUT
 APP=$OUT/AgentRoom.app
@@ -23,7 +24,11 @@ rm -rf $APP
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 swiftc -O "$SRC/AgentRoom.swift" -o $APP/Contents/MacOS/AgentRoom -framework Cocoa -framework WebKit -framework UserNotifications -framework ServiceManagement
 cp "$SRC/Info.plist" $APP/Contents/Info.plist
-/usr/libexec/PlistBuddy -c "Add :AgentRoomRoot string $(dirname "$SRC")" $APP/Contents/Info.plist
+RUNTIME="$APP/Contents/Resources/AgentRoom"
+mkdir -p "$RUNTIME"/{server,web,remote}
+cp "$ROOT"/server/*.py "$RUNTIME/server/"
+cp "$ROOT"/web/{index.html,app.js,style.css} "$RUNTIME/web/"
+cp "$ROOT"/remote/{setup_host.sh,host_gate.py,host_login.sh} "$RUNTIME/remote/"
 cp $OUT/AppIcon.icns $APP/Contents/Resources/AppIcon.icns
 KC=~/Library/Keychains/agentroom-signing.keychain-db
 if SHA=$(zsh "$SRC/signing.sh") && [[ -n "$SHA" ]] && codesign --force --sign "$SHA" --keychain $KC $APP 2>/dev/null; then

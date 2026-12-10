@@ -1,6 +1,6 @@
 # AgentRoom 使用說明（本機專案與 SSH 主機）
 
-> 服務在筆電上執行。純本機安裝請在原始碼目錄執行 `./install.sh`，再打開 `~/Applications/AgentRoom.app`。Safari 和 Chrome 也可以開啟 [本機網頁](http://127.0.0.1:8790/)。「筆電」是你手上那台、「主機」是跑 Hermes 的那台；兩個名字都可以在左下角「機器名稱」改成你喜歡的。開源後的方向見 [ROADMAP.md](../ROADMAP.md)。
+> 服務在筆電上執行。首次使用請在 Finder 雙擊 [安裝 AgentRoom.command](../安裝%20AgentRoom.command)，安裝完成會自動打開 App。Safari 和 Chrome 也可以開啟 [本機網頁](http://127.0.0.1:8790/)。「筆電」是你手上那台、「主機」是透過 SSH 連線的遠端 Mac；兩個名字都可以在左下角「機器名稱」改成你喜歡的。開源後的方向見 [ROADMAP.md](../ROADMAP.md)。
 
 一個專案資料夾 = 一段對話。對話中隨時可以換 Claude / Hermes / Gemini 接手；
 換人時，新的 agent 會拿到「它不在時發生的事」，不用從頭講。
@@ -25,7 +25,7 @@
 - 打開 AgentRoom.app（服務跟著 App 開；關視窗不會停，⌘Q 才停）
 - 按「＋ 加入專案資料夾」選「這台 Mac」或「遠端主機（SSH）」。側欄的機器名稱標示資料夾在哪裡。
 - 選「這台 Mac」時，桌面 App 會開原生選擇器，Safari 或 Chrome 會開網頁資料夾選擇器。即使已設定 SSH，每個新本機專案仍使用本機的 CLI。
-- 第一次選 SSH 時，筆電網頁會顯示專用公鑰和安裝門衛的指令。請讓兩台 Mac 加入同一個 Tailscale 網路，在遠端 Mac 打開「遠端登入」、準備好原始碼與要用的 agent。在遠端的原始碼目錄執行指令後，回到筆電填入遠端帳號和位址，按「測試連線並選擇資料夾」。成功後會記住該主機。
+- 第一次選 SSH 時，先在 Mac mini 開啟「遠端登入」。在筆電填入 Mac mini 的帳號和位址，按「連線並設定」，依自動開啟的終端機提示登入。網頁會在配對成功後顯示遠端資料夾。
 - 輸入框底列的 Claude｜Hermes｜Gemini 選誰回答（⌘1 / ⌘2 / ⌘3），或訊息開頭打 `@hermes`；輸入框和送出鍵跟著換成那個 agent 的顏色。工作中送出鍵變成「停止 <agent>」
 - 「停止」中止工作中的 agent；「新對話」封存目前對話、三個 agent 都從頭開始
 - 左側每個 agent 下面可以選模型，每則回覆下方會標出是哪個模型回的：
@@ -158,16 +158,16 @@
 專案不在同步資料夾 → Hermes 按鈕顯示「只聊天」，它只看對話、不碰檔案。
 剛建立的新資料夾還沒出現在主機上時，會先等它同步過去；等不到就直接說明，不會叫 Hermes。
 
-改了 `remote/host_gate.py` 或 `server/skillpack.py` 之後，在主機重跑 `remote/setup_host.sh "<鑰匙那行>"` 更新門衛（鑰匙不會重複加入）。
+更新 App 後，可在遠端資料夾選擇器按「重新配對」更新 Mac mini 的門衛。
 
 ## 筆電連主機的鑰匙
 
 - 筆電：`~/.ssh/agentroom_host`（AgentRoom 專用）
-- 主機：`~/.ssh/authorized_keys` 裡這把鑰匙限定只能從筆電的 Tailscale 位址登入，
+- 主機：`~/.ssh/authorized_keys` 裡這把鑰匙限定只能從配對時 Mac mini 看到的筆電 IP 登入，
   而且登入後只能執行 `~/.agentroom-remote/gate.py`：叫三個 agent、列可選模型和登入狀態、在主機上登入 Claude / Gemini、瀏覽 / 建立專案資料夾、
   存取專案附件、比對資料夾、停止，其他一律拒絕
   （紀錄在 `~/.agentroom-remote/gate.log`）
-- 收回權限：刪掉主機 `authorized_keys` 裡 `agentroom@` 那一行
+- 收回權限：在主機 `authorized_keys` 移除對應筆電公鑰且指定 `~/.agentroom-remote/gate.py` 的那一行
 
 ## 思考強度
 
@@ -187,7 +187,7 @@ Gemini 的模型名稱若已帶強度（如 `gemini-4-hydrogen-high`），就以
 ## 檔案
 
 - `server/agentroom.py` 服務（Python 內建模組）、`server/adapters.py` 各 agent 的呼叫方式、`server/syncstate.py` 同步比對、`server/skillpack.py` skill 的讀取／安裝（筆電和主機門衛共用）
-- `web/` 畫面（改完 ⌘R 就生效）
+- `web/` 畫面（App 載入隨安裝版本打包的檔案）
 - `mac/` App（`mac/build.sh` 重編並裝到 `~/Applications`；編譯產物放 `~/Library/Caches/AgentRoom-build`，不進同步資料夾）
 - `remote/host_gate.py`主機門衛、`remote/host_login.sh`主機備用登入腳本、`remote/setup_host.sh` 在主機安裝這些並授權鑰匙
 -筆電資料：`~/Library/Application Support/AgentRoom/`（`projects.json`、`rooms/<id>/chat.jsonl`、`config.json`）
@@ -195,15 +195,9 @@ Gemini 的模型名稱若已帶強度（如 `gemini-4-hydrogen-high`），就以
 
 ## 安裝（筆電）
 
-```bash
-~/Documents/GitHub/agentroom/install.sh
-```
+用 Finder 雙擊 [安裝 AgentRoom.command](../安裝%20AgentRoom.command)。若系統要求安裝命令列工具，按「安裝」並等待。安裝工具會把服務、網頁與配對用的檔案一起放入 `~/Applications/AgentRoom.app`，然後開啟 App。下次直接打開 App 即可。
 
-會建專用鑰匙、寫預設設定、編 App，最後印出鑰匙。再到主機執行：
-
-```bash
-~/Documents/GitHub/agentroom/remote/setup_host.sh "<剛剛印出的那行>"
-```
+使用 Mac mini 時，在筆電網頁完成[首次配對](../README.md#第一次連-mac-mini)。Mac mini 只需開放 SSH，並備妥執行專案所需的 agent。配對需要 macOS 命令列工具提供的 Python，若缺少會提示安裝。
 
 第一次打開 App，macOS 會問「AgentRoom 想取用文件檔案夾」→ 允許。
 沒按之前，agent 會停在啟動前（2 分鐘後自動停掉並提示）。

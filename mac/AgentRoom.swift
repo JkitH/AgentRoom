@@ -14,8 +14,7 @@ import WebKit
 
 let baseURL = URL(string: "http://127.0.0.1:8790/")!
 let home = FileManager.default.homeDirectoryForCurrentUser
-let rootPath = (Bundle.main.object(forInfoDictionaryKey: "AgentRoomRoot") as? String)
-    ?? home.appendingPathComponent("Documents/GitHub/agentroom").path
+let rootPath = Bundle.main.resourceURL!.appendingPathComponent("AgentRoom").path
 let agentOrder = ["claude", "hermes", "gemini"]
 let agentColors: [String: NSColor] = [
     "claude": NSColor(srgbRed: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x57 / 255.0, alpha: 1),
