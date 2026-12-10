@@ -1,6 +1,6 @@
 # AgentRoom
 
-[繁體中文](#繁體中文) · [English](#english)
+[繁體中文](#繁體中文) · [简体中文](#简体中文) · [English](#english)
 
 ---
 
@@ -34,11 +34,50 @@ HOST_SSH=你的帳號@主機的Tailscale位址 ./install.sh
 ```bash
 LAPTOP_IP=100.x.y.z ./remote/setup_host.sh "ssh-ed25519 AAAA…"
 ```
-完整說明：[docs/USAGE.zh-TW.md](docs/USAGE.zh-TW.md)
+完整說明：[docs/USAGE.zh-TW.md](docs/USAGE.zh-TW.md)（[简体中文](docs/USAGE.zh-CN.md)）
 
 ### ⚠️ 安全提醒
 - 目前版本的 agent **全部指令免核准**，可以在你的電腦上執行任何指令。只在你信任的專案使用。
 - AgentRoom 只呼叫各家官方 CLI，使用你自己的帳號登入；請遵守各家服務條款，不要共用帳號或 token。
+
+---
+
+## 简体中文
+
+**一个项目文件夹＝一段对话。** Claude、Gemini、Hermes 等多个 AI agent 在同一段对话里接力工作；
+换人时，新的 agent 会自动拿到「它不在时发生的事」，不用从头讲。
+
+目标：用一台低规的笔记本或手机，远程操作家里／办公室主机上的项目开发，让多个 agent 交叉协作，
+没有技术背景也能上手。
+
+> ⚠️ **开发中（早期版本）**：目前是作者自用的「笔记本＋主机」双机版本，需要 macOS、Tailscale 和一些终端操作。
+> 正在改成「主机跑全部、笔记本只开网页」的版本，进度见 [ROADMAP.md](ROADMAP.md)（繁体中文）。
+> 界面目前只有繁体中文。
+
+### 现有功能
+- 每个项目一段对话，Claude / Gemini / Hermes 随时换手并自动交接
+- 选模型、思考强度；每则回复标示是哪个模型
+- 附件：粘贴截图、拖拽文件、iPhone HEIC 自动转格式
+- Skills：从 GitHub／zip／文件夹安装，输入框打 `/` 叫出
+- 右侧预览面板：项目网页、开发服务器、桌面／手机宽度
+- 手机版排版
+- 两台机器的名字可以自己取（左下角「机器名称」）
+
+### 安装（目前版本）
+需要：两台 Mac（笔记本＋主机）、两台都装 [Tailscale](https://tailscale.com)、主机上装好 `hermes`，笔记本上装好 `claude`／`agy`。
+
+```bash
+HOST_SSH=你的账号@主机的Tailscale地址 ./install.sh
+```
+接着在主机上运行（`LAPTOP_IP` 是笔记本的 Tailscale 地址，最后一个参数是上一步打印出的密钥）：
+```bash
+LAPTOP_IP=100.x.y.z ./remote/setup_host.sh "ssh-ed25519 AAAA…"
+```
+完整说明：[docs/USAGE.zh-CN.md](docs/USAGE.zh-CN.md)
+
+### ⚠️ 安全提醒
+- 目前版本的 agent **全部指令免核准**，可以在你的电脑上运行任何指令。只在你信任的项目使用。
+- AgentRoom 只调用各家官方 CLI，使用你自己的账号登录；请遵守各家服务条款，不要共用账号或 token。
 
 ---
 

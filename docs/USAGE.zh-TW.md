@@ -28,7 +28,7 @@
   - Gemini：`agy` 提供的 Gemini 模型
   - Hermes（「預設」=主機設定的主模型），三組，清單由主機門衛即時整理：
     - `Ollama · …`：Hermes 平常用的 Ollama 雲端模型（Hermes 自己的快取）
-    - `主機本機 · …（GB）`：oMLX 能跑的模型（可用 `AGENTROOM_HIDE_MODELS` 隱藏特定模型）。
+    - `主機 本機 · …（GB）`：oMLX 能跑的模型（可用 `AGENTROOM_HIDE_MODELS` 隱藏特定模型）。
       第一次用會載入到主機記憶體（括號是大小），閒置 5 分鐘 oMLX 自動卸載
     - `Anthropic 付費 · …`：5 代以後的 Claude，照 Hermes 自己的 Anthropic 金鑰計費
     Hermes 一段對話開始後模型就固定，所以換模型時 AgentRoom 會替它開新的一段，並把之前的對話交接過去

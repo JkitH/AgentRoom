@@ -1,0 +1,217 @@
+# AgentRoom 使用说明（目前版本：笔记本＋主机双机）
+
+> 这份描述目前的双机版本。「笔记本」是你手上那台、「主机」是跑 Hermes 的那台；两个名字都可以在左下角「机器名称」改成你喜欢的。开源后的方向见 [ROADMAP.md](../ROADMAP.md)（繁体中文）。
+> 注：AgentRoom 的界面目前只有繁体中文，下文中「」里的按钮名称以简体书写，界面上显示为对应的繁体字。
+
+
+一个项目文件夹 = 一段对话。对话中随时可以换 Claude / Hermes / Gemini 接手；
+换人时，新的 agent 会拿到「它不在时发生的事」，不用从头讲。
+
+## 谁在哪台跑
+
+| | 在哪里跑 | 用谁的登录 / 设置 |
+|---|---|---|
+| App + 服务 | 笔记本（`~/Applications/AgentRoom.app`） | — |
+| Claude | 笔记本 | 笔记本上 `claude` 的订阅账号 |
+| Gemini | 笔记本 | 笔记本上 `agy`（Antigravity CLI）的 Google 账号 |
+| Hermes | 主机 | 主机的 `~/.hermes`（默认 profile） |
+
+项目文件夹在主机上（清单里标「主机」）时，三个 agent 都在主机上跑，改的就是主机上的文件，
+用主机自己的 Claude / Gemini 登录（见「主机上的项目」）。
+
+## 怎么用
+
+- 打开 AgentRoom.app（服务跟着 App 开；关窗口不会停，⌘Q 才停）
+- 「＋ 加入项目文件夹」会打开主机的文件夹浏览器（下方「改选笔记本的文件夹」可改选笔记本上的）
+- 输入框底列的 Claude｜Hermes｜Gemini 选谁回答（⌘1 / ⌘2 / ⌘3），或消息开头打 `@hermes`；输入框和送出键跟着换成那个 agent 的颜色。工作中送出键变成「停止 <agent>」
+- 「停止」中止工作中的 agent；「新对话」封存目前对话、三个 agent 都从头开始
+- 左侧每个 agent 下面可以选模型，每则回复下方会标出是哪个模型回的：
+  - Claude：Opus / Sonnet / Haiku
+  - Gemini：`agy` 提供的 Gemini 模型
+  - Hermes（「默认」=主机设置的主模型），三组，清单由主机门卫即时整理：
+    - `Ollama · …`：Hermes 平常用的 Ollama 云端模型（Hermes 自己的缓存）
+    - `主機 本機 · …（GB）`：oMLX 能跑的模型（可用 `AGENTROOM_HIDE_MODELS` 隐藏特定模型）。
+      第一次用会加载到主机内存（括号是大小），闲置 5 分钟 oMLX 自动卸载
+    - `Anthropic 付費 · …`：5 代以后的 Claude，照 Hermes 自己的 Anthropic 密钥计费
+    Hermes 一段对话开始后模型就固定，所以换模型时 AgentRoom 会替它开新的一段，并把之前的对话交接过去
+    （只影响 AgentRoom 叫的 Hermes，不改主机上 Hermes 自己的设置）
+- **Hermes 用哪个 agent（profile）**：左侧 Hermes 下面那颗按钮，每个项目各自记住
+  - 清单是主机上 Hermes 的 profile（`hermes profile list`），每个有自己的记忆、人设（SOUL.md）、skills 和对话纪录，
+    在主机上调哪个 profile，AgentRoom 叫到的就是调好的那个。按钮上直接写「agent（该 agent 的主模型）」，
+    例如 `主機（deepseek-v4.1-flash）`；展开后每列是说明（`hermes profile describe`）+ 它跑哪个模型
+  - 「主机」=主机上 Hermes 没指定时用的那个 profile（`hermes profile use` 设置的）
+  - 说明里写「never user-facing」的 profile（Hermes 内部用的沙盒）不列出
+  - 存在 `projects.json` 的 `hermes_profile`，按「新对话」不会重设；没开项目时按钮只能看不能改
+  - 换 profile 后，下一则消息会在那个 profile 开新的一段，并把之前的对话交接过去（session 存在各 profile 自己的 state.db，不能跨 profile 接续）
+  - 回复上方和你的消息旁会标出是哪个 profile；`/` 的 skill 清单也换成那个 profile 自己的 skills
+  - Hermes 的模型跟着 agent 走（各 profile 自己设置的主模型），菜单里不再统一改模型。
+    真要全部 agent 都硬指定同一个模型，改 `config.json` 的 `agents.hermes.model`（格式 `provider/model`）
+  - Skills 安装窗口仍只装到默认 profile（`~/.hermes/skills`）
+- agent 启动后 2 分钟都没有任何输出，会自动停掉并在对话里说明（`config.json` 的 `first_output_seconds`）
+
+## 主机上的项目
+
+- 浏览器只列主机家目录里的文件夹。上方捷径：GitHub（同步到笔记本）、projects、apps、家目录；
+  也可以在里面「新文件夹」直接建一个新项目
+- 选在 `~/Documents/GitHub` 里 → Resilio 会同步到笔记本，笔记本上也能直接开来改；
+  其他地方 → 只在主机上（点标题的路径会说笔记本上没有副本）
+- 不能当项目的：家目录本身、`Library`、家目录里放设置和密钥的隐藏文件夹，以及任何包含密钥文件的文件夹
+  （例外开放：程序文件夹 `~/.hermes/skills`、`plugins`、`scripts`、`hooks`）
+- 三个 agent 都由主机门卫启动，权限跟笔记本上一样（见「权限」），指令列写死在门卫里，笔记本只能选 agent、文件夹和模型
+- 附件存到主机上项目的 `.agentroom/files/`；画面上的图片经门卫读回来（附件缓存一天）
+- 预览（右上「预览」）：有笔记本副本就读副本；只在主机上的项目，经门卫的 `view` 即时读主机上的文件
+  （网页、图片、代码都能看，文件夹会列清单；隐藏文件不给看，单个文件上限 40 MB）
+- 不用等同步：三个 agent 在同一台机器上
+
+**第一次要在主机上登录 Claude 和 Gemini**（左下角各有一行「主机上：…」，未登录时有「主机登录」按钮）：
+按下去 AgentRoom 会跳出登录窗口，并在笔记本的浏览器打开登录网页；登录后把网页显示的**授权码**贴回窗口、按「完成登录」。
+不用终端，也不用主机的密码。背后是门卫在主机上开一个背景小程序跑登录（十分钟没贴授权码就自动取消；按 × 会取消；窗口不见了再按一次「主机登录」会接回同一次登录，手上的授权码照样能用）。
+主机的密钥圈在 SSH 连接里是锁住的，所以：
+
+- Claude 用 `claude setup-token` 拿一年期的订阅 token，存在主机 `~/.agentroom-remote/claude-token`（只有自己能读），门卫叫 Claude 时带给它
+- Gemini 跑 `agy` 的 Google 登录，`agy` 在 SSH 里会改把登录存成自己的文件
+- 登录中的暂存盘在主机 `~/.agentroom-remote/login/`（只有自己能读，完成或取消就删）
+- 备用：在主机上直接跑 `~/.agentroom-remote/login.sh claude|gemini`（`remote/host_login.sh`）也可以登录
+
+## Mac 原生功能
+
+- **通知**：agent 做完（或出错、被中止）而你没在看那个项目时，跳系统通知；点通知直接打开那个项目。
+  第一次开会问「允许通知」。你正看着那个项目就不跳
+- **Dock 数字**：AgentRoom 不在前景时进来的回复数，切回来就清掉
+- **菜单列小图标**：三个点；有 agent 在工作时它那颗会亮着闪，其他变淡。点开看每个项目谁在工作、做多久，点一下直接打开；
+  也有「登录时自动打开」和「结束」
+- **Dock 右键菜单**：同一份项目清单
+- 这些都靠 App 每 2 秒问一次服务的 `/api/activity`（只在本机）
+
+## 图片和文件
+
+- 输入框左边的回形针选文件，或直接 ⌘V 粘贴截图、把文件拖进窗口；可以只附文件不打字
+- 文件存在项目文件夹的 `.agentroom/files/`（里面有 `.gitignore`，不会进 git）。
+  放这里是因为三个 agent 都打得开：Claude、Gemini 在笔记本上直接读，Hermes 读主机上同步过去的那一份
+- agent 收到的是文件路径，自己打开看：Claude 用 Read（图片、PDF 都行），Gemini 用它的读文件工具，
+  Hermes 用 vision_analyze（主机设置的看图模型）
+- iPhone 照片（HEIC）、TIFF、BMP 上传时自动转成 JPG；单个文件上限 40 MB
+- 之后换别的 agent 接手，它也知道前面附过哪些文件，需要时会自己去开
+- 消息里的图点一下放大；agent 回复里用 `![说明](图片路径)` 指到项目里的图，会直接显示
+- 项目不在同步文件夹时，Hermes 看不到附件（会被告知请别人转述）
+
+## Skills
+
+左下角「Skills」打开安装窗口：
+
+- **来源**（贴在输入框按「读取」，或「选文件…」，或把文件拖进窗口）：
+  - GitHub：整个 repo（`github.com/owner/repo`，会列出里面所有 skill 让你勾）、子文件夹（`…/tree/main/skills/pdf`）或 SKILL.md 链接
+  - 任何 `.zip` / `.skill` / `.tar.gz` 的网址或文件
+  - 项目里的文件夹（相对路径，例如 `skills/my-skill`），或笔记本上的完整路径
+- 读取后先列出找到的 skill（名称、说明、文件数），有程序文件、SKILL.md 超过 5000 字（Hermes 压缩上下文时会把它略掉）会标黄字提醒；确认后才写入
+- **装给谁**（可复选，会记住上次的选择）：
+
+  | | 位置 |
+  |---|---|
+  | Claude · 笔记本 | `~/.claude/skills/<名稱>/` |
+  | Gemini · 笔记本 | `~/.gemini/config/skills/<名稱>/`（agy 的全域 skill） |
+  | Hermes · 主机 | 主机 `~/.hermes/skills/<分類>/<名稱>/`（分类默认取 SKILL.md 里的 category，没有就 `agentroom`） |
+  | Claude / Gemini · 主机 | 主机上同样的位置，给主机上的项目用 |
+
+- 「已安装」分页列出每个位置现有的 skill，可以移除
+- **不会直接删任何东西**：同名的旧版、被移除的 skill 都移到备份文件夹——笔记本是 `~/Library/Application Support/AgentRoom/skill-backups/`，主机是 `~/.agentroom-remote/skill-backups/`
+- AgentRoom 装的 skill 里会多一个 `.agentroom-skill.json`，记录来源网址和安装时间
+- 每一轮都是新启动的 CLI，所以装好后下一轮对话就会用到
+- **在对话里用**：平常讲需求 agent 会自己挑 skill；要指定就在输入框开头打 `/`，会跳出目前选的 agent 能用的 skill
+  （上下键选、Enter／Tab 插入、Esc 关闭，可以接着打字过滤），例如 `/pdf 把附件合併成一份`
+  - 清单依 agent 和项目而定：Hermes 列主机的；主机上的项目列主机的 Claude／Gemini；另外会列项目里的 skill
+    （Claude 的 `.claude/skills/`、Gemini 的 `.agents/skills/`，标「项目」，同名时优先）
+  - 送出时 AgentRoom 会把 `/名稱` 换成一段明确的指示（「这一轮请使用这个 skill，先读 <SKILL.md 路径>」）再交给 agent，
+    因为消息通常包在交接说明里，不能靠 CLI 自己的斜线指令；对话里照样显示你打的 `/名稱`
+  - 不是 skill 的 `/xxx` 原样送出
+  - Claude 也会列出 Claude App 从 claude.ai 同步下来的 skill（`~/.claude/skills/synced/…`，标「Claude App」，排在后面；要增删请到 claude.ai，AgentRoom 不动它们）
+-主机的部分经门卫（`skills` / `skill-install` / `skill-remove`），共用的检查在 `server/skillpack.py`
+
+## 浏览器预览
+
+- 标题栏右边「预览」（⌘P）在右侧打开预览面板；地址栏可以输入：
+  - 项目里的网页：`index.html`、`web/`、`docs/a.html`（下拉会列出项目里的 HTML 文件）
+  - 开发服务器：`localhost:5173`、`http://127.0.0.1:3000`（agent 在对话里提过的也会列在下拉）
+  - 一般网址：`example.com`
+- 内开／外开：面板里直接看；「外开」用默认浏览器打开同一个网址；「⤢」放大到整个窗口；「桌面／手机」切换 390px 手机宽度；左边缘可拖拽调宽
+- agent 回复完会自动刷新预览（可关）
+- 对话里的 `xxx.html`、localhost 链接点一下就在预览里开；⌘＋点一下改用浏览器开
+- 项目文件由服务的另一个端口 `8791`（`AGENTROOM_PREVIEW_PORT`）提供，跟 AgentRoom 画面不同来源，
+  被预览的网页拿不到 AgentRoom 的密钥、也调用不到 `/api`；隐藏文件（`.env`、`.git`、`.agentroom`…）一律不给
+-主机上的项目：用笔记本上的同步副本；只在主机上的文件夹只能输入网址预览
+- 有些网站不允许被内嵌（画面空白），按「外开」
+
+## Hermes 怎么碰到笔记本上的文件
+
+`~/Documents/GitHub` 两台用 Resilio Sync 同步。项目在这里面时，Hermes 直接改主机那一份：
+
+1. 轮到 Hermes：先等笔记本上的变更同步到主机（画面会出现「同步」）
+2. Hermes 在主机的同一个文件夹工作
+3. 做完：等它的变更同步回笔记本，才换下一个 agent
+
+最多各等 90 秒（`config.json` 的 `sync_wait_seconds`），逾时会在对话里标红提醒。
+比对时略过 `.git`、`node_modules`、`.venv` 等大文件夹。
+
+项目不在同步文件夹 → Hermes 按钮显示「只聊天」，它只看对话、不碰文件。
+刚创建的新文件夹还没出现在主机上时，会先等它同步过去；等不到就直接说明，不会叫 Hermes。
+
+改了 `remote/host_gate.py` 或 `server/skillpack.py` 之后，在主机重跑 `remote/setup_host.sh "<鑰匙那行>"` 更新门卫（密钥不会重复加入）。
+
+## 笔记本连主机的密钥
+
+- 笔记本：`~/.ssh/agentroom_host`（AgentRoom 专用）
+- 主机：`~/.ssh/authorized_keys` 里这把密钥限定只能从笔记本的 Tailscale 地址登录，
+  而且登录后只能运行 `~/.agentroom-remote/gate.py`：叫三个 agent、列可选模型和登录状态、在主机上登录 Claude / Gemini、浏览 / 创建项目文件夹、
+  访问项目附件、比对文件夹、停止，其他一律拒绝
+  （纪录在 `~/.agentroom-remote/gate.log`）
+- 收回权限：删掉主机 `authorized_keys` 里 `agentroom@` 那一行
+
+## 思考强度
+
+Claude、Gemini 默认用 `--effort high`（CLI 背景模式原本的默认比各家 App 轻，回答快但浅）。
+要改就在 `config.json` 的 `agents.claude` / `agents.gemini` 加 `"effort": "xhigh"`（low|medium|high|xhigh|max）。
+Gemini 的模型名称若已带强度（如 `gemini-4-hydrogen-high`），就以模型为准，不另加 `--effort`。
+
+## 权限
+
+目前版本默认：不要有任何指令被挡下（全放行）。⚠️ agent 可以在你的电脑上运行任何指令，只在你信任的项目使用。开源版会改成默认要核准，见 ROADMAP。
+
+- Claude：`bypassPermissions`，所有工具和指令都不需核准
+- Hermes：带 `HERMES_YOLO_MODE=1` 启动，跳过危险指令核准
+- Gemini：`--dangerously-skip-permissions`，所有指令自动核准（放行清单只留作备援）
+- 「删除、安装、对外发送前先问」只剩协作说明里的约定，工具本身不再拦
+
+## 文件
+
+- `server/agentroom.py` 服务（Python 内置模块）、`server/adapters.py` 各 agent 的调用方式、`server/syncstate.py` 同步比对、`server/skillpack.py` skill 的读取／安装（笔记本和主机门卫共用）
+- `web/` 画面（改完 ⌘R 就生效）
+- `mac/` App（`mac/build.sh` 重编并装到 `~/Applications`；编译产物放 `~/Library/Caches/AgentRoom-build`，不进同步文件夹）
+- `remote/host_gate.py`主机门卫、`remote/host_login.sh`主机备用登录脚本、`remote/setup_host.sh` 在主机安装这些并授权密钥
+-笔记本数据：`~/Library/Application Support/AgentRoom/`（`projects.json`、`rooms/<id>/chat.jsonl`、`config.json`）
+-笔记本纪录：`~/Library/Logs/AgentRoom/service.log`
+
+## 安装（笔记本）
+
+```bash
+~/Documents/GitHub/agentroom/install.sh
+```
+
+会建专用密钥、写默认设置、编 App，最后打印出密钥。再到主机运行：
+
+```bash
+~/Documents/GitHub/agentroom/remote/setup_host.sh "<剛剛印出的那行>"
+```
+
+第一次打开 App，macOS 会问「AgentRoom 想访问“文稿”文件夹」→ 允许。
+没按之前，agent 会停在启动前（2 分钟后自动停掉并提示）。
+
+App 用一把固定的本机签章（`mac/signing.sh` 创建，放在独立的
+`~/Library/Keychains/agentroom-signing.keychain-db`），所以之后重编不会再问。
+这把签章只用来签 AgentRoom，不被信任做别的事。
+
+App 关掉省电休眠（App Nap），每 10 秒检查服务，挂掉会在几秒内自动重开。
+
+## 之后：iPhone
+
+服务目前只听笔记本本机，而且 App 要开着。iPhone 版要另外决定服务常驻在哪台、怎么经 Tailscale 连进来。
+手机版排版已做好（`web/`）。
