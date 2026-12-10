@@ -213,7 +213,7 @@ Codex 在项目的 workspace-write 沙盒中运行。其余三个 agent 使用�
 
 用 Finder 双击 [安裝 AgentRoom.command](../安裝%20AgentRoom.command)。若系统要求安装命令行工具，按「安装」并等待。安装工具会把服务、网页与配对用的文件一起放入 `~/Applications/AgentRoom.app`，然后开启 App。下次直接打开 App 即可。
 
-使用 Mac mini 时，在笔记本网页完成[首次配对](../README.md#第一次連-mac-mini)。Mac mini 只需开放 SSH，并备妥运行项目所需的 agent。配对需要 macOS 命令行工具提供的 Python，若缺少会提示安装。
+使用 Mac mini 时，在笔记本网页完成[首次配对](../README.zh-TW.md#第一次連-mac-mini)。Mac mini 只需开放 SSH，并备妥运行项目所需的 agent。配对需要 macOS 命令行工具提供的 Python，若缺少会提示安装。
 
 第一次打开 App，macOS 会问「AgentRoom 想访问“文稿”文件夹」→ 允许。
 没按之前，agent 会停在启动前（2 分钟后自动停掉并提示）。

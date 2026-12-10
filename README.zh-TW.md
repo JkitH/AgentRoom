@@ -1,0 +1,49 @@
+# AgentRoom
+
+[English](README.md) · **繁體中文**
+
+AgentRoom 讓 Claude Code、Codex、Antigravity 和 Hermes 在同一個專案裡接力工作。一個資料夾對應一段對話。你可以只交代 Claude 一次，讓它把修改交給 Codex，等 Codex 跑完測試再回來驗收。委派、修改結果和驗收紀錄都在同一處。
+
+把 AgentRoom 裝在你平常操作的 Mac。專案可以放在這台 Mac，也可以放在透過 SSH 連線的 Mac mini。兩種專案可並存在同一個側欄。
+
+## 第一次在這台 Mac 使用
+
+1. **安裝。** 下載並解壓縮這個專案，或用 Finder 打開已有的專案副本，雙擊 [安裝 AgentRoom.command](安裝%20AgentRoom.command)。如果 macOS 詢問是否安裝命令列工具，按「安裝」，讓終端機視窗開著。AgentRoom 自動開啟後，就能關閉終端機。
+2. **加入專案。** 直接用 App 視窗，或在這台 Mac 的 Safari、Chrome 開啟 [AgentRoom 本機網頁](http://127.0.0.1:8790/)。按「加入專案資料夾」→「這台 Mac」，選取要工作的資料夾。單機使用可以完全略過 SSH。
+3. **送出第一則訊息。** 在輸入框下方選一個已在這台 Mac 安裝並登入的 agent，送出「請執行 `pwd` 並告訴我結果」。回覆會逐步顯示，列出的路徑應是剛選的資料夾。執行中可以按「停止」。
+
+下次從個人專屬資料夾的「應用程式」打開 AgentRoom 即可。關閉 App 視窗後，仍可用瀏覽器操作。按 **⌘Q** 會停止服務。重開 App、點回原專案，就能繼續原本的對話。
+
+## 讓 Claude 派工給 Codex
+
+先確認專案所在的 Mac 已登入 Claude Code 和 Codex。在輸入框下方選 **Claude**，用一則訊息交代工作，例如：
+
+> 請交給 Codex 修正這個失敗的測試並重跑。完成後，由你檢查 diff，告訴我這個修改有沒有解決原本的問題。
+
+對話會依序顯示 Claude 的委派、Codex 的執行結果和 Claude 的驗收。展開「委派內容」就能看見 Codex 收到的工作。只要 AgentRoom.app 持續執行，關閉瀏覽器分頁也能繼續交接。途中按「停止」會取消後續步驟。想自己指定下一位時，直接點輸入框下方的 agent 名稱。
+
+## 第一次連 Mac mini
+
+| 操作位置 | 要做的事 |
+| --- | --- |
+| Mac mini | 在「系統設定 → 一般 → 共享 → 遠端登入」允許你的帳號。裝好要在這台主機使用的 agent CLI。確認筆電可經區域網路或 Tailscale 連到它。 |
+| 筆電的 AgentRoom | 按「加入專案資料夾 → 遠端主機（SSH）」，輸入 Mac mini 的短帳號與位址，例如 `alex@mac-mini.local`，再按「連線並設定」。 |
+| 筆電自動開啟的終端機 | 核對 SSH 顯示的主機指紋，若出現密碼提示，輸入 Mac mini 的登入密碼。AgentRoom 會自動傳送檔案、設定專用金鑰並測試連線。 |
+
+回到筆電選取 Mac mini 上的資料夾，就能讓 agent 在 mini 上執行並修改檔案。只有筆電需要開著 AgentRoom.app。若 Mac mini 先前已經配對，請在遠端資料夾選擇器按「重新配對」，更新支援自動交接的門衛程式。
+
+## 管理 agent
+
+| Agent | 可以怎麼調整 |
+| --- | --- |
+| Claude Code、Codex | 在側欄選模型，再選該模型支援的推理強度。下一則訊息就會套用。 |
+| Antigravity | 可選擇 Google 的 `agy` CLI 提供的 Gemini 模型。即使已安裝 Antigravity 桌面版，AgentRoom 仍需要這個 CLI。 |
+| Hermes | 原生安裝和 Docker 實例可以並列。幫每個實例取暱稱後，輸入 `@暱稱` 就能點名。模型在 Hermes 裡更換，切回 AgentRoom 或按「重新檢查」即可看到新模型。 |
+
+- **使用多個 Hermes。** 開啟 Docker Desktop，再按「重新檢查」。使用既有容器時，把專案資料夾掛入容器，讓 Hermes 能修改檔案。已有 `hermes-data` 資料卷和官方映像時也可直接使用。每個實例會分別記住自己的工作階段。
+- **解除綁定。** 在側欄可解除單一 Hermes，也能重新綁定。要中斷整台 Mac mini 的連線，從「加入專案資料夾」選「解除遠端主機綁定」。這些操作會保留專案對話，Claude Code、Codex 等 CLI 也會維持登入。解除遠端主機綁定後，主機原有的 SSH 金鑰授權仍有效。
+- **執行權限。** Codex 使用 `workspace-write` 沙盒。Claude Code、Antigravity 和舊版 Hermes CLI 可以直接執行命令。原生與 Docker Hermes gateway 採用各實例的核准設定。請選擇你信任的專案。
+
+你也可以貼上截圖、附加檔案、輸入 `/` 呼叫已安裝的技能，或在對話旁預覽專案網頁。Hermes profile、主機權限和其他操作請見[完整使用說明](docs/USAGE.zh-TW.md)。
+
+[MIT 授權條款](LICENSE)
