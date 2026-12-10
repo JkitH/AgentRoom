@@ -1,0 +1,1883 @@
+#!/usr/bin/env python3
+"""AgentRoom service: one shared conversation per project folder; Claude, Hermes or
+Gemini can take any turn. When the user switches agents, the new agent is handed what
+was said since it last spoke, so nobody starts from zero.
+
+Runs on the laptop inside AgentRoom.app, 127.0.0.1:8790 only.
+Claude and Gemini run on the laptop; Hermes runs on the host over SSH with a dedicated
+key (see remote/). Projects inside ~/Documents/GitHub are Resilio-synced between the two
+machines, so Hermes works on the host's copy; each Hermes turn waits for the sync both ways.
+Projects can also be folders on the host itself (project "host": "host"): then all three agents run on the host
+through the same gate, on the host's own Claude / Gemini logins, and nothing waits for a sync.
+Data: ~/Library/Application Support/AgentRoom/
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import mimetypes
+import os
+import queue
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from adapters import (ADAPTERS, AGENTS, CLAUDE_MODELS, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
+                      TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, hermes_remote_cmd, ssh_base)
+from syncstate import fingerprint  # noqa: E402
+import attachments as att  # noqa: E402
+import skillpack as sp  # noqa: E402
+import urllib.error  # noqa: E402
+import urllib.request  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB = ROOT / "web"
+DATA = Path(os.environ.get("AGENTROOM_DATA", Path.home() / "Library" / "Application Support" / "AgentRoom"))
+HOST = os.environ.get("AGENTROOM_HOST", "127.0.0.1")
+PORT = int(os.environ.get("AGENTROOM_PORT", "8790"))
+
+DEFAULT_CONFIG = {
+    "agents": {
+        "claude": {"enabled": True, "bin": "claude", "model": ""},
+        # remote = "user@host": run Hermes on that machine through its AgentRoom gate
+        "hermes": {"enabled": True, "bin": "hermes", "profile": "", "model": "",
+                   "remote": "", "ssh_key": "~/.ssh/agentroom_host"},
+        "gemini": {"enabled": True, "bin": "agy", "model": ""},
+    },
+    # [local prefix, remote prefix] pairs for folders that Resilio keeps identical on both machines
+    "path_map": [],
+    "sync_wait_seconds": 90,
+    "first_output_seconds": 120,  # an agent that prints nothing at all for this long is stuck; stop it
+    "context_chars": 24000,       # how much earlier conversation a joining agent gets
+    "per_message_chars": 6000,    # cap for any single earlier message in that hand-over
+    "extra_hosts": [],            # e.g. a Tailscale name, for the iPhone app later
+    # what the app calls the two machines (shown everywhere in the page; renamable in the app)
+    "names": {"laptop": "筆電", "host": "主機"},
+}
+
+EXTRA_PATH = [str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin",
+              "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+
+LOCK = threading.RLock()
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def log(*a):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
+
+
+def read_json(p: Path, default):
+    try:
+        return json.loads(p.read_text("utf-8"))
+    except Exception:
+        return default
+
+
+def write_json(p: Path, obj):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), "utf-8")
+    os.replace(tmp, p)
+
+
+def load_config() -> dict:
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    user = read_json(DATA / "config.json", None)
+    if user is None:
+        write_json(DATA / "config.json", cfg)
+        return cfg
+    for k, v in user.items():
+        if k == "agents" and isinstance(v, dict):
+            for a, av in v.items():
+                cfg["agents"].setdefault(a, {}).update(av or {})
+        else:
+            cfg[k] = v
+    return cfg
+
+
+def machine_name(which: str) -> str:
+    n = (load_config().get("names") or {}).get(which)
+    return str(n).strip()[:20] if n and str(n).strip() else DEFAULT_CONFIG["names"][which]
+
+
+def HN() -> str:
+    """The name the user gave the host (the machine that runs the remote agents)."""
+    return machine_name("host")
+
+
+def LN() -> str:
+    """The name the user gave the laptop (the machine this service runs on)."""
+    return machine_name("laptop")
+
+
+def save_names(b: dict) -> dict:
+    with LOCK:
+        p = DATA / "config.json"
+        user = read_json(p, {}) or {}
+        names = dict(user.get("names") or {})
+        for k in ("laptop", "host"):
+            v = str(b.get(k) or "").strip()[:20]
+            if v:
+                names[k] = v
+        user["names"] = names
+        write_json(p, user)
+    return {"laptop": LN(), "host": HN()}
+
+
+def save_agent_setting(agent: str, key: str, value):
+    """Change one agent setting in config.json, keeping everything else the user wrote."""
+    with LOCK:
+        p = DATA / "config.json"
+        user = read_json(p, {}) or {}
+        user.setdefault("agents", {}).setdefault(agent, {})[key] = value
+        write_json(p, user)
+
+
+def model_choices(agent: str) -> list:
+    if agent == "claude":
+        return CLAUDE_MODELS
+    if agent == "gemini":
+        return [["", "預設"]] + STATUS.get("gemini", {}).get("model_list", [])
+    if agent == "hermes":
+        st = STATUS.get("hermes", {})
+        if not st.get("model_list"):
+            return []
+        d = st.get("default_model")
+        return [["", f"預設（{d}）" if d else "預設"]] + st["model_list"]
+    return []
+
+
+def model_label(agent: str, model: str) -> str:
+    for mid, label in model_choices(agent):
+        if mid == model:
+            return label
+    return model
+
+
+def route_key(cfg: dict, agent: str) -> str:
+    ac = cfg["agents"].get(agent, {})
+    return f"{ac.get('provider') or ''}/{ac['model']}" if ac.get("model") else ""
+
+
+def profile_choices() -> list:
+    """Hermes profiles a project can pick ("" = whichever one the host's Hermes uses by default). Each profile
+    is its own agent: its own memories, persona (SOUL.md), skills and sessions. Profiles Hermes keeps for
+    itself (internal sandboxes) are left out."""
+    st = STATUS.get("hermes", {})
+    profs = st.get("profiles") or []
+    if not profs:
+        return []
+    active = st.get("active_profile") or "default"
+    by = {x["name"]: x for x in profs}
+    def item(pid, x, label):
+        return {"id": pid, "label": label, "description": x.get("description", ""),
+                "model": x.get("model", ""), "name": x["name"]}
+    a = by.get(active) or {"name": active}
+    out = [item("", a, f"{a.get('display') or active}（預設）")]
+    for x in profs:
+        if x["name"] != active and not x.get("internal"):
+            out.append(item(x["name"], x, x.get("display") or x["name"]))
+    return out
+
+
+def hermes_profile(pr: dict | None, cfg: dict) -> str:
+    """The Hermes profile this project works with ("" = the host's default one)."""
+    want = ((pr or {}).get("hermes_profile") or cfg["agents"].get("hermes", {}).get("profile") or "").strip()
+    known = profile_choices()
+    if want and known and want not in [c["id"] for c in known]:
+        return ""  # removed (or made internal) on the host since it was picked
+    return want
+
+
+def profile_info(profile: str) -> dict:
+    return next((c for c in profile_choices() if c["id"] == profile), {})
+
+
+def hermes_route(cfg: dict, profile: str) -> str:
+    """What a Hermes session is tied to: its profile (sessions live in each profile's own store) and model.
+    Same as route_key for the default profile, so sessions saved before profiles existed stay valid."""
+    r = route_key(cfg, "hermes")
+    return f"{profile}|{r}" if profile else r
+
+
+def agents_payload() -> dict:
+    cfg = load_config()
+    out = {}
+    for a in ORDER:
+        st = {k: v for k, v in STATUS.get(a, {}).items() if k not in ("model_list", "profiles")}
+        chosen = route_key(cfg, a) if a == "hermes" else (cfg["agents"].get(a, {}).get("model") or "")
+        out[a] = {**AGENTS[a], **st, "model": chosen, "models": model_choices(a)}
+        if a == "hermes":
+            out[a]["profiles"] = profile_choices()
+    h = hermes_remote(cfg)
+    return {"order": ORDER, "agents": out, "host": h["remote"] if h else "", "names": {"laptop": LN(), "host": HN()}}
+
+
+def hermes_remote(cfg: dict) -> dict | None:
+    h = cfg["agents"].get("hermes", {})
+    return h if h.get("remote") else None
+
+
+def map_path(path: str, cfg: dict) -> str | None:
+    """Same folder on the remote machine, if it lives inside a synced folder."""
+    for local, remote in cfg.get("path_map", []):
+        local = os.path.realpath(os.path.expanduser(local))
+        if path == local or path.startswith(local + os.sep):
+            return remote + path[len(local):]
+    return None
+
+
+def to_remote(text: str, cfg: dict) -> str:
+    for local, remote in cfg.get("path_map", []):
+        text = text.replace(os.path.realpath(os.path.expanduser(local)), remote)
+    return text
+
+
+def to_local(text: str, cfg: dict) -> str:
+    for local, remote in cfg.get("path_map", []):
+        text = text.replace(remote, os.path.realpath(os.path.expanduser(local)))
+    return text
+
+
+def remote_fingerprint(cfg: dict, remote_path: str):
+    h = hermes_remote(cfg)
+    try:
+        out = subprocess.run(ssh_base(h, DATA) + ["fingerprint " + b64({"path": remote_path})],
+                             capture_output=True, text=True, timeout=90, env=child_env(),
+                             stdin=subprocess.DEVNULL)
+        if out.returncode == 0:
+            return json.loads(out.stdout.strip().splitlines()[-1])
+        if "folder not in the synced GitHub folder" in out.stderr:
+            return {"missing": True}  # a new folder Resilio hasn't created on the host yet
+        log("remote fingerprint failed", out.stderr[-300:])
+    except Exception as e:
+        log("remote fingerprint error", e)
+    return None
+
+
+class GateError(Exception):
+    pass
+
+
+GATE_ERRORS = {
+    "folder not allowed": "這個資料夾不能當專案，或已經不在了",
+    "bad folder name": "資料夾名稱不行（不能有 /，也不能用 . 開頭）",
+    "folder exists": "已經有同名的資料夾",
+    "bad code": "授權碼格式不對，請整串複製網頁上顯示的授權碼",
+    "no new folders here": "這裡不能建專案資料夾（家目錄裡的隱藏資料夾和系統資料夾都不行）",
+    "not found": "找不到這個檔案",
+    "file empty or too big": "檔案是空的，或超過 40 MB",
+}
+
+
+def gate_call(cmd: str, req=None, data: bytes | None = None, timeout: int = 30) -> bytes:
+    """One request to the host's AgentRoom gate (remote/host_gate.py) over the dedicated key."""
+    h = hermes_remote(load_config())
+    if not h:
+        raise GateError(f"還沒設定 {HN()} 連線（config.json 的 agents.hermes.remote）")
+    arg = cmd + (" " + b64(req) if req is not None else "")
+    try:
+        r = subprocess.run(ssh_base(h, DATA) + [arg], input=data or b"", capture_output=True,
+                           timeout=timeout, env=child_env())
+    except subprocess.TimeoutExpired:
+        raise GateError(f"{HN()} 沒有回應（逾時）")
+    if r.returncode != 0:
+        err = r.stderr.decode("utf-8", "replace").strip()
+        last = (err.splitlines() or [""])[-1]
+        if last.startswith("agentroom-gate: "):
+            msg = last[len("agentroom-gate: "):]
+            raise GateError(GATE_ERRORS.get(msg, msg))
+        log("gate", cmd, "failed", err[-300:])
+        raise GateError(f"連不到 {HN()}" + (f"：{last[:120]}" if last else ""))
+    return r.stdout
+
+
+def is_host(pr: dict) -> bool:
+    return pr.get("host") == "host"
+
+
+def host_local(pr: dict, cfg: dict) -> str:
+    """The laptop's synced copy of a host project folder, if Resilio keeps one."""
+    loc = to_local(pr["path"], cfg)
+    return loc if loc != pr["path"] and os.path.isdir(loc) else ""
+
+
+HOST_LOGIN = {  # "{host}" = the host's name, filled in when shown
+    "claude": "{host} 上的 Claude 還沒登入。點左下角 Claude 那一行的「{host} 登入」：在打開的網頁用訂閱帳號登入，"
+              "把網頁顯示的授權碼貼回 AgentRoom 的登入視窗。好了再送一次。",
+    "gemini": "{host} 上的 Gemini 還沒登入。點左下角 Gemini 那一行的「{host} 登入」：在打開的網頁用 Google 帳號登入，"
+              "把網頁顯示的授權碼貼回 AgentRoom 的登入視窗。好了再送一次。",
+}
+
+
+def host_status(force: bool = False) -> dict:
+    """Are Claude / Gemini installed and logged in on the host (cached in STATUS[a]["host"])."""
+    if not force and all(STATUS.get(a, {}).get("host") for a in ("claude", "gemini")):
+        return {a: STATUS[a]["host"] for a in ("claude", "gemini")}
+    try:
+        j = json.loads(gate_call("status", timeout=70))
+    except Exception as e:
+        log("host status failed", e)
+        return {a: STATUS.get(a, {}).get("host") or {"state": "error"} for a in ("claude", "gemini")}
+    out = {}
+    for a in ("claude", "gemini"):
+        v = j.get(a) or {"state": "error"}
+        out[a] = {"state": v.get("state", "error")}
+        STATUS.setdefault(a, {})["host"] = out[a]
+    return out
+
+
+IMG_CACHE: dict = {}  # (pid, path) -> (time, bytes, type): images the page shows from host projects
+
+
+def host_image(pr: dict, p: str):
+    ext = os.path.splitext(p.split("?")[0])[1].lower()
+    ctype = att.IMAGE_TYPES.get(ext)
+    if not ctype:
+        return None, None
+    key = (pr["id"], p)
+    hit = IMG_CACHE.get(key)
+    keep = 86400 if p.lstrip("./").startswith(att.DIR) or att.DIR in p else 20  # attachments never change
+    if hit and time.time() - hit[0] < keep:
+        return hit[1], ctype
+    try:
+        data = gate_call("get", {"cwd": pr["path"], "path": p}, timeout=60)
+    except GateError:
+        return None, None
+    if sum(len(v[1]) for v in IMG_CACHE.values()) > 80 * 1024 * 1024:
+        IMG_CACHE.clear()
+    IMG_CACHE[key] = (time.time(), data, ctype)
+    return data, ctype
+
+
+# ------------------------------------------------------------------ skills
+# Install a skill (a folder with SKILL.md) for Claude / Gemini on this laptop, and for Hermes / Claude /
+# Gemini on the host through the gate. Reading a source "stages" its files here for half an hour, so the
+# page can show what is inside before anything is written. See server/skillpack.py.
+
+SKILL_HOME = os.path.expanduser(os.environ.get("AGENTROOM_SKILLS_HOME", "~"))  # tests point this elsewhere
+SKILL_BACKUPS = DATA / "skill-backups"
+SKILL_STAGE: dict = {}  # id -> {"files", "skills", "source", "t"}
+GITHUB_RE = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?"
+                       r"(?:/(tree|blob)/(.+?))?/?(?:[?#].*)?$")
+AGENT_PLACES = [("laptop", "claude"), ("laptop", "gemini"), ("host", "hermes"), ("host", "claude"), ("host", "gemini")]
+GATE_OLD = "{host} 的門衛還是舊版，不會裝 skill：在 {host} 上重跑 remote/setup_host.sh 更新門衛（見 README）"
+
+
+def http_get(url: str, limit: int = sp.MAX_TOTAL) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "AgentRoom-skills"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = r.read(limit + 1)
+    except urllib.error.HTTPError as e:
+        raise sp.SkillError(f"下載失敗（HTTP {e.code}）")
+    except Exception as e:
+        raise sp.SkillError(f"下載失敗：{str(e)[:120]}")
+    if len(data) > limit:
+        raise sp.SkillError(f"檔案超過 {limit // 1024 // 1024} MB")
+    return data
+
+
+def github_files(m) -> tuple:
+    """A GitHub repo / folder / SKILL.md link -> (files of that folder, a short label)."""
+    owner, repo, kind, rest = m.group(1), m.group(2), m.group(3), m.group(4) or ""
+    segs = [s for s in rest.split("/") if s]
+    if kind == "blob" and segs and segs[-1] == "SKILL.md":
+        segs = segs[:-1]
+    # a branch name may contain "/": try the shortest ref first
+    tries = [(segs[:i], segs[i:]) for i in range(1, min(len(segs), 3) + 1)] if segs else [(["HEAD"], [])]
+    last = None
+    for ref, path in tries:
+        url = f"https://github.com/{owner}/{repo}/archive/{quote('/'.join(ref), safe='/')}.tar.gz"
+        try:
+            files = sp.strip_top(sp.read_archive(http_get(url)))
+        except sp.SkillError as e:
+            last = e
+            continue
+        sub = sp.subset(files, "/".join(path))
+        if not sub:
+            raise sp.SkillError("這個 repo 裡沒有這個資料夾：" + "/".join(path))
+        label = f"github.com/{owner}/{repo}" + ("/" + "/".join(path) if path else "")
+        return sub, label, (path[-1] if path else repo)
+    if last and "404" in str(last):
+        raise sp.SkillError("GitHub 上找不到（repo 不存在、是私人的，或分支名稱不對）")
+    raise last or sp.SkillError("下載失敗")
+
+
+def skill_source(src: str, pr: dict | None) -> tuple:
+    """(files, source label, fallback name) for what the user typed: a link, or a folder / zip on this laptop
+    (relative paths are inside the current project)."""
+    src = src.strip()
+    m = GITHUB_RE.match(src)
+    if m:
+        return github_files(m)
+    if re.match(r"^https?://", src):
+        name = os.path.splitext(os.path.basename(urlparse(src).path))[0]
+        return sp.read_archive(http_get(src)), src, name
+    path = os.path.expanduser(src)
+    if not os.path.isabs(path):
+        root = preview_root(pr) if pr else None
+        if not root:
+            raise sp.SkillError(f"相對路徑要先打開一個專案（只在 {HN()} 上的專案請給網址或上傳 zip）")
+        path = os.path.join(root, path)
+    path = os.path.realpath(path)
+    if os.path.isdir(path):
+        return sp.read_folder(path), tilde_path(path), os.path.basename(path)
+    if os.path.isfile(path):
+        with open(path, "rb") as f:
+            return sp.read_archive(f.read(sp.MAX_TOTAL + 1)), tilde_path(path), \
+                os.path.splitext(os.path.basename(path))[0]
+    raise sp.SkillError("找不到這個資料夾或檔案：" + tilde_path(path))
+
+
+def tilde_path(p: str) -> str:
+    home = str(Path.home())
+    return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
+
+
+def stage_skills(files: dict, source: str, fallback: str) -> dict:
+    found = sp.find_skills(files, fallback)
+    if not found:
+        raise sp.SkillError("裡面找不到 SKILL.md，這不是 skill")
+    now = time.time()
+    for k in [k for k, v in SKILL_STAGE.items() if now - v["t"] > 1800]:
+        SKILL_STAGE.pop(k, None)
+    sid = secrets.token_hex(8)
+    SKILL_STAGE[sid] = {"files": files, "skills": found, "source": source, "t": now}
+    return {"id": sid, "source": source, "skills": found, "hermes_limit": sp.HERMES_SKILL_LIMIT}
+
+
+def skill_places() -> list:
+    """Where skills can go: Claude / Gemini on this laptop, and Hermes / Claude / Gemini on the host."""
+    cfg = load_config()
+    host = bool(hermes_remote(cfg))
+    out = []
+    for where, a in AGENT_PLACES:
+        if where == "host" and not host:
+            continue
+        out.append({"id": f"{where}:{a}", "agent": a, "where": "host" if where == "host" else "laptop",
+                    "label": f"{AGENTS[a]['name']} · {HN() if where == 'host' else LN()}"})
+    if not host:  # Hermes on this laptop
+        out.insert(2, {"id": "laptop:hermes", "agent": "hermes", "where": "laptop", "label": f"Hermes · {LN()}"})
+    return out
+
+
+def gate_skill_call(cmd: str, req=None, data: bytes | None = None, timeout: int = 60) -> dict:
+    try:
+        return json.loads(gate_call(cmd, req, data=data, timeout=timeout))
+    except GateError as e:
+        if "command not allowed" in str(e) or "skillpack missing" in str(e):
+            raise GateError(GATE_OLD.format(host=HN()))
+        raise
+
+
+SKILL_CACHE: dict = {}  # place id -> (time, listing with full paths on that machine)
+SKILL_CACHE_SECONDS = 120
+
+
+def place_listing(place_id: str, force: bool = False) -> dict:
+    """The skills installed at one place ("laptop:claude", "host:hermes" …), cached for a short while
+    (a host listing is a round trip through the gate; one call answers for all three agents there)."""
+    hit = SKILL_CACHE.get(place_id)
+    if hit and not force and time.time() - hit[0] < SKILL_CACHE_SECONDS:
+        return hit[1]
+    where, agent = place_id.split(":", 1)
+    if where == "laptop":
+        SKILL_CACHE[place_id] = (time.time(), sp.list_installed(agent, SKILL_HOME))
+        return SKILL_CACHE[place_id][1]
+    try:
+        host = gate_skill_call("skills", timeout=40)
+    except GateError as e:
+        return {"skills": [], "categories": [], "error": str(e)}  # not cached: try again next time
+    t = time.time()
+    for a in ("hermes", "claude", "gemini"):
+        SKILL_CACHE[f"host:{a}"] = (t, host.get(a) or {"skills": [], "categories": []})
+    for prof, listing in (host.get("hermes_profiles") or {}).items():  # each Hermes profile's own skills
+        SKILL_CACHE[f"host:hermes@{prof}"] = (t, listing)
+    return (SKILL_CACHE.get(place_id) or SKILL_CACHE["host:hermes"])[1]  # an older gate: default profile's
+
+
+def skills_installed() -> dict:
+    places = skill_places()
+    fresh = set()
+    for p in places:
+        listing = place_listing(p["id"], force=p["where"] not in fresh)
+        fresh.add(p["where"])  # one fresh read per machine
+        p.update(listing)
+        p["dir"] = tilde_path(p.get("dir") or "") if p["where"] == "laptop" else p.get("dir", "")
+    return {"places": places}
+
+
+# where each agent looks for skills inside a project folder (they win over the personal ones)
+PROJECT_SKILL_DIRS = {"claude": (".claude", "skills"), "gemini": (".agents", "skills")}
+
+
+def skill_place_for(agent: str, pr: dict | None) -> str:
+    """The place whose skills this agent sees when it works on this project."""
+    cfg = load_config()
+    host = bool(hermes_remote(cfg))
+    if agent == "hermes":
+        prof = hermes_profile(pr, cfg) if host else ""
+        return f"host:hermes@{prof}" if prof and prof != "default" else "host:hermes" if host else "laptop:hermes"
+    return f"host:{agent}" if pr and is_host(pr) and host else f"laptop:{agent}"
+
+
+def skill_menu(agent: str, pr: dict | None) -> dict:
+    """The skills one agent can use in one project, for the composer's "/" menu."""
+    place = skill_place_for(agent, pr)
+    listing = place_listing(place)
+    items = {}
+    for x in listing.get("skills", []):
+        rel = x.get("rel") or (f"{x['category']}/{x['name']}" if x.get("category") else x["name"])  # older host gates
+        if x["name"].lower() in items:
+            continue
+        items[x["name"].lower()] = {"name": x["name"], "description": x.get("description", ""),
+                                    "category": x.get("category", ""),
+                                    "path": os.path.join(listing["dir"], *rel.split("/"), "SKILL.md"),
+                                    "scope": "Claude App" if x.get("synced") else
+                                    f"{HN()} · {place.split('@', 1)[1]}" if "@" in place else
+                                    HN() if place.startswith("host:") else "個人"}
+    root = preview_root(pr) if pr and agent in PROJECT_SKILL_DIRS and not is_host(pr) else None
+    if root:
+        proj = sp.list_dir(os.path.join(root, *PROJECT_SKILL_DIRS[agent]))
+        for x in proj["skills"]:
+            items[x["name"].lower()] = {"name": x["name"], "description": x.get("description", ""), "category": "",
+                                        "path": os.path.join(proj["dir"], x["name"], "SKILL.md"), "scope": "專案"}
+    rank = {"專案": 0, "Claude App": 2}
+    out = sorted(items.values(), key=lambda x: (rank.get(x["scope"], 1), x["name"].lower()))
+    return {"agent": agent, "place": place, "skills": out, "error": listing.get("error", "")}
+
+
+SLASH_SKILL = re.compile(r"^/([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?=\s|$)")
+
+
+def skill_directive(agent: str, pr: dict, text: str) -> str:
+    """A message that starts with /<skill> tells the agent plainly to load that skill. (The agents' own
+    slash commands can't be relied on: the message usually sits inside AgentRoom's hand-over prompt.)"""
+    m = SLASH_SKILL.match(text or "")
+    if not m:
+        return text
+    try:
+        menu = skill_menu(agent, pr)["skills"]
+    except Exception as e:
+        log("skill menu failed", e)
+        return text
+    hit = next((x for x in menu if x["name"].lower() == m.group(1).lower()), None)
+    if not hit:
+        return text  # maybe one of the CLI's own commands: pass it on untouched
+    rest = text[m.end():].strip()
+    how = "用 Skill 工具載入它，或直接讀" if agent == "claude" else "先讀"
+    note = (f"【使用者指定 skill：{hit['name']}】這一輪請使用「{hit['name']}」這個 skill："
+            f"{how} {hit['path']}，照裡面的說明做。")
+    return note + "\n\n" + (rest or "（使用者只指定了 skill，沒有寫要做什麼：請載入後簡短說明這個 skill 能做什麼，再問要處理什麼。）")
+
+
+def skills_install(b: dict) -> dict:
+    st = SKILL_STAGE.get(str(b.get("id") or ""))
+    if not st:
+        raise sp.SkillError("讀取的內容已經過期了，請重新讀取一次")
+    places = {p["id"]: p for p in skill_places()}
+    targets = [t for t in (b.get("targets") or []) if t in places]
+    picks = [i for i in (b.get("skills") or []) if isinstance(i, int) and 0 <= i < len(st["skills"])]
+    if not targets or not picks:
+        raise sp.SkillError("請選要裝的 skill 和要裝給誰")
+    category = str(b.get("category") or "").strip()
+    results = []
+    for i in picks:
+        sk = st["skills"][i]
+        files = sp.subset(st["files"], sk["root"])
+        cat = category or sk.get("category") or "agentroom"
+        for t in targets:
+            p = places[t]
+            row = {"skill": sk["name"], "target": t, "label": p["label"]}
+            try:
+                if not sk["name"]:
+                    raise sp.SkillError("這個 skill 沒有可用的名稱")
+                if p["where"] == "laptop":
+                    r = sp.install(files, p["agent"], SKILL_HOME, sk["name"], cat, str(SKILL_BACKUPS), st["source"])
+                    r["path"] = tilde_path(r["path"])
+                else:
+                    r = gate_skill_call("skill-install", {"agent": p["agent"], "name": sk["name"], "category": cat,
+                                                          "source": st["source"][:500]},
+                                        data=sp.pack(files), timeout=120)
+                row.update(ok=True, path=r.get("path", ""), replaced=bool(r.get("replaced")))
+                log(f"skill {sk['name']} -> {t} {r.get('path', '')}")
+            except (sp.SkillError, GateError, OSError) as e:
+                row.update(ok=False, error=str(e))
+                log(f"skill {sk['name']} -> {t} failed: {e}")
+            results.append(row)
+    SKILL_CACHE.clear()
+    return {"results": results}
+
+
+def skills_remove(b: dict) -> dict:
+    places = {p["id"]: p for p in skill_places()}
+    p = places.get(str(b.get("target") or ""))
+    if not p:
+        raise sp.SkillError("不認識這個位置")
+    name, cat = str(b.get("name") or ""), str(b.get("category") or "")
+    if p["where"] == "laptop":
+        r = sp.remove(p["agent"], SKILL_HOME, name, cat, str(SKILL_BACKUPS))
+        r["backup"] = tilde_path(r["backup"])
+    else:
+        r = gate_skill_call("skill-remove", {"agent": p["agent"], "name": name, "category": cat})
+    SKILL_CACHE.clear()
+    log(f"skill removed {name} from {p['id']} (backup {r.get('backup', '')})")
+    return {"ok": True, **r}
+
+
+def token() -> str:
+    p = DATA / "token"
+    if not p.exists():
+        DATA.mkdir(parents=True, exist_ok=True)
+        p.write_text(secrets.token_urlsafe(24))
+        os.chmod(p, 0o600)
+    return p.read_text().strip()
+
+
+# ------------------------------------------------------------------ storage
+
+def projects() -> list:
+    return read_json(DATA / "projects.json", [])
+
+
+def save_projects(ps: list):
+    write_json(DATA / "projects.json", ps)
+
+
+def find_project(pid: str):
+    for p in projects():
+        if p["id"] == pid:
+            return p
+    return None
+
+
+def room(pid: str) -> Path:
+    return DATA / "rooms" / pid
+
+
+def messages(pid: str) -> list:
+    f = room(pid) / "chat.jsonl"
+    out = []
+    if f.exists():
+        for line in f.read_text("utf-8").splitlines():
+            if line.strip():
+                try:
+                    out.append(json.loads(line))
+                except Exception:
+                    pass
+    return out
+
+
+def append_message(pid: str, msg: dict):
+    room(pid).mkdir(parents=True, exist_ok=True)
+    with open(room(pid) / "chat.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(msg, ensure_ascii=False) + "\n")
+
+
+def state(pid: str) -> dict:
+    st = read_json(room(pid) / "state.json", {})
+    st.setdefault("sessions", {})
+    st.setdefault("seen", {})
+    return st
+
+
+def save_state(pid: str, st: dict):
+    write_json(room(pid) / "state.json", st)
+
+
+def touch_project(pid: str):
+    with LOCK:
+        ps = projects()
+        for p in ps:
+            if p["id"] == pid:
+                p["updated"] = now_ms()
+        save_projects(ps)
+
+
+# ------------------------------------------------------------------ live events
+
+SUBS: dict = {}  # pid -> list[queue.Queue]
+
+# Finished turns, for the Mac app's notifications / Dock badge / menu-bar menu (it polls /api/activity).
+ACTIVITY: list = []
+ACTIVITY_SEQ = 0
+BOOT = secrets.token_hex(4)  # a restarted service starts counting again; the app notices by this
+
+
+def snippet(text: str, n: int = 140) -> str:
+    t = re.sub(r"```.*?```", " ", text or "", flags=re.S)
+    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"[*_`#>|]+", "", t)
+    t = " ".join(t.split())
+    return t[:n] + ("…" if len(t) > n else "")
+
+
+def record_activity(pid: str, msg: dict):
+    global ACTIVITY_SEQ
+    pr = find_project(pid) or {}
+    with LOCK:
+        ACTIVITY_SEQ += 1
+        ACTIVITY.append({"seq": ACTIVITY_SEQ, "pid": pid, "project": pr.get("name", ""), "agent": msg.get("agent"),
+                         "error": bool(msg.get("error")), "stopped": bool(msg.get("stopped")),
+                         "text": snippet(msg.get("text") or msg.get("error") or ""), "ms": msg.get("ms") or 0})
+        del ACTIVITY[:-100]
+
+
+def publish(pid: str, ev: dict):
+    with LOCK:
+        qs = list(SUBS.get(pid, []))
+    for q in qs:
+        try:
+            q.put_nowait(ev)
+        except queue.Full:
+            pass
+
+
+def subscribe(pid: str) -> queue.Queue:
+    q = queue.Queue(maxsize=5000)
+    with LOCK:
+        SUBS.setdefault(pid, []).append(q)
+    return q
+
+
+def unsubscribe(pid: str, q):
+    with LOCK:
+        if q in SUBS.get(pid, []):
+            SUBS[pid].remove(q)
+
+
+# ------------------------------------------------------------------ hand-over prompt
+
+def who(m: dict) -> str:
+    if m.get("role") == "user":
+        tgt = AGENTS.get(m.get("agent"), {}).get("name")
+        return f"使用者（對 {tgt} 說）" if tgt else "使用者"
+    return AGENTS.get(m.get("agent"), {}).get("name", m.get("agent", "agent"))
+
+
+def render_history(msgs: list, budget: int, per_msg: int, root: str = "") -> str:
+    blocks = []
+    used = 0
+    for m in reversed(msgs):
+        text = m.get("text") or ""
+        if m.get("error"):
+            text = (text + "\n" if text else "") + f"（這一輪出錯：{m['error']}）"
+        if m.get("files"):
+            text = (text + "\n" if text else "") + att.history_note(m["files"], root)
+        if len(text) > per_msg:
+            text = text[:per_msg] + "\n…（後面省略）"
+        block = f"### {who(m)}\n{text}"
+        if used + len(block) > budget and blocks:
+            blocks.append("…（更早的對話省略）")
+            break
+        blocks.append(block)
+        used += len(block)
+    return "\n\n".join(reversed(blocks))
+
+
+def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str, cfg: dict, fresh: bool,
+                 folder_note: str | None = None) -> str:
+    name = AGENTS[agent]["name"]
+    others = "、".join(AGENTS[a]["name"] for a in ORDER if a != agent)
+    prior = msgs[:-1]  # last one is the user's new message
+    parts = []
+    if fresh:
+        folder = folder_note or (
+            f"專案資料夾：{project['path']}（你的工作目錄）。可以讀寫這個資料夾裡的檔案；"
+            "刪除檔案、安裝套件、對外發送或付費之前，先問使用者。\n")
+        parts.append(
+            "【AgentRoom 協作說明】\n"
+            f"你正在 AgentRoom 裡工作。使用者在同一段對話中可以隨時改叫 Claude、Hermes 或 Gemini 接手，這一輪輪到你（{name}）。\n"
+            + folder +
+            f"對話紀錄裡 {others} 說的話與做的事是他們的，不是你的；需要時可直接看專案資料夾裡的實際檔案確認。\n"
+            "要給使用者看圖片時，把圖存在專案資料夾裡，用 Markdown 圖片語法 ![說明](圖片完整路徑)，AgentRoom 會直接顯示。\n"
+            + WORK_STANDARD + "\n"
+            "回覆使用使用者的語言。")
+        history = prior
+    else:
+        history = prior[st["seen"].get(agent, 0):]
+    if history:
+        title = "【之前的對話紀錄】" if fresh else "【你上次回覆之後，房間裡的新對話】"
+        parts.append(title + "\n" + render_history(history, cfg["context_chars"], cfg["per_message_chars"],
+                                                    project["path"]))
+    # A resumed session saw the work standard only on its first turn, long ago; say it again briefly.
+    reminder = "" if fresh else "\n\n" + TURN_REMINDER
+    if parts:
+        parts.append("【使用者現在對你說】\n" + user_text + reminder)
+        return "\n\n".join(parts)
+    return user_text + reminder
+
+
+# ------------------------------------------------------------------ turns
+
+RUNNING: dict = {}  # pid -> Turn
+
+
+def child_env() -> dict:
+    env = {k: v for k, v in os.environ.items()
+           if not (k.startswith("CLAUDE") or k.startswith("ANTHROPIC_") or k.startswith("AGENTROOM_"))}
+    path = env.get("PATH", "").split(":")
+    env["PATH"] = ":".join(dict.fromkeys(EXTRA_PATH + [p for p in path if p]))
+    env.setdefault("LANG", "en_US.UTF-8")
+    env["NO_COLOR"] = "1"
+    env["TERM"] = "dumb"
+    env["HERMES_YOLO_MODE"] = "1"  # the user wants nothing blocked: Hermes skips its dangerous-command approvals
+    return env
+
+
+class Turn:
+    def __init__(self, project: dict, agent: str, text: str, files: list | None = None):
+        self.project = project
+        self.pid = project["id"]
+        self.agent = agent
+        self.text = text
+        self.files = files or []
+        self.started = now_ms()
+        self.proc = None
+        self.stopped = False
+        self.live_text = ""
+        self.tools = []
+        self.user_msg = None
+        self.run_id = uuid.uuid4().hex[:16]
+        self.folder_missing = False  # the project folder never showed up on the host
+        self.cfg = load_config()
+        self.host = is_host(project)  # the folder is on the host: every agent runs there
+        self.remote = hermes_remote(self.cfg) if (agent == "hermes" or self.host) else None
+        self.profile = hermes_profile(project, self.cfg) if agent == "hermes" else ""
+        if self.host:
+            self.remote_path = project["path"]
+        else:
+            self.remote_path = map_path(project["path"], self.cfg) if self.remote else None
+
+    def snapshot(self):
+        return {"agent": self.agent, "profile": self.profile, "text": self.live_text, "tools": self.tools,
+                "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
+
+    def emit_text(self, s):
+        self.live_text += s
+        publish(self.pid, {"type": "delta", "text": s})
+
+    def emit_tool(self, t):
+        if self.remote and not self.host and t.get("detail"):
+            t = {**t, "detail": to_local(t["detail"], self.cfg)}
+        self.tools.append(t)
+        publish(self.pid, {"type": "tool", "tool": t})
+
+    def wait_sync(self, toward: str):
+        """Wait until Resilio has made the laptop's and the host's copies of the project identical."""
+        limit = int(self.cfg.get("sync_wait_seconds", 90))
+        t0 = time.time()
+        announced = False
+        while not self.stopped:
+            here = fingerprint(self.project["path"])
+            there = remote_fingerprint(self.cfg, self.remote_path)
+            if there is None:
+                self.emit_tool({"name": "同步", "detail": f"查不到 {HN()} 上這個資料夾的狀態，直接繼續", "error": True})
+                return
+            if there.get("missing"):
+                if time.time() - t0 > limit:
+                    self.folder_missing = True
+                    self.emit_tool({"name": "同步", "error": True, "detail": f"等了 {limit} 秒，{HN()} 上還沒有這個資料夾"})
+                    return
+                if not announced:
+                    self.emit_tool({"name": "同步", "detail": f"新資料夾，等 Resilio 建到 {HN()} 上…"})
+                    announced = True
+                time.sleep(3)
+                continue
+            if here["digest"] == there["digest"]:
+                if announced:
+                    self.emit_tool({"name": "同步", "detail": f"已同步{toward}（{int(time.time() - t0)} 秒）"})
+                return
+            if time.time() - t0 > limit:
+                self.emit_tool({"name": "同步", "error": True,
+                                "detail": f"等了 {limit} 秒還沒同步完{toward}（{LN()} {here['count']} 檔 / {HN()} {there['count']} 檔），可能有檔案是舊的"})
+                return
+            if not announced:
+                self.emit_tool({"name": "同步", "detail": f"等 Resilio 同步{toward}…"})
+                announced = True
+            time.sleep(2)
+
+    def stop(self):
+        self.stopped = True
+        if self.remote:
+            cfg = self.remote
+            threading.Thread(target=lambda: subprocess.run(
+                ssh_base(cfg, DATA) + ["stop " + self.run_id], capture_output=True, timeout=30,
+                env=child_env(), stdin=subprocess.DEVNULL), daemon=True).start()
+        p = self.proc
+        if p and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except Exception:
+                pass
+            def hard_kill():
+                time.sleep(3)
+                if p.poll() is None:
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    except Exception:
+                        pass
+            threading.Thread(target=hard_kill, daemon=True).start()
+
+    def run_once(self, cfg: dict, fresh: bool):
+        msgs = messages(self.pid)
+        st = state(self.pid)
+        session = None if fresh else st["sessions"].get(self.agent)
+        want = hermes_route(cfg, self.profile) if self.agent == "hermes" else ""
+        if session and self.agent == "hermes" and st.get("session_models", {}).get(self.agent, "") != want:
+            log(f"turn {self.pid} hermes: profile/model changed to {want or 'default'}, starting a new Hermes session")
+            session = None
+        cmd_fn, parse_fn, raw_fn = ADAPTERS[self.agent]
+        user_text = skill_directive(self.agent, self.project, self.text) if self.text else \
+            "（使用者沒有寫字，只附了檔案，請看附件。）"
+        if self.files:
+            visible = not (self.remote and not self.remote_path)
+            user_text += "\n\n" + att.prompt_note(self.files, self.project["path"], self.agent, visible)
+        if self.host:
+            acc = Acc(self.emit_text, self.emit_tool)
+            if self.agent in HOST_LOGIN:
+                ns = host_status().get(self.agent, {}).get("state")
+                if ns != "ok":  # maybe logged in since the last check
+                    ns = host_status(force=True).get(self.agent, {}).get("state")
+                if ns != "ok":
+                    acc.error = (HOST_LOGIN[self.agent].format(host=HN()) if ns == "login" else
+                                 f"{HN()} 上沒有安裝 {AGENTS[self.agent]['name']}。" if ns == "missing" else
+                                 f"查不到 {HN()} 上 {AGENTS[self.agent]['name']} 的狀態（{HN()} 可能連不上），等一下再試。")
+                    return acc, session, []
+            prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None)
+            ac = cfg["agents"].get(self.agent, {})
+            model = ac.get("model") or ""
+            req = {"agent": self.agent, "cwd": self.project["path"], "session": session or "",
+                   "run_id": self.run_id, "model": model, "effort": ac.get("effort") or ""}
+            if self.agent == "hermes":
+                req.update(profile=self.profile, provider=(ac.get("provider") or "") if model else "")
+            argv, stdin_text = ssh_base(self.remote, DATA) + ["run " + b64(req)], prompt
+        elif self.remote:
+            note = None
+            if not self.remote_path:
+                note = (f"這個專案資料夾在使用者的 {LN()} 上（{self.project['path']}），不在你這台機器上，"
+                        "你這一輪看不到也改不了裡面的檔案；請根據對話內容協助，需要檔案內容時請使用者或其他 agent 提供。\n")
+            prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None,
+                                  folder_note=note)
+            prompt = to_remote(prompt, cfg)
+            argv, stdin_text = hermes_remote_cmd({**self.remote, "profile": self.profile}, prompt, session,
+                                                 self.remote_path or "scratch:" + self.pid, self.run_id, DATA)
+        else:
+            prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None)
+            ac = dict(cfg["agents"].get(self.agent, {}))
+            if self.agent == "hermes":
+                ac["profile"] = self.profile
+            argv, stdin_text = cmd_fn(ac, prompt, session, self.project["path"])
+        acc = Acc(self.emit_text, self.emit_tool)
+        stderr_tail = []
+        log(f"turn {self.pid} {self.agent} resume={bool(session)} prompt_chars={len(prompt)}"
+            + (f" profile={self.profile}" if self.profile else ""))
+        try:
+            self.proc = subprocess.Popen(
+                argv, cwd=str(Path.home()) if self.host else self.project["path"], env=child_env(),
+                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace", bufsize=1, start_new_session=True)
+        except FileNotFoundError:
+            acc.error = f"找不到 {argv[0]} 這個指令，{AGENTS[self.agent]['name']} 可能沒安裝。"
+            return acc, session, stderr_tail
+
+        def feed():
+            try:
+                if stdin_text is not None:
+                    self.proc.stdin.write(stdin_text)
+                    self.proc.stdin.close()
+            except Exception:
+                pass
+
+        def drain_err():
+            for line in self.proc.stderr:
+                stderr_tail.append(line.rstrip())
+                del stderr_tail[:-40]
+                raw_fn(line, acc)
+                if acc.fatal:
+                    self.stop()
+
+        threading.Thread(target=feed, daemon=True).start()
+        got_output = threading.Event()
+        proc = self.proc
+
+        def first_output_guard():
+            limit = int(cfg.get("first_output_seconds", 120))
+            if not got_output.wait(limit) and proc.poll() is None and not self.stopped:
+                acc.error = (f"{AGENTS[self.agent]['name']} 啟動後 {limit} 秒都沒有任何反應，已停止。"
+                             "通常再送一次就好；一直這樣請看 ~/Library/Logs/AgentRoom/service.log。")
+                log(f"turn {self.pid} {self.agent}: no output in {limit}s, killing")
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except Exception:
+                    pass
+
+        threading.Thread(target=first_output_guard, daemon=True).start()
+        te = threading.Thread(target=drain_err, daemon=True)
+        te.start()
+        raw_log = None
+        if cfg.get("debug_raw"):
+            d = room(self.pid) / "raw"
+            d.mkdir(parents=True, exist_ok=True)
+            raw_log = open(d / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.agent}.log", "w", encoding="utf-8")
+            raw_log.write("ARGV " + json.dumps(argv[:-1] if stdin_text is None else argv, ensure_ascii=False) + "\n")
+        for line in self.proc.stdout:
+            got_output.set()
+            s = line.strip()
+            if raw_log:
+                raw_log.write(s + "\n")
+            if not s:
+                continue
+            try:
+                ev = json.loads(s)
+            except Exception:
+                acc.raw.append(s)
+                raw_fn(s, acc)
+                if acc.fatal:
+                    self.stop()
+                continue
+            if isinstance(ev, dict) and ev.get("agentroom") == "model":  # added by the host's gate after agy
+                acc.model = ev.get("model") or acc.model
+                continue
+            if isinstance(ev, dict):
+                try:
+                    parse_fn(ev, acc)
+                except Exception as e:  # never let one odd event kill the turn
+                    log("parse error", self.agent, e)
+        self.proc.wait()
+        got_output.set()  # let the guard thread finish
+        te.join(timeout=2)
+        if raw_log:
+            raw_log.write("STDERR " + "\n".join(stderr_tail) + "\n")
+            raw_log.close()
+        if acc.final is None and not acc.error:
+            if acc.text:
+                acc.final = acc.text
+            elif acc.raw:
+                acc.final = "\n".join(acc.raw)
+            elif self.proc.returncode not in (0, None) and not self.stopped:
+                tail = "\n".join(l for l in stderr_tail if l.strip())[-600:]
+                acc.error = f"{AGENTS[self.agent]['name']} 結束碼 {self.proc.returncode}" + (f"：{tail}" if tail else "")
+        return acc, session, stderr_tail
+
+    def run(self):
+        cfg = self.cfg
+        if self.remote_path and not self.host:
+            self.wait_sync(f"到 {HN()}")
+        if self.folder_missing:
+            acc, session = Acc(self.emit_text, self.emit_tool), None
+            acc.error = (f"這個資料夾還沒同步到 {HN()}，Hermes 看不到它。通常是剛建立的新資料夾，"
+                         "Resilio 還沒建過去：等一下再叫 Hermes，或看看 Resilio 有沒有在同步 GitHub 資料夾。")
+        else:
+            acc, session, _ = self.run_once(cfg, fresh=False)
+        # A saved session that the agent no longer knows: start over with the full hand-over.
+        if (session and acc.error and not acc.activity and not self.stopped
+                and RESUME_ERROR.search(str(acc.error))):
+            log(f"turn {self.pid} {self.agent}: session gone, starting fresh")
+            with LOCK:
+                st = state(self.pid)
+                st["sessions"].pop(self.agent, None)
+                st["seen"].pop(self.agent, None)
+                save_state(self.pid, st)
+            acc, session, _ = self.run_once(cfg, fresh=True)
+
+        if self.remote_path and not self.host and not self.stopped and not self.folder_missing:
+            self.wait_sync(f"回 {LN()}")
+        err_low = str(acc.error or "").lower()
+        if (self.host and self.agent in HOST_LOGIN and acc.error and not acc.activity
+                and ("登入" in err_low or any(w in err_low for w in ("authentication", "401", "oauth", "invalid api key",
+                                                                     "token has expired", "not logged in")))):
+            acc.error = HOST_LOGIN[self.agent].format(host=HN())
+            STATUS.setdefault(self.agent, {})["host"] = {"state": "login"}
+        text = acc.final if acc.final is not None else acc.text
+        if self.stopped and not text:
+            text = self.live_text
+        if self.remote and not self.host and text:
+            text = to_local(text, cfg)
+        msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": self.agent,
+               "text": (text or "").strip(), "tools": self.tools, "ms": now_ms() - self.started}
+        chosen = cfg["agents"].get(self.agent, {}).get("model") or ""
+        if self.agent == "gemini" and not acc.model and not self.host:
+            acc.model = gemini_model_from_log(self.started / 1000)
+        if self.agent == "hermes" and not acc.model:  # Hermes doesn't say; it ran what it was told to
+            acc.model = (chosen or profile_info(self.profile).get("model")
+                         or STATUS.get("hermes", {}).get("default_model", ""))
+        if self.profile:
+            msg["profile"] = self.profile
+        # what the agent says it ran on beats the menu's short name ("claude-opus-5-5" over "Opus")
+        if acc.model or chosen:
+            msg["model"] = acc.model or model_label(self.agent, chosen)
+        if self.stopped:
+            msg["stopped"] = True
+        if acc.error and not self.stopped:
+            msg["error"] = str(acc.error)[:2000]
+        with LOCK:
+            append_message(self.pid, msg)
+            record_activity(self.pid, msg)
+            st = state(self.pid)
+            # Only keep the session / count the hand-over as delivered if the agent actually got to work.
+            worked = not (acc.error and not acc.activity)
+            if acc.session_id and worked:
+                st["sessions"][self.agent] = acc.session_id
+                st.setdefault("session_models", {})[self.agent] = (hermes_route(cfg, self.profile)
+                                                                  if self.agent == "hermes" else "")
+            if st["sessions"].get(self.agent) and worked:
+                st["seen"][self.agent] = len(messages(self.pid))
+            save_state(self.pid, st)
+            RUNNING.pop(self.pid, None)
+        touch_project(self.pid)
+        publish(self.pid, {"type": "turn_end", "message": msg})
+        log(f"turn {self.pid} {self.agent} done ms={msg['ms']} error={bool(msg.get('error'))} stopped={self.stopped}")
+
+
+def start_turn(project: dict, agent: str, text: str, files: list | None = None):
+    with LOCK:
+        if project["id"] in RUNNING:
+            return None, "這個專案裡還有 agent 在工作，等它做完或按停止。"
+        t = Turn(project, agent, text, files)
+        user_msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "user", "agent": agent, "text": text}
+        if t.profile:
+            user_msg["profile"] = t.profile
+        if files:
+            user_msg["files"] = files
+        append_message(project["id"], user_msg)
+        t.user_msg = user_msg
+        RUNNING[project["id"]] = t
+    publish(project["id"], {"type": "turn_start", "agent": agent, "message": user_msg, "started": t.started})
+
+    def runner():
+        try:
+            t.run()
+        except Exception as e:  # last resort: record the failure instead of leaving the room stuck
+            log("turn crashed", e)
+            msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": agent,
+                   "text": t.live_text.strip(), "tools": t.tools, "error": f"AgentRoom 內部錯誤：{e}"}
+            with LOCK:
+                append_message(project["id"], msg)
+                record_activity(project["id"], msg)
+                RUNNING.pop(project["id"], None)
+            publish(project["id"], {"type": "turn_end", "message": msg})
+
+    threading.Thread(target=runner, daemon=True).start()
+    return user_msg, None
+
+
+# ------------------------------------------------------------------ agent status
+
+STATUS = {a: {"state": "checking", "hint": ""} for a in ORDER}
+PROFILE_NAME = r"[a-z0-9][a-z0-9_-]{0,39}"  # same as remote/host_gate.py
+
+
+def hermes_models(ac: dict, env: dict) -> dict:
+    """The models the host's gate says Hermes may switch to (see remote/host_gate.py list_models)."""
+    try:
+        out = subprocess.run(ssh_base(ac, DATA) + ["models"], env=env, capture_output=True, text=True,
+                             timeout=25, stdin=subprocess.DEVNULL)
+        j = json.loads(out.stdout)
+        items = []
+        for m in j.get("models", []):
+            g, name = m.get("group"), m["model"]
+            label = (f"{HN()} 本機 · {name}（{m['size_gb']} GB）" if g == "local" and m.get("size_gb")
+                     else f"{HN()} 本機 · {name}" if g == "local"
+                     else f"Anthropic 付費 · {name}" if g == "paid" else f"Ollama · {name}")
+            items.append([f"{m.get('provider', '')}/{name}", label])  # choice id = provider/model
+        profs = [x for x in j.get("profiles") or [] if isinstance(x, dict) and re.fullmatch(PROFILE_NAME, str(x.get("name")))]
+        return {"default_model": j.get("default", {}).get("model", ""), "model_list": items,
+                "profiles": profs, "active_profile": j.get("active_profile") or "default"}
+    except Exception:
+        old = STATUS.get("hermes", {})  # keep the last list if the host didn't answer this time
+        return {k: old[k] for k in ("default_model", "model_list", "profiles", "active_profile") if k in old}
+
+
+def check_agents():
+    cfg = load_config()
+    env = child_env()
+    res = {}
+    for a in ORDER:
+        ac = cfg["agents"].get(a, {})
+        if any(t.agent == a for t in list(RUNNING.values())):
+            continue  # don't start a second copy of a CLI that is working right now; keep the last status
+        if a == "hermes" and ac.get("remote") and ac.get("enabled", True):
+            try:
+                out = subprocess.run(ssh_base(ac, DATA) + ["version"], env=env, capture_output=True, text=True,
+                                     timeout=25, stdin=subprocess.DEVNULL)
+                if out.returncode == 0 and "Hermes" in out.stdout:
+                    res[a] = {"state": "ok", "where": HN(), **hermes_models(ac, env)}
+                else:
+                    tail = (out.stderr or out.stdout).strip().splitlines()[-1:] or [""]
+                    res[a] = {"state": "error", "where": HN(), "hint": f"連不到 {HN()} 上的 Hermes：" + tail[0][:160]}
+            except subprocess.TimeoutExpired:
+                res[a] = {"state": "error", "where": HN(), "hint": f"連 {HN()} 逾時"}
+            continue
+        binname = ac.get("bin") or {"claude": "claude", "hermes": "hermes", "gemini": "agy"}[a]
+        path = shutil.which(binname, path=env["PATH"])
+        if not ac.get("enabled", True):
+            res[a] = {"state": "off", "hint": "已在設定中關閉"}
+            continue
+        if not path:
+            res[a] = {"state": "missing", "hint": f"沒有安裝 {binname}"}
+            continue
+        try:
+            if a == "claude":
+                out = subprocess.run([path, "auth", "status"], env=env, capture_output=True, text=True, timeout=20)
+                try:
+                    ok = bool(json.loads(out.stdout).get("loggedIn"))
+                except Exception:
+                    ok = False
+                res[a] = {"state": "ok"} if ok else {
+                    "state": "login", "hint": "在終端機執行 claude，輸入 /login 用訂閱帳號登入", "cmd": "claude"}
+            elif a == "gemini":
+                out = subprocess.run([path, "models"], env=env, capture_output=True, text=True, timeout=25,
+                                     stdin=subprocess.DEVNULL)
+                blob = out.stdout + out.stderr
+                if "sign in" in blob.lower() or "authentication required" in blob.lower():
+                    res[a] = {"state": "login", "hint": "在終端機執行 agy，用 Google 帳號登入", "cmd": "agy"}
+                else:
+                    models = []
+                    for line in out.stdout.splitlines():
+                        mid, _, label = line.strip().partition("\t")
+                        # keep Gemini's own models; agy also offers Claude, which has its own button here
+                        if mid and not mid.startswith("claude") and " " not in mid:
+                            models.append([mid, label.strip() or mid])
+                    res[a] = {"state": "ok", "model_list": models[:40]}
+            else:
+                out = subprocess.run([path, "--version"], env=env, capture_output=True, text=True, timeout=20)
+                res[a] = {"state": "ok"} if out.returncode == 0 else {"state": "error", "hint": out.stderr[-200:]}
+        except subprocess.TimeoutExpired:
+            res[a] = {"state": "error", "hint": "檢查逾時"}
+        except Exception as e:
+            res[a] = {"state": "error", "hint": str(e)[:200]}
+    for a in ("claude", "gemini"):
+        if a in res and STATUS.get(a, {}).get("host"):
+            res[a]["host"] = STATUS[a]["host"]
+    STATUS.update(res)
+    host_busy = any(t.host and t.agent in HOST_LOGIN for t in list(RUNNING.values()))
+    if hermes_remote(cfg) and not host_busy:
+        host_status(force=True)
+
+
+def status_loop():
+    while True:
+        try:
+            check_agents()
+        except Exception as e:
+            log("status check failed", e)
+        time.sleep(180)
+
+
+# ------------------------------------------------------------------ HTTP
+
+TOKEN = token()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "AgentRoom/1"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # --- helpers
+    def allowed_host(self) -> bool:
+        host = (self.headers.get("Host") or "").lower()
+        ok = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+        ok |= {h.lower() if ":" in h else f"{h.lower()}:{PORT}" for h in load_config().get("extra_hosts", [])}
+        return host in ok
+
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body_json(self) -> dict:
+        if getattr(self, "_body", None) is not None:  # the body can only be read once per request
+            return self._body
+        n = int(self.headers.get("Content-Length") or 0)
+        body = {}
+        if n > 0:
+            try:
+                body = json.loads(self.rfile.read(n).decode("utf-8"))
+            except Exception:
+                body = {}
+        self._body = body if isinstance(body, dict) else {}
+        return self._body
+
+    def authed(self, qs) -> bool:
+        t = self.headers.get("X-AgentRoom-Token") or (qs.get("t") or [""])[0]
+        return secrets.compare_digest(t, TOKEN)
+
+    # --- routing
+    def do_GET(self):
+        self.route("GET")
+
+    def do_POST(self):
+        self.route("POST")
+
+    def do_DELETE(self):
+        self.route("DELETE")
+
+    def route(self, method):
+        self._body = None  # one handler serves several requests on a kept-alive connection
+        if not self.allowed_host():
+            return self.send_json({"error": "host not allowed"}, 403)
+        u = urlparse(self.path)
+        qs = parse_qs(u.query)
+        parts = [p for p in u.path.split("/") if p]
+        if not parts or parts[0] != "api":
+            if method == "GET":
+                return self.static(u.path)
+            return self.send_json({"error": "not found"}, 404)
+        if parts == ["api", "health"]:
+            return self.send_json({"ok": True})
+        if not self.authed(qs):
+            return self.send_json({"error": "unauthorized"}, 401)
+        try:
+            return self.api(method, parts[1:], qs)
+        except BrokenPipeError:
+            pass
+        except Exception as e:
+            log("api error", method, self.path, e)
+            try:
+                self.send_json({"error": str(e)}, 500)
+            except Exception:
+                pass
+
+    def static(self, path):
+        if path in ("", "/"):
+            path = "/index.html"
+        f = (WEB / path.lstrip("/")).resolve()
+        if WEB.resolve() not in f.parents or not f.is_file():
+            return self.send_json({"error": "not found"}, 404)
+        data = f.read_bytes()
+        if f.name == "index.html":
+            data = data.replace(b"__AGENTROOM_TOKEN__", TOKEN.encode())
+        ctype = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+                 ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png"}.get(
+            f.suffix, "application/octet-stream")
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def api(self, method, p, qs):
+        if p == ["agents"] and method == "GET":
+            return self.send_json(agents_payload())
+        if p == ["names"] and method == "POST":
+            return self.send_json(save_names(self.body_json()))
+        if p == ["agents", "refresh"] and method == "POST":
+            check_agents()
+            return self.send_json(agents_payload())
+        if len(p) == 3 and p[0] == "agents" and p[2] == "model" and method == "POST":
+            a = p[1]
+            model = (self.body_json().get("model") or "").strip()
+            if a not in AGENTS or not model_choices(a):
+                return self.send_json({"error": "這個 agent 不能在這裡選模型"}, 400)
+            if model not in [m for m, _ in model_choices(a)]:
+                return self.send_json({"error": "沒有這個模型"}, 400)
+            if a == "hermes":  # the choice is "provider/model"; Hermes is told both
+                prov, _, name = model.partition("/")
+                save_agent_setting(a, "provider", prov if model else "")
+                save_agent_setting(a, "model", name if model else "")
+            else:
+                save_agent_setting(a, "model", model)
+            log(f"model {a} -> {model or 'default'}")
+            return self.send_json(agents_payload())
+
+        if p == ["activity"] and method == "GET":
+            since = int((qs.get("since") or ["0"])[0] or 0)
+            ps = sorted(projects(), key=lambda x: -(x.get("updated") or x.get("created") or 0))
+            return self.send_json({
+                "boot": BOOT, "seq": ACTIVITY_SEQ,
+                "events": [e for e in ACTIVITY if e["seq"] > since],
+                "projects": [{"id": x["id"], "name": x["name"],
+                              "running": RUNNING[x["id"]].agent if x["id"] in RUNNING else None,
+                              "started": RUNNING[x["id"]].started if x["id"] in RUNNING else None}
+                             for x in ps],
+                "agents": {a: AGENTS[a] for a in ORDER}})
+        if p == ["host", "browse"] and method == "GET":
+            try:
+                return self.send_json(json.loads(gate_call("browse", {"path": (qs.get("path") or ["~"])[0]})))
+            except GateError as e:
+                return self.send_json({"error": str(e)}, 400)
+        if p == ["host", "mkdir"] and method == "POST":
+            b = self.body_json()
+            try:
+                return self.send_json(json.loads(gate_call("mkdir", {"path": b.get("path") or "",
+                                                                     "name": b.get("name") or ""})))
+            except GateError as e:
+                return self.send_json({"error": str(e)}, 400)
+        if len(p) == 4 and p[:2] == ["host", "login"] and p[2] in HOST_LOGIN and method == "POST":
+            a, action = p[2], p[3]
+            try:
+                if action == "start":
+                    res = json.loads(gate_call("login-start", {"agent": a}, timeout=80))
+                elif action == "code":
+                    code = str(self.body_json().get("code") or "").strip()
+                    if not code:
+                        return self.send_json({"error": "請貼上授權碼"}, 400)
+                    res = json.loads(gate_call("login-code", {"agent": a}, data=code.encode(), timeout=200))
+                    log(f"host login {a}: {'ok' if res.get('ok') else 'failed'}")
+                    host_status(force=True)
+                elif action == "cancel":
+                    res = json.loads(gate_call("login-cancel", {"agent": a}, timeout=30))
+                else:
+                    return self.send_json({"error": "not found"}, 404)
+            except GateError as e:
+                return self.send_json({"error": str(e)}, 400)
+            return self.send_json(res)
+        if p and p[0] == "skills":
+            return self.skills_api(method, p[1:], qs)
+        if p == ["projects"] and method == "GET":
+            ps = sorted(projects(), key=lambda x: -(x.get("updated") or x.get("created") or 0))
+            cfg = load_config()
+            for x in ps:
+                x["running"] = RUNNING[x["id"]].agent if x["id"] in RUNNING else None
+                if is_host(x):
+                    x["exists"] = True  # checked on the host when an agent starts
+                    x["local"] = host_local(x, cfg)
+                else:
+                    x["exists"] = os.path.isdir(x["path"])
+            return self.send_json({"projects": ps})
+        if p == ["projects"] and method == "POST" and self.body_json().get("host") == "host":
+            b = self.body_json()
+            try:
+                info = json.loads(gate_call("browse", {"path": (b.get("path") or "").strip()}))
+            except GateError as e:
+                return self.send_json({"error": str(e)}, 400)
+            if not info.get("ok"):
+                return self.send_json({"error": info.get("why") or "這個資料夾不能當專案"}, 400)
+            path = info["path"]
+            pid = hashlib.sha1(("host:" + path).encode()).hexdigest()[:12]
+            with LOCK:
+                ps = projects()
+                existing = next((x for x in ps if x["id"] == pid), None)
+                if not existing:
+                    existing = {"id": pid, "name": (str(b.get("name") or "")[:80] or os.path.basename(path)).strip(),
+                                "path": path, "host": "host", "created": now_ms(), "updated": now_ms()}
+                    ps.append(existing)
+                    save_projects(ps)
+            log(f"project {pid} on {HN()}: {path}")
+            return self.send_json({"project": existing})
+        if p == ["projects"] and method == "POST":
+            b = self.body_json()
+            path = os.path.realpath(os.path.expanduser((b.get("path") or "").strip()))
+            if not b.get("path") or not os.path.isdir(path):
+                return self.send_json({"error": "找不到這個資料夾"}, 400)
+            pid = hashlib.sha1(path.encode()).hexdigest()[:12]
+            with LOCK:
+                ps = projects()
+                existing = next((x for x in ps if x["id"] == pid), None)
+                if not existing:
+                    existing = {"id": pid, "name": (b.get("name") or os.path.basename(path) or path).strip(),
+                                "path": path, "created": now_ms(), "updated": now_ms()}
+                    ps.append(existing)
+                    save_projects(ps)
+            return self.send_json({"project": existing})
+
+        if len(p) >= 2 and p[0] == "projects":
+            pr = find_project(p[1])
+            if not pr:
+                return self.send_json({"error": "沒有這個專案"}, 404)
+            pid = pr["id"]
+            rest = p[2:]
+            if not rest and method == "DELETE":
+                with LOCK:
+                    if pid in RUNNING:
+                        return self.send_json({"error": "有 agent 正在工作"}, 409)
+                    save_projects([x for x in projects() if x["id"] != pid])
+                return self.send_json({"ok": True})
+            if rest == ["messages"] and method == "GET":
+                st = state(pid)
+                t = RUNNING.get(pid)
+                cfg = load_config()
+                if is_host(pr):
+                    pr = {**pr, "local": host_local(pr, cfg)}
+                return self.send_json({"project": pr, "messages": messages(pid),
+                                       "hermes_profile": hermes_profile(pr, cfg),
+                                       "sessions": {a: bool(st["sessions"].get(a)) for a in ORDER},
+                                       # False = Hermes runs on the host but this folder isn't synced there
+                                       "hermes_files": True if is_host(pr) else
+                                       (map_path(pr["path"], cfg) is not None) if hermes_remote(cfg) else True,
+                                       "running": t.snapshot() if t else None})
+            if rest == ["send"] and method == "POST":
+                b = self.body_json()
+                agent = b.get("agent")
+                text = (b.get("text") or "").strip()
+                files = att.valid(pr["path"], b.get("files"), local=not is_host(pr))
+                if agent not in AGENTS:
+                    return self.send_json({"error": "不認識這個 agent"}, 400)
+                if not text and not files:
+                    return self.send_json({"error": "訊息是空的"}, 400)
+                if not is_host(pr) and not os.path.isdir(pr["path"]):
+                    return self.send_json({"error": "專案資料夾不見了"}, 400)
+                msg, err = start_turn(pr, agent, text, files)
+                if err:
+                    return self.send_json({"error": err}, 409)
+                return self.send_json({"message": msg})
+            if rest == ["files"] and method == "POST":
+                n = int(self.headers.get("Content-Length") or 0)
+                if n <= 0:
+                    return self.send_json({"error": "檔案是空的"}, 400)
+                if n > att.MAX_BYTES:
+                    self.close_connection = True  # the body stays unread
+                    return self.send_json({"error": f"檔案太大（上限 {att.MAX_BYTES // 1024 // 1024} MB）"}, 413)
+                if not is_host(pr) and not os.path.isdir(pr["path"]):
+                    return self.send_json({"error": "專案資料夾不見了"}, 400)
+                data = self.rfile.read(n)
+                name = unquote(self.headers.get("X-File-Name") or "file")
+                if is_host(pr):
+                    try:
+                        rec = json.loads(gate_call("put", {"cwd": pr["path"], "name": name}, data=data, timeout=180))
+                    except GateError as e:
+                        return self.send_json({"error": str(e)}, 400)
+                else:
+                    rec = att.save(pr["path"], name, data)
+                log(f"attach {pid} {rec['path']} {rec['size']}")
+                return self.send_json({"file": rec})
+            if rest == ["file"] and method == "GET":
+                if is_host(pr):
+                    data, ctype = host_image(pr, (qs.get("p") or [""])[0])
+                    if data is None:
+                        return self.send_json({"error": "not found"}, 404)
+                else:
+                    full, ctype = att.resolve(pr["path"], (qs.get("p") or [""])[0])
+                    if not full:
+                        return self.send_json({"error": "not found"}, 404)
+                    data = Path(full).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "private, max-age=600")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if rest == ["preview"] and method == "GET":
+                if not PREVIEW_OK:
+                    return self.send_json({"port": None, "pages": [], "why": "預覽服務沒開起來"})
+                root = preview_root(pr)
+                if root:
+                    return self.send_json({"port": PREVIEW_PORT, "pages": preview_pages(root), "why": ""})
+                if is_host(pr):  # only on the host: the preview reads its files through the gate
+                    try:
+                        pages = json.loads(gate_call("view", {"cwd": pr["path"], "kind": "pages"}, timeout=30))
+                    except (GateError, ValueError):
+                        pages = []
+                    return self.send_json({"port": PREVIEW_PORT, "pages": pages, "why": ""})
+                return self.send_json({"port": None, "pages": [], "why": "找不到這個專案的資料夾"})
+            if rest == ["hermes-profile"] and method == "POST":
+                want = str(self.body_json().get("profile") or "").strip()
+                if want and want not in [c["id"] for c in profile_choices()]:
+                    return self.send_json({"error": f"{HN()} 上沒有這個 Hermes agent"}, 400)
+                with LOCK:
+                    ps = projects()
+                    for x in ps:
+                        if x["id"] == pid:
+                            if want:
+                                x["hermes_profile"] = want
+                            else:
+                                x.pop("hermes_profile", None)
+                    save_projects(ps)
+                log(f"hermes profile {pid} -> {want or 'default'}")
+                return self.send_json({"hermes_profile": want})
+            if rest == ["stop"] and method == "POST":
+                t = RUNNING.get(pid)
+                if t:
+                    t.stop()
+                return self.send_json({"ok": True, "was_running": bool(t)})
+            if rest == ["reset"] and method == "POST":
+                with LOCK:
+                    if pid in RUNNING:
+                        return self.send_json({"error": "有 agent 正在工作"}, 409)
+                    d = room(pid)
+                    if d.exists() and any((d / n).exists() for n in ("chat.jsonl", "state.json")):
+                        arc = d / "archive" / time.strftime("%Y%m%d-%H%M%S")
+                        arc.mkdir(parents=True, exist_ok=True)
+                        for n in ("chat.jsonl", "state.json"):
+                            if (d / n).exists():
+                                os.replace(d / n, arc / n)
+                publish(pid, {"type": "reset"})
+                return self.send_json({"ok": True})
+            if rest == ["events"] and method == "GET":
+                return self.sse(pid)
+        return self.send_json({"error": "not found"}, 404)
+
+    def skills_api(self, method, p, qs):
+        try:
+            if p == [] and method == "GET":
+                return self.send_json(skills_installed())
+            if p == ["menu"] and method == "GET":
+                agent = (qs.get("agent") or [""])[0]
+                if agent not in AGENTS:
+                    return self.send_json({"error": "不認識這個 agent"}, 400)
+                return self.send_json(skill_menu(agent, find_project((qs.get("pid") or [""])[0])))
+            if p == ["read"] and method == "POST":  # a link, or a folder / zip on this laptop
+                b = self.body_json()
+                src = str(b.get("source") or "").strip()
+                if not src:
+                    return self.send_json({"error": "請貼上網址或資料夾路徑"}, 400)
+                files, label, fallback = skill_source(src, find_project(str(b.get("pid") or "")))
+                return self.send_json(stage_skills(files, label, fallback))
+            if p == ["upload"] and method == "POST":  # a .zip / .skill / .tar.gz picked in the page
+                n = int(self.headers.get("Content-Length") or 0)
+                if n <= 0 or n > sp.MAX_TOTAL:
+                    self.close_connection = True
+                    return self.send_json({"error": f"檔案是空的，或超過 {sp.MAX_TOTAL // 1024 // 1024} MB"}, 400)
+                name = unquote(self.headers.get("X-File-Name") or "skill.zip")
+                files = sp.read_archive(self.rfile.read(n))
+                return self.send_json(stage_skills(files, os.path.basename(name), os.path.splitext(name)[0]))
+            if p == ["install"] and method == "POST":
+                return self.send_json(skills_install(self.body_json()))
+            if p == ["remove"] and method == "POST":
+                return self.send_json(skills_remove(self.body_json()))
+        except (sp.SkillError, GateError) as e:
+            return self.send_json({"error": str(e)}, 400)
+        return self.send_json({"error": "not found"}, 404)
+
+    def sse(self, pid):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        q = subscribe(pid)
+        try:
+            self.wfile.write(b"retry: 2000\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    ev = q.get(timeout=15)
+                    data = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
+                    self.wfile.write(data.encode("utf-8"))
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            unsubscribe(pid, q)
+            self.close_connection = True
+
+
+class QuietServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # a page closing its live connection is normal; don't fill the log with tracebacks
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
+# ------------------------------------------------------------------ preview
+# Project files are served for the in-app browser preview on their own port, so a previewed page
+# is a different origin from the AgentRoom page: it can't read the token or call /api.
+
+PREVIEW_PORT = int(os.environ.get("AGENTROOM_PREVIEW_PORT", PORT + 1))
+PREVIEW_OK = False  # the preview port is listening
+VIEW_DIR_MARK = b"\x00agentroom-dir\n"  # a folder listing in the gate's `view` reply (remote/host_gate.py)
+PREVIEW_SKIP = {"node_modules", ".git", ".venv", "venv", "__pycache__", "dist-newstyle", "Pods", "DerivedData"}
+
+
+def preview_root(pr: dict) -> str | None:
+    """The folder on this laptop that holds the project's files (a host project: its synced copy, if any)."""
+    if is_host(pr):
+        local = host_local(pr, load_config())
+        return local if local and os.path.isdir(local) else None
+    return pr["path"] if os.path.isdir(pr["path"]) else None
+
+
+def preview_pages(root: str, limit: int = 60) -> list:
+    """HTML pages in the project, shallowest first, for the preview's address suggestions."""
+    found = []
+    for d, dirs, files in os.walk(root):
+        rel_d = os.path.relpath(d, root)
+        depth = 0 if rel_d == "." else rel_d.count(os.sep) + 1
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x not in PREVIEW_SKIP) if depth < 4 else []
+        for f in files:
+            if f.lower().endswith((".html", ".htm")) and not f.startswith("."):
+                found.append((depth, os.path.normpath(os.path.join(rel_d, f)).replace(os.sep, "/")))
+        if len(found) > limit * 4:
+            break
+    found.sort(key=lambda x: (x[0], x[1] != "index.html", x[1]))
+    return [p for _, p in found[:limit]]
+
+
+class PreviewHandler(BaseHTTPRequestHandler):
+    server_version = "AgentRoomPreview/1"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def reply(self, code, body: bytes, ctype="text/html; charset=utf-8", head=False):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.do_GET(head=True)
+
+    def do_GET(self, head=False):
+        host = (self.headers.get("Host") or "").lower()
+        ok = {f"127.0.0.1:{PREVIEW_PORT}", f"localhost:{PREVIEW_PORT}"}
+        ok |= {(h.lower().split(":")[0]) + f":{PREVIEW_PORT}" for h in load_config().get("extra_hosts", [])}
+        if host not in ok:
+            return self.reply(403, b"host not allowed", "text/plain", head)
+        u = urlparse(self.path)
+        parts = [unquote(x) for x in u.path.split("/") if x]
+        pr = find_project(parts[0]) if parts else None
+        root = preview_root(pr) if pr else None
+        # nothing hidden (.env, .git, .agentroom …) is served
+        if any(x.startswith(".") for x in parts[1:]):
+            return self.reply(404, b"not found", "text/plain", head)
+        if not root and pr and is_host(pr):
+            return self.from_host(pr, parts[1:], u, head)
+        if not root:
+            return self.reply(404, "找不到這個專案的檔案".encode(), "text/plain; charset=utf-8", head)
+        real_root = os.path.realpath(root)
+        full = os.path.realpath(os.path.join(real_root, *parts[1:]))
+        if not (full == real_root or full.startswith(real_root + os.sep)):
+            return self.reply(404, b"not found", "text/plain", head)
+        if os.path.isdir(full):
+            if not u.path.endswith("/"):  # so relative links in the page resolve inside the folder
+                self.send_response(301)
+                self.send_header("Location", u.path + "/" + (("?" + u.query) if u.query else ""))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            idx = next((os.path.join(full, n) for n in ("index.html", "index.htm")
+                        if os.path.isfile(os.path.join(full, n))), None)
+            if not idx:
+                return self.reply(200, self.listing(full, parts[1:]), head=head)
+            full = idx
+        if not os.path.isfile(full):
+            return self.reply(404, "找不到這個檔案".encode(), "text/plain; charset=utf-8", head)
+        with open(full, "rb") as f:
+            data = f.read()
+        self.reply(200, data, self.ctype_for(full), head)
+
+    @staticmethod
+    def ctype_for(name: str) -> str:
+        ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        if os.path.splitext(name)[1].lower() in (".mjs", ".js"):
+            ctype = "text/javascript; charset=utf-8"
+        if os.path.splitext(name)[1].lower() in (".py", ".sh", ".md", ".yaml", ".yml", ".toml", ".log", ".swift",
+                                                 ".ts", ".tsx", ".jsx", ".css", ".jsonl", ".txt", ".csv", ".bak") \
+                and not ctype.startswith(("text/css", "text/javascript", "text/html")):
+            ctype = "text/plain; charset=utf-8"  # show source files instead of downloading them
+        return ctype
+
+    def from_host(self, pr: dict, rel: list, u, head=False):
+        """A project that lives only on the host: the gate reads the file (or folder) there."""
+        try:
+            data = gate_call("view", {"cwd": pr["path"], "path": "/".join(rel)}, timeout=60)
+        except GateError as e:
+            return self.reply(404, f"{HN()}：{e}".encode(), "text/plain; charset=utf-8", head)
+        if not data.startswith(VIEW_DIR_MARK):
+            return self.reply(200, data, self.ctype_for(rel[-1] if rel else "index.html"), head)
+        if not u.path.endswith("/"):
+            self.send_response(301)
+            self.send_header("Location", u.path + "/" + (("?" + u.query) if u.query else ""))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        try:
+            entries = json.loads(data[len(VIEW_DIR_MARK):])
+        except ValueError:
+            entries = []
+        idx = next((n for n in ("index.html", "index.htm") if [n, False] in entries), None)
+        if idx:
+            return self.from_host(pr, rel + [idx], u, head)
+        self.reply(200, self.listing(None, rel, entries), head=head)
+
+    def listing(self, full, rel: list, entries=None) -> bytes:
+        def e(s):
+            return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
+        items = []
+        if entries is None:
+            try:
+                entries = [[n, os.path.isdir(os.path.join(full, n))] for n in os.listdir(full)]
+            except OSError:
+                entries = []
+        entries = sorted(entries, key=lambda x: (not x[1], x[0].lower()))
+        if rel:
+            items.append('<li><a href="../">‹ 上一層</a></li>')
+        for n, d in entries:
+            if n.startswith("."):
+                continue
+            href = quote(n)
+            items.append(f'<li><a href="{e(href)}{"/" if d else ""}">{"📁 " if d else ""}{e(n)}{"/" if d else ""}</a></li>')
+        title = "/" + "/".join(rel)
+        return (f'<!doctype html><meta charset="utf-8"><title>{e(title)}</title>'
+                '<style>body{font:14px/1.7 -apple-system,"PingFang TC",sans-serif;margin:24px;color:#222}'
+                'ul{list-style:none;padding:0}a{color:#0a58ca;text-decoration:none}a:hover{text-decoration:underline}'
+                '@media(prefers-color-scheme:dark){body{background:#1f2023;color:#ddd}a{color:#8ab4f8}}</style>'
+                f'<h3>{e(title)}</h3><p style="color:#888">這個資料夾沒有 index.html</p><ul>{"".join(items)}</ul>').encode()
+
+
+def start_preview_server():
+    global PREVIEW_OK
+    try:
+        srv = QuietServer((HOST, PREVIEW_PORT), PreviewHandler)
+    except OSError as e:
+        log(f"preview port {PREVIEW_PORT} unavailable: {e}")
+        return
+    srv.daemon_threads = True
+    PREVIEW_OK = True
+    log(f"preview on http://{HOST}:{PREVIEW_PORT}")
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+
+def shutdown(signum, frame):
+    """The app is quitting: stop agents that are still working, then exit."""
+    turns = list(RUNNING.values())
+    for t in turns:
+        t.stop()
+    if turns:
+        time.sleep(2)
+    log("shutting down")
+    os._exit(0)
+
+
+def main():
+    DATA.mkdir(parents=True, exist_ok=True)
+    load_config()
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
+    threading.Thread(target=status_loop, daemon=True).start()
+    start_preview_server()
+    srv = QuietServer((HOST, PORT), Handler)
+    srv.daemon_threads = True
+    log(f"AgentRoom listening on http://{HOST}:{PORT}  data={DATA}")
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

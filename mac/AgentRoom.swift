@@ -1,0 +1,591 @@
+// AgentRoom for Mac — runs the AgentRoom service (127.0.0.1:8790) as its own child process
+// and shows its page. Running the service under the app (not launchd) is what lets macOS
+// grant it, and the agents it starts, access to ~/Documents (projects live in
+// ~/Documents/GitHub). The app also adds what a web page can't: a folder picker, Finder
+// reveal, and opening Terminal for the one-time Claude / Gemini logins.
+// Closing the window keeps the service running; ⌘Q stops it.
+// Native extras: a notification when an agent finishes while you're elsewhere, an unread count on
+// the Dock icon, a menu-bar icon that shows who is working (its menu jumps to a project), the same
+// project list on the Dock icon's right-click menu, and "open at login".
+import Cocoa
+import ServiceManagement
+import UserNotifications
+import WebKit
+
+let baseURL = URL(string: "http://127.0.0.1:8790/")!
+let home = FileManager.default.homeDirectoryForCurrentUser
+let rootPath = (Bundle.main.object(forInfoDictionaryKey: "AgentRoomRoot") as? String)
+    ?? home.appendingPathComponent("Documents/GitHub/agentroom").path
+let agentOrder = ["claude", "hermes", "gemini"]
+let agentColors: [String: NSColor] = [
+    "claude": NSColor(srgbRed: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x57 / 255.0, alpha: 1),
+    "hermes": NSColor(srgbRed: 0x7C / 255.0, green: 0x5C / 255.0, blue: 0xFF / 255.0, alpha: 1),
+    "gemini": NSColor(srgbRed: 0x1A / 255.0, green: 0x73 / 255.0, blue: 0xE8 / 255.0, alpha: 1),
+]
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate,
+                         UNUserNotificationCenterDelegate, NSMenuDelegate {
+    var window: NSWindow!
+    var web: WKWebView!
+    var server: Process?
+    var quitting = false
+    var activity: NSObjectProtocol?   // keeps App Nap from throttling the service and the agents it runs
+    var watchdog: Timer?
+    // activity (polled from the service every 2 s)
+    var poller: Timer?
+    var pollInFlight = false
+    var token = ""
+    var lastBoot = ""
+    var lastSeq = 0
+    var unseen = 0              // replies that came in while AgentRoom wasn't the front app
+    var viewingPid: String?     // the project the page shows (the page tells us)
+    var projectsSnapshot: [[String: Any]] = []
+    var agentNames: [String: String] = ["claude": "Claude", "hermes": "Hermes", "gemini": "Gemini"]
+    var statusItem: NSStatusItem?
+    var pulse = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "AgentRoom runs agents in the background")
+        buildMenu()
+        let config = WKWebViewConfiguration()
+        let uc = WKUserContentController()
+        uc.add(self, name: "agentroom")
+        config.userContentController = uc
+        config.websiteDataStore = .default()
+        web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.setValue(false, forKey: "drawsBackground")
+
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 800),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+        window.title = "AgentRoom"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.minSize = NSSize(width: 560, height: 420)
+        window.contentView = web
+        window.setFrameAutosaveName("AgentRoomMain")
+        if !window.setFrameUsingName("AgentRoomMain") { window.center() }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        showMessage("正在連線…")
+        connect(attempt: 0)
+
+        let nc = UNUserNotificationCenter.current()
+        nc.delegate = self
+        nc.requestAuthorization(options: [.alert, .sound, .badge]) { ok, err in
+            NSLog("AgentRoom: notifications allowed=\(ok) \(err.map { "\($0)" } ?? "")")
+        }
+        setupStatusItem()
+        startPoller()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        unseen = 0
+        updateBadge()
+        if let pid = viewingPid { clearNotifications(pid: pid) }
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let m = NSMenu()
+        fillProjectItems(m)
+        return m
+    }
+
+    // MARK: activity → notifications, Dock badge, menu-bar icon
+
+    func readToken() -> String {
+        let url = home.appendingPathComponent("Library/Application Support/AgentRoom/token")
+        return ((try? String(contentsOf: url, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func startPoller() {
+        let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.poll() }
+        t.tolerance = 0.5
+        RunLoop.main.add(t, forMode: .common)
+        poller = t
+    }
+
+    func poll() {
+        if pollInFlight { return }
+        if token.isEmpty { token = readToken() }
+        if token.isEmpty { return }
+        var comps = URLComponents(url: baseURL.appendingPathComponent("api/activity"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "since", value: String(lastSeq))]
+        var req = URLRequest(url: comps.url!)
+        req.timeoutInterval = 3
+        req.setValue(token, forHTTPHeaderField: "X-AgentRoom-Token")
+        pollInFlight = true
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
+            DispatchQueue.main.async {
+                self.pollInFlight = false
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 401 { self.token = ""; return }  // token file changed: read it again next time
+                guard code == 200, let data = data,
+                      let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+                self.apply(j)
+            }
+        }.resume()
+    }
+
+    func apply(_ j: [String: Any]) {
+        projectsSnapshot = j["projects"] as? [[String: Any]] ?? []
+        if let agents = j["agents"] as? [String: [String: Any]] {
+            for (k, v) in agents { if let n = v["name"] as? String { agentNames[k] = n } }
+        }
+        let boot = j["boot"] as? String ?? ""
+        let seq = (j["seq"] as? NSNumber)?.intValue ?? 0
+        if boot != lastBoot {
+            // first look, or the service restarted: start from now instead of replaying old replies
+            lastBoot = boot
+            lastSeq = seq
+        } else {
+            for e in j["events"] as? [[String: Any]] ?? [] {
+                let s = (e["seq"] as? NSNumber)?.intValue ?? 0
+                if s <= lastSeq { continue }
+                lastSeq = s
+                turnFinished(e)
+            }
+        }
+        updateStatusIcon()
+    }
+
+    func userIsWatching(_ pid: String) -> Bool {
+        NSApp.isActive && window.isVisible && window.isKeyWindow && !window.isMiniaturized && viewingPid == pid
+    }
+
+    func turnFinished(_ e: [String: Any]) {
+        let pid = e["pid"] as? String ?? ""
+        if userIsWatching(pid) { return }
+        let agent = e["agent"] as? String ?? ""
+        let name = agentNames[agent] ?? agent
+        let c = UNMutableNotificationContent()
+        c.title = (e["stopped"] as? Bool ?? false) ? "\(name) 已中止"
+            : (e["error"] as? Bool ?? false) ? "\(name) 出錯了" : "\(name) 回覆了"
+        c.subtitle = e["project"] as? String ?? ""
+        c.body = e["text"] as? String ?? ""
+        c.sound = .default
+        c.threadIdentifier = pid
+        c.userInfo = ["pid": pid]
+        let id = "agentroom-\(lastBoot)-\((e["seq"] as? NSNumber)?.intValue ?? 0)"
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: c, trigger: nil)) { err in
+            if let err = err { NSLog("AgentRoom: notification failed: \(err)") }
+        }
+        if !NSApp.isActive {
+            unseen += 1
+            updateBadge()
+        }
+    }
+
+    func updateBadge() {
+        NSApp.dockTile.badgeLabel = unseen > 0 ? String(unseen) : nil
+    }
+
+    func clearNotifications(pid: String) {
+        let nc = UNUserNotificationCenter.current()
+        nc.getDeliveredNotifications { list in
+            let ids = list.filter { ($0.request.content.userInfo["pid"] as? String) == pid }.map { $0.request.identifier }
+            if !ids.isEmpty { nc.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])  // we only post when you're not looking at that project
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let pid = response.notification.request.content.userInfo["pid"] as? String
+        DispatchQueue.main.async { self.showWindow(pid: pid) }
+        completionHandler()
+    }
+
+    func showWindow(pid: String?) {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if let pid = pid, pid.range(of: "^[a-f0-9]{6,40}$", options: .regularExpression) != nil {
+            web.evaluateJavaScript("window.nativeOpenProject && window.nativeOpenProject('\(pid)')")
+        }
+    }
+
+    // menu-bar icon: three dots; the one(s) working are lit and blink, the rest fade
+
+    func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
+        statusItem = item
+        updateStatusIcon()
+    }
+
+    func updateStatusIcon() {
+        let running = Set(projectsSnapshot.compactMap { $0["running"] as? String })
+        pulse.toggle()
+        let lit = pulse
+        let img = NSImage(size: NSSize(width: 24, height: 16), flipped: false) { rect in
+            for (i, a) in agentOrder.enumerated() {
+                let on = running.contains(a)
+                let d: CGFloat = on ? 6.5 : 5.5
+                let cx = 5 + CGFloat(i) * 7
+                let alpha: CGFloat = running.isEmpty ? 0.9 : (on ? (lit ? 1 : 0.45) : 0.22)
+                (agentColors[a] ?? .gray).withAlphaComponent(alpha).setFill()
+                NSBezierPath(ovalIn: NSRect(x: cx - d / 2, y: (rect.height - d) / 2, width: d, height: d)).fill()
+            }
+            return true
+        }
+        statusItem?.button?.image = img
+        let who = agentOrder.filter { running.contains($0) }.map { agentNames[$0] ?? $0 }
+        statusItem?.button?.toolTip = who.isEmpty ? "AgentRoom" : "AgentRoom · \(who.joined(separator: "、")) 工作中"
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        fillProjectItems(menu)
+        menu.addItem(.separator())
+        let open = menu.addItem(withTitle: "打開 AgentRoom", action: #selector(openMain), keyEquivalent: "")
+        open.target = self
+        let login = menu.addItem(withTitle: "登入時自動開啟", action: #selector(toggleLogin), keyEquivalent: "")
+        login.target = self
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "結束 AgentRoom", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+    }
+
+    func fillProjectItems(_ menu: NSMenu) {
+        if projectsSnapshot.isEmpty {
+            menu.addItem(withTitle: "還沒有專案", action: nil, keyEquivalent: "").isEnabled = false
+            return
+        }
+        for p in projectsSnapshot.prefix(12) {
+            var title = p["name"] as? String ?? ""
+            let running = p["running"] as? String
+            if let a = running {
+                title += "　\(agentNames[a] ?? a) 工作中"
+                if let started = (p["started"] as? NSNumber)?.doubleValue {
+                    let secs = Int(Date().timeIntervalSince1970 - started / 1000)
+                    title += secs < 60 ? " \(secs) 秒" : " \(secs / 60) 分"
+                }
+            }
+            let item = NSMenuItem(title: title, action: #selector(openProjectItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = p["id"] as? String
+            item.image = dotImage(running.flatMap { agentColors[$0] } ?? NSColor.tertiaryLabelColor)
+            menu.addItem(item)
+        }
+    }
+
+    func dotImage(_ color: NSColor) -> NSImage {
+        NSImage(size: NSSize(width: 10, height: 10), flipped: false) { rect in
+            color.setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 2, dy: 2)).fill()
+            return true
+        }
+    }
+
+    @objc func openMain() { showWindow(pid: nil) }
+
+    @objc func openProjectItem(_ sender: NSMenuItem) { showWindow(pid: sender.representedObject as? String) }
+
+    @objc func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            let a = NSAlert()
+            a.messageText = "沒辦法設定「登入時自動開啟」"
+            a.informativeText = "\(error.localizedDescription)\n也可以到「系統設定 → 一般 → 登入項目」手動加入 AgentRoom。"
+            a.runModal()
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { window.makeKeyAndOrderFront(nil) }
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        quitting = true
+        if let s = server, s.isRunning {
+            s.terminate()  // the service stops any agent that is still working
+            let deadline = Date().addingTimeInterval(4)
+            while s.isRunning && Date() < deadline { usleep(100_000) }
+        }
+    }
+
+    // MARK: service
+
+    func connect(attempt: Int) {
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/health"))
+        req.timeoutInterval = 2
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+            DispatchQueue.main.async {
+                if (resp as? HTTPURLResponse)?.statusCode == 200 {
+                    self.web.load(URLRequest(url: baseURL))
+                    self.startWatchdog()
+                    return
+                }
+                if attempt == 0 { self.startServer() }
+                if attempt == 6 {
+                    self.showMessage("正在啟動…<br>如果 macOS 問「AgentRoom 想取用文件檔案夾」，請按「允許」。")
+                }
+                if attempt < 120 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.connect(attempt: attempt + 1) }
+                } else {
+                    self.showMessage("AgentRoom 服務沒有啟動。<br>看紀錄：<code>~/Library/Logs/AgentRoom/service.log</code><br>按 ⌘R 重試")
+                }
+            }
+        }.resume()
+    }
+
+    /// Every 10 s: if the service is gone, start it again (the page reconnects by itself).
+    func startWatchdog() {
+        guard watchdog == nil else { return }
+        let t = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
+            guard let self = self, !self.quitting else { return }
+            if let s = self.server, s.isRunning { return }
+            var req = URLRequest(url: baseURL.appendingPathComponent("api/health"))
+            req.timeoutInterval = 2
+            URLSession.shared.dataTask(with: req) { _, resp, _ in
+                if (resp as? HTTPURLResponse)?.statusCode != 200 {
+                    DispatchQueue.main.async { self.startServer() }
+                }
+            }.resume()
+        }
+        t.tolerance = 1
+        RunLoop.main.add(t, forMode: .common)
+        watchdog = t
+    }
+
+    func startServer() {
+        if quitting { return }
+        if let s = server, s.isRunning { return }
+        let script = rootPath + "/server/agentroom.py"
+        let logDir = home.appendingPathComponent("Library/Logs/AgentRoom")
+        try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        let logURL = logDir.appendingPathComponent("service.log")
+        if !FileManager.default.fileExists(atPath: logURL.path) {
+            FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        }
+        let logHandle = try? FileHandle(forWritingTo: logURL)
+        logHandle?.seekToEndOfFile()
+        let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .medium)
+        logHandle?.write("\(stamp) app: starting service\n".data(using: .utf8)!)
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        p.arguments = [script]
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "\(home.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["LANG"] = "en_US.UTF-8"
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        p.environment = env
+        p.currentDirectoryURL = home
+        if let h = logHandle { p.standardOutput = h; p.standardError = h }
+        p.terminationHandler = { [weak self] _ in
+            // keep the service alive while the app runs (the watchdog is the backstop)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
+                DispatchQueue.main.async { self?.startServer() }
+            }
+        }
+        do { try p.run(); server = p } catch { NSLog("AgentRoom: cannot start service: \(error)") }
+    }
+
+    func showMessage(_ html: String) {
+        let page = """
+        <html><body style="font:15px -apple-system,'PingFang TC';color:#8a8a8e;display:flex;align-items:center;
+        justify-content:center;height:100vh;margin:0;text-align:center;line-height:1.8">
+        <div>\(html)</div></body></html>
+        """
+        web.loadHTMLString(page, baseURL: nil)
+    }
+
+    // MARK: bridge from the page
+
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
+        switch action {
+        case "pickFolder":
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.allowsMultipleSelection = false
+            panel.prompt = "加入專案"
+            panel.message = "選一個專案資料夾"
+            panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/GitHub")
+            panel.beginSheetModal(for: window) { resp in
+                guard resp == .OK, let url = panel.url else { return }
+                let data = try? JSONSerialization.data(withJSONObject: [url.path])
+                let arg = String(data: data ?? Data(), encoding: .utf8) ?? "[\"\"]"
+                self.web.evaluateJavaScript("window.onNativeFolder(\(arg)[0])")
+            }
+        case "viewing":
+            viewingPid = body["pid"] as? String
+            if let pid = viewingPid, NSApp.isActive { clearNotifications(pid: pid) }
+        case "reveal":
+            if let path = body["path"] as? String {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+            }
+        case "openLogin":
+            // the sign-in page of a login running on the host: only the providers' own https pages
+            let hosts = ["accounts.google.com", "claude.com", "claude.ai"]
+            guard let raw = body["url"] as? String, let url = URL(string: raw), url.scheme == "https",
+                  let host = url.host, hosts.contains(host) else { return }
+            NSWorkspace.shared.open(url)
+        case "openTerminal":
+            let allowed = ["claude", "agy", "hermes"]
+            guard let cmd = body["cmd"] as? String, allowed.contains(cmd) else { return }
+            // log in on the host instead: ssh there with the user's own password (the AgentRoom key can't open a shell)
+            let host = (body["host"] as? String) ?? ""
+            let onHost = host.range(of: "^[A-Za-z0-9._-]+@[A-Za-z0-9.:-]+$", options: .regularExpression) != nil
+            let file = FileManager.default.temporaryDirectory
+                .appendingPathComponent("agentroom-login-\(onHost ? "host-" : "")\(cmd).command")
+            let hint = cmd == "claude" ? "進去後輸入 /login，選訂閱帳號登入；登入完可以關掉這個視窗。"
+                                       : "照畫面用 Google 帳號登入；登入完可以關掉這個視窗。"
+            // on the host, remote/host_login.sh walks through a login that the host's SSH sessions can read
+            let which = cmd == "agy" ? "gemini" : cmd
+            let script = onHost
+                ? "#!/bin/zsh -l\necho '這是在主機上登入：先輸入主機的登入密碼（不是 AgentRoom 的）。'\necho\nssh -t \(host) '~/.agentroom-remote/login.sh \(which)'\n"
+                : "#!/bin/zsh -l\necho '\(hint)'\necho\ncd ~\n\(cmd)\n"
+            try? script.write(to: file, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+            NSWorkspace.shared.open(file)
+        default:
+            break
+        }
+    }
+
+    // MARK: links open in the browser, dialogs work
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        // a file dropped outside the page's drop handling must not replace the page
+        if let url = action.request.url, url.isFileURL {
+            decisionHandler(.cancel)
+            return
+        }
+        if let url = action.request.url, let host = url.host,
+           action.navigationType == .linkActivated, !(host == "127.0.0.1" || host == "localhost") {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url { NSWorkspace.shared.open(url) }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let a = NSAlert()
+        a.messageText = message
+        a.beginSheetModal(for: window) { _ in completionHandler() }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let a = NSAlert()
+        let lines = message.components(separatedBy: "\n")
+        a.messageText = lines.first ?? message
+        a.informativeText = lines.dropFirst().joined(separator: "\n")
+        a.addButton(withTitle: "確定")
+        a.addButton(withTitle: "取消")
+        a.beginSheetModal(for: window) { r in completionHandler(r == .alertFirstButtonReturn) }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        let a = NSAlert()
+        a.messageText = prompt
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.stringValue = defaultText ?? ""
+        a.accessoryView = field
+        a.addButton(withTitle: "確定")
+        a.addButton(withTitle: "取消")
+        a.beginSheetModal(for: window) { r in completionHandler(r == .alertFirstButtonReturn ? field.stringValue : nil) }
+    }
+
+    /// The page's 📎 button (<input type=file>): WKWebView shows nothing unless the app opens the panel.
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.prompt = "附加"
+        panel.message = "選要給 agent 看的圖片或檔案"
+        panel.beginSheetModal(for: window) { resp in
+            completionHandler(resp == .OK ? panel.urls : nil)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
+
+    // MARK: menu (Edit menu is what makes ⌘C / ⌘V work inside the page)
+
+    @objc func reloadPage() { connect(attempt: 0) }
+
+    func buildMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "關於 AgentRoom", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隱藏 AgentRoom", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "結束 AgentRoom", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "編輯")
+        edit.addItem(withTitle: "還原", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "剪下", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "拷貝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "貼上", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "全選", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+
+        let viewItem = NSMenuItem()
+        let view = NSMenu(title: "顯示")
+        let reload = view.addItem(withTitle: "重新載入", action: #selector(reloadPage), keyEquivalent: "r")
+        reload.target = self
+        view.addItem(withTitle: "進入全螢幕", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+            .keyEquivalentModifierMask = [.command, .control]
+        viewItem.submenu = view
+        main.addItem(viewItem)
+
+        let winItem = NSMenuItem()
+        let win = NSMenu(title: "視窗")
+        win.addItem(withTitle: "縮到最小", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        win.addItem(withTitle: "關閉", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        winItem.submenu = win
+        main.addItem(winItem)
+        NSApp.windowsMenu = win
+        NSApp.mainMenu = main
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()

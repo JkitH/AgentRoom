@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.DS_Store
+.agentroom/
+.claude/
+.env
+*.pem
+*.key

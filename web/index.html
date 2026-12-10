@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AgentRoom</title>
+<link rel="stylesheet" href="style.css">
+<script>window.AGENTROOM_TOKEN = "__AGENTROOM_TOKEN__";</script>
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <div class="brand">
+      <span class="dots"><i style="--c:#E08262"></i><i style="--c:#9B82F3"></i><i style="--c:#E5A23C"></i></span>
+      AgentRoom
+    </div>
+    <button id="addProject" class="add"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>加入專案資料夾</button>
+    <nav id="projects"></nav>
+    <div id="agentStatus"></div>
+  </aside>
+  <div id="scrim"></div>
+  <main id="main">
+    <header id="top">
+      <button id="menuBtn" class="icon" aria-label="專案列表">☰</button>
+      <div class="title">
+        <div id="pname"></div>
+        <div id="ppath" title="在 Finder 顯示"></div>
+      </div>
+      <button id="previewBtn" class="ghost" hidden title="預覽網頁（⌘P）"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M1.8 5.8h12.4"/></svg><span>預覽</span></button>
+      <button id="resetBtn" class="ghost" hidden title="封存目前對話，三個 agent 都從頭開始"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8.6V12a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V4A1.5 1.5 0 0 1 4 2.5h3.4"/><path d="M11.6 2.2l2.2 2.2-5.3 5.3-2.8.6.6-2.8z"/></svg><span>新對話</span></button>
+    </header>
+    <section id="msgs"></section>
+    <div id="empty" hidden>
+      <div class="dots big"><i style="--c:#E08262"></i><i style="--c:#9B82F3"></i><i style="--c:#E5A23C"></i></div>
+      <p>選一個專案資料夾，叫一個 agent 進來。</p>
+      <button id="emptyAdd" class="primary">加入專案資料夾</button>
+    </div>
+    <footer id="composer" hidden>
+      <div id="pending" hidden></div>
+      <div class="box">
+        <div id="slashMenu" role="listbox" aria-label="skills" hidden></div>
+        <textarea id="input" rows="1" aria-label="訊息"></textarea>
+        <div class="bar">
+          <button id="attachBtn" class="clip" title="附加圖片或檔案（也可以直接貼上，或拖進視窗）" aria-label="附加檔案">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11.5 12.6 19.4a5 5 0 0 1-7.1-7.1l8.3-8.3a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg>
+          </button>
+          <input type="file" id="fileInput" multiple hidden>
+          <div id="switch" role="radiogroup" aria-label="誰來回答"></div>
+          <span class="bar-gap"></span>
+          <button id="sendBtn" title="Enter 送出，Shift+Enter 換行">送出</button>
+        </div>
+      </div>
+    </footer>
+  </main>
+  <aside id="preview" hidden>
+    <div class="pv-grip" title="拖曳調整寬度"></div>
+    <form class="pv-bar">
+      <button type="button" class="pv-reload" title="重新整理（⌘R 在預覽裡）" aria-label="重新整理">↻</button>
+      <input class="pv-addr" list="pvPages" placeholder="index.html 或 localhost:3000" autocomplete="off" spellcheck="false" aria-label="預覽網址">
+      <datalist id="pvPages"></datalist>
+      <button type="button" class="pv-size" title="切換手機 / 桌面寬度">桌面</button>
+      <button type="button" class="pv-wide" title="放大到整個視窗">⤢</button>
+      <button type="button" class="pv-ext" title="用預設瀏覽器打開">外開</button>
+      <button type="button" class="pv-x" title="關閉預覽" aria-label="關閉預覽">×</button>
+    </form>
+    <div class="pv-opts">
+      <label><input type="checkbox" class="pv-auto" checked> agent 回覆後自動重新整理</label>
+      <span class="pv-why"></span>
+    </div>
+    <div class="pv-stage"><iframe class="pv-frame" title="預覽"
+      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>
+      <div class="pv-empty">輸入專案裡的網頁（例如 <code>index.html</code>）<br>或開發伺服器的網址（例如 <code>localhost:5173</code>）</div>
+    </div>
+  </aside>
+</div>
+<div id="dropzone">放開就附加到這則訊息</div>
+<div id="lightbox" hidden><img alt=""></div>
+<div id="modelMenu" role="listbox" hidden></div>
+<div id="picker" hidden>
+  <div class="pk" role="dialog" aria-modal="true" aria-labelledby="pkTitle">
+    <div class="pk-head">
+      <b id="pkTitle">選主機上的專案資料夾</b>
+      <button class="pk-x" aria-label="關閉">×</button>
+    </div>
+    <div class="pk-places"></div>
+    <div class="pk-path"><button class="pk-up" title="上一層" aria-label="上一層">‹</button><div class="pk-crumbs"></div></div>
+    <div class="pk-list" tabindex="-1"></div>
+    <form class="pk-new" hidden><input maxlength="80" placeholder="新資料夾名稱" aria-label="新資料夾名稱"><button type="submit">建立</button><button type="button" class="pk-cancel">取消</button></form>
+    <div class="pk-why"></div>
+    <div class="pk-foot">
+      <button class="pk-mac ghost">改選筆電的資料夾</button>
+      <span class="pk-gap"></span>
+      <button class="pk-mk ghost">新資料夾</button>
+      <button class="pk-ok primary">選這個資料夾</button>
+    </div>
+  </div>
+</div>
+<div id="loginBox" hidden>
+  <div class="pk lg" role="dialog" aria-modal="true" aria-labelledby="lgTitle">
+    <div class="pk-head"><b id="lgTitle"></b><button class="pk-x lg-x" aria-label="關閉">×</button></div>
+    <div class="lg-body">
+      <ol class="lg-steps"></ol>
+      <a class="lg-open" target="_blank" rel="noopener" hidden>打開登入網頁</a>
+      <form class="lg-form" hidden><input placeholder="貼上授權碼" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="授權碼"><button type="submit">完成登入</button></form>
+      <div class="lg-msg"></div>
+    </div>
+  </div>
+</div>
+<div id="skillsBox" hidden>
+  <div class="pk sk" role="dialog" aria-modal="true" aria-labelledby="skTitle">
+    <div class="pk-head"><b id="skTitle">Skills</b><button class="pk-x sk-x" aria-label="關閉">×</button></div>
+    <div class="sk-tabs" role="tablist">
+      <button role="tab" data-tab="add" class="on">安裝新的</button>
+      <button role="tab" data-tab="list">已安裝</button>
+    </div>
+    <div class="sk-pane" data-pane="add">
+      <form class="sk-src">
+        <input class="sk-in" placeholder="GitHub 網址、zip 網址，或專案裡的資料夾" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="skill 來源">
+        <button type="submit" class="sk-read">讀取</button>
+        <button type="button" class="sk-file ghost">選檔案…</button>
+        <input type="file" class="sk-fi" accept=".zip,.skill,.tar,.gz,.tgz" hidden>
+      </form>
+      <div class="sk-hint">例如 <code>github.com/anthropics/skills/tree/main/skills/pdf</code>、<code>skills/my-skill</code>（目前專案裡的資料夾），或把 .zip / .skill 檔拖進這裡</div>
+      <div class="sk-found"></div>
+      <div class="sk-to" hidden>
+        <div class="sk-lab">裝給誰</div>
+        <div class="sk-targets"></div>
+        <label class="sk-cat" hidden>Hermes 分類 <input list="skCats" maxlength="40" placeholder="agentroom" autocomplete="off" spellcheck="false"><datalist id="skCats"></datalist></label>
+      </div>
+      <div class="sk-result"></div>
+    </div>
+    <div class="sk-pane sk-list" data-pane="list" hidden></div>
+    <div class="pk-foot sk-foot">
+      <span class="sk-note">裝好後，下一輪對話就會用到</span>
+      <span class="pk-gap"></span>
+      <button class="sk-go primary" disabled>安裝</button>
+    </div>
+  </div>
+</div>
+<div id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
