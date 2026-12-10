@@ -41,7 +41,6 @@ import time
 
 HOME = os.path.realpath(os.path.expanduser("~"))
 BASE = os.path.join(HOME, ".agentroom-remote")
-SYNC_ROOT = os.path.realpath(os.path.join(HOME, "Documents", "GitHub"))
 SCRATCH = os.path.join(BASE, "scratch")
 RUNS = os.path.join(BASE, "runs")
 HERMES = os.path.join(HOME, ".local", "bin", "hermes")
@@ -54,6 +53,7 @@ LOG = os.path.join(BASE, "gate.log")
 MAX_PROMPT = 4 * 1024 * 1024
 
 sys.path.insert(0, BASE)
+from project_folders import SYNC_ROOT, browse, browsable, inside, project_dir, short, why_not
 from syncstate import fingerprint  # noqa: E402
 import attachments as att  # noqa: E402
 try:
@@ -79,16 +79,6 @@ ALLOWED_COMMANDS = ["ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "tre
                     "git", "gh", "bash", "sh", "zsh"]
 GEMINI_ALLOW = [f"command({c})" for c in ALLOWED_COMMANDS]
 VIEW_DIR_MARK = b"\x00agentroom-dir\n"  # starts a folder listing in `view` replies (the laptop checks it)
-
-# Hidden folders in the home folder hold settings and keys, so they can't be projects, except
-# these code folders. Nothing that contains one of SECRETS can be a project either.
-HIDDEN_OK = [".hermes/skills", ".hermes/plugins", ".hermes/scripts", ".hermes/hooks"]
-SECRETS = [".hermes/.env", ".hermes/auth.json", ".hermes/secrets", ".ssh", ".gnupg"]
-PLACES = [("GitHub（同步到筆電）", SYNC_ROOT),
-          ("projects", os.path.join(HOME, "projects")),
-          ("apps", os.path.join(HOME, "apps")), ("家目錄", HOME)]
-LABELS = {}  # project name when a folder's own name says little
-
 
 def log(msg):
     try:
@@ -116,82 +106,6 @@ def check(value, pattern, name):
     if not re.fullmatch(pattern, value):
         fail("bad " + name)
     return value
-
-
-def inside(p, root):
-    return p == root or p.startswith(root + os.sep)
-
-
-def why_not(p):
-    """Why this folder can't be a project ("" = it can). p is a realpath."""
-    if p == HOME:
-        return "家目錄本身不能當專案，請選裡面的資料夾"
-    if not p.startswith(HOME + os.sep):
-        return "只能選家目錄裡面的資料夾"
-    rel = p[len(HOME) + 1:]
-    top = rel.split(os.sep)[0]
-    if top == "Library" or ".Trash" in rel.split(os.sep):
-        return "系統資料夾不能當專案"
-    if top.startswith(".") and not any(inside(rel, ok) for ok in HIDDEN_OK):
-        return "這是放設定和金鑰的隱藏資料夾，不能當專案"
-    for s in SECRETS:
-        sp = os.path.join(HOME, s)
-        if inside(p, sp) or sp.startswith(p + os.sep):
-            return "這個資料夾裡有金鑰，不能當專案"
-    return ""
-
-
-def browsable(path):
-    """A folder the picker may list: inside home and not one of the secret places."""
-    p = os.path.realpath(os.path.expanduser(path or "~"))
-    if not inside(p, HOME) or not os.path.isdir(p):
-        return None
-    if p != HOME and why_not(p) and not any(inside(os.path.join(HOME, ok), p) for ok in HIDDEN_OK):
-        return None  # a secret place (but still walk through e.g. ~/.hermes on the way to its code folders)
-    return p
-
-
-def project_dir(path):
-    p = os.path.realpath(path or "")
-    if os.path.isdir(p) and not why_not(p):
-        return p
-    return None
-
-
-def short(p):
-    return "~" + p[len(HOME):] if inside(p, HOME) else p
-
-
-def is_git(p):
-    return os.path.exists(os.path.join(p, ".git"))
-
-
-def browse(req):
-    p = browsable(req.get("path"))
-    if not p:
-        fail("folder not allowed")
-    dirs = []
-    try:
-        names = sorted(os.listdir(p), key=lambda n: n.lower())
-    except OSError:
-        names = []
-    for n in names:
-        full = os.path.join(p, n)
-        if n.startswith(".") and not any(inside(os.path.join(HOME, ok), os.path.realpath(full)) or
-                                         inside(os.path.realpath(full), os.path.join(HOME, ok)) for ok in HIDDEN_OK):
-            continue
-        if not os.path.isdir(full):
-            continue
-        real = os.path.realpath(full)
-        if not browsable(real):
-            continue
-        dirs.append({"name": n, "git": is_git(real), "synced": inside(real, SYNC_ROOT), "ok": not why_not(real)})
-        if len(dirs) >= 500:
-            break
-    parent = os.path.dirname(p) if p != HOME else None
-    return {"path": p, "short": short(p), "parent": parent, "ok": not why_not(p), "why": why_not(p),
-            "synced": inside(p, SYNC_ROOT), "git": is_git(p), "dirs": dirs,
-            "places": [{"name": n, "path": x} for n, x in PLACES if os.path.isdir(x)], "label": LABELS.get(p, "")}
 
 
 def default_route(home=HERMES_HOME):
@@ -704,7 +618,11 @@ def main():
         return
 
     if cmd == "browse":
-        print(json.dumps(browse(decode(arg)), ensure_ascii=False))
+        try:
+            listing = browse(decode(arg).get("path"), remote=True)
+        except ValueError as e:
+            fail(str(e))
+        print(json.dumps(listing, ensure_ascii=False))
         return
 
     if cmd == "mkdir":

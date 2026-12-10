@@ -16,6 +16,10 @@ let AG = {
   hermes: { name: "Hermes", color: "#9B82F3" },
   gemini: { name: "Gemini", color: "#E5A23C" },
 };
+let allAgents = AG;
+function selectAgentStatuses() {
+  AG = cur?.host === "local" && allAgents.hermes.local ? { ...allAgents, hermes: allAgents.hermes.local } : allAgents;
+}
 let projects = [];
 let cur = null;        // current project
 let msgs = [];
@@ -380,7 +384,7 @@ async function chooseModel(a, val, lab) {
   if (val === curId) return;
   try {
     const j = await api(`/agents/${a}/model`, { method: "POST", body: { model: val } });
-    ORDER = j.order; AG = j.agents; renderAgentStatus();
+    ORDER = j.order; allAgents = j.agents; selectAgentStatuses(); renderAgentStatus();
     toast(`${aname(a)} 改用 ${lab}`);
   } catch (e) { toast(e.message); renderAgentStatus(); }
 }
@@ -484,7 +488,7 @@ function renderAgentStatus() {
         const tip = `這個專案的 Hermes 用哪個 agent\n${curP[1]}${m ? "，現在跑 " + m : ""}${curP[2] ? "\n" + curP[2] : ""}`;
         pickModel = `<button type="button" class="model model-btn" data-persona aria-haspopup="listbox" aria-expanded="false" style="--c:${s.color}" title="${esc(tip)}"><span class="mlab">${esc(lab)}</span>${CHEV_SVG}</button>`;
       } else if (s.state === "ok") {
-        pickModel = `<span class="model fixed">照 ${HN} 的設定</span>`;
+        pickModel = `<span class="model fixed">照 ${esc(s.where || LN)} 的設定</span>`;
       }
     } else if (s.models && s.models.length > 1 && s.state === "ok") {
       const opts = modelOptionsOf(a);
@@ -493,7 +497,7 @@ function renderAgentStatus() {
       pickModel = `<button type="button" class="model model-btn" data-model="${a}" aria-haspopup="listbox" aria-expanded="false" title="${esc(s.name)}：${esc(curLab)}"><span class="mlab">${esc(curLab)}</span>${CHEV_SVG}</button>`;
     }
     let hostLine = "";
-    if (HOST_SSH && a !== "hermes" && s.host && s.host.state !== "ok") {  // the host's copy only shows up when it needs you
+    if (cur?.host !== "local" && HOST_SSH && a !== "hermes" && s.host && s.host.state !== "ok") {  // the host's copy only shows up when it needs you
       const ns = s.host.state;
       const nl = { login: "未登入", missing: "未安裝", error: "查不到" }[ns] || "檢查中";
       const nact = ns === "login" ? `<button class="ag-act" data-host-login="${a}">登入</button>` : "";
@@ -524,7 +528,7 @@ function renderPath() {
 
 /* the two machines' names, shown everywhere instead of fixed words */
 function applyNames() {
-  const t = $("#pkTitle"); if (t) t.textContent = `選${HN}上的專案資料夾`;
+  $("#pkTitle").textContent = pk.where === "host" ? `選${HN}上的專案資料夾` : "選這台 Mac 上的專案資料夾";
   const m = document.querySelector(".pk-mac"); if (m) m.textContent = `改選${LN}的資料夾`;
 }
 
@@ -546,8 +550,8 @@ async function renameMachines() {
 /* ------------------------------------------------------------ actions */
 async function loadAgents(refresh) {
   try {
-    const j = refresh ? await api("/agents/refresh", { method: "POST" }) : await api("/agents");
-    ORDER = j.order; AG = j.agents; HOST_SSH = j.host || "";
+    const j = refresh ? await api("/agents/refresh?pid=" + encodeURIComponent(cur?.id || ""), { method: "POST" }) : await api("/agents");
+    ORDER = j.order; allAgents = j.agents; selectAgentStatuses(); HOST_SSH = j.host || "";
     if (j.names) { HN = j.names.host || HN; LN = j.names.laptop || LN; applyNames(); }
     renderAgentStatus();
     if (cur) renderSwitch();
@@ -571,7 +575,7 @@ async function loadProjects() {
 async function addProject(path, host, name) {
   if (!path) return false;
   try {
-    const body = host ? { path, host } : { path };
+    const body = { path, host: host || "local" };
     if (name) body.name = name;
     const j = await api("/projects", { method: "POST", body });
     await loadProjects();
@@ -582,35 +586,46 @@ async function addProject(path, host, name) {
 
 function askMacFolder() {
   if (NATIVE) bridge.postMessage({ action: "pickFolder" });
-  else { const p = prompt(`${LN} 上專案資料夾的完整路徑`, "~/projects/"); if (p) addProject(p); }
+  else openPicker("local");
 }
 
 function askFolder() {
-  if (HOST_SSH) openPicker(); else askMacFolder();
+  if (HOST_SSH) openPicker("host"); else askMacFolder();
 }
 
 /* ------------------------------------------------------------ the host folder picker */
 const FOLDER_SVG = `<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.8 2h6.6a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z"/></svg>`;
-const pk = { info: null, seq: 0 };
+const pk = { where: "local", info: null, seq: 0 };
 const pkEl = (s) => document.querySelector("#picker " + s);
 
-function openPicker() {
+function openPicker(where) {
+  pk.where = where;
+  pk.info = null;
+  applyNames();
+  pkEl(".pk-places").replaceChildren();
+  pkEl(".pk-crumbs").replaceChildren();
+  pkEl(".pk-why").textContent = "";
+  pkEl(".pk-ok").disabled = true;
+  pkEl(".pk-up").disabled = true;
+  pkEl(".pk-mk").hidden = where !== "host";
+  pkEl(".pk-mac").hidden = where !== "host";
   $("#picker").hidden = false;
   pkEl(".pk-new").hidden = true;
-  pkBrowse(store.get("hostDir", "~/Documents/GitHub"));
+  pkBrowse(store.get(where + "Dir", "~"));
 }
-function closePicker() { $("#picker").hidden = true; }
+function closePicker() { ++pk.seq; $("#picker").hidden = true; }
 
 async function pkBrowse(path) {
   const seq = ++pk.seq;
   const list = pkEl(".pk-list");
-  if (!pk.info) list.innerHTML = `<div class="pk-msg">讀取 ${HN} 的資料夾…</div>`;
+  if (!pk.info) list.innerHTML = `<div class="pk-msg">讀取資料夾中…</div>`;
   list.style.opacity = ".55";
   let info;
-  try { info = await api("/host/browse?path=" + encodeURIComponent(path)); }
+  try { info = await api("/" + pk.where + "/browse?path=" + encodeURIComponent(path)); }
   catch (e) {
     if (seq !== pk.seq) return;
     list.style.opacity = "";
+    if (!pk.info && path !== "~") return pkBrowse("~");
     if (pk.info && path !== "~") { toast(e.message); return; }
     list.innerHTML = `<div class="pk-msg err">${esc(e.message)}</div>`;
     pkEl(".pk-ok").disabled = true;
@@ -619,7 +634,7 @@ async function pkBrowse(path) {
   if (seq !== pk.seq) return;
   list.style.opacity = "";
   pk.info = info;
-  store.set("hostDir", info.path);
+  store.set(pk.where + "Dir", info.path);
   pkRender();
 }
 
@@ -649,7 +664,7 @@ function pkRender() {
   const ok = pkEl(".pk-ok");
   ok.disabled = !info.ok;
   ok.textContent = info.ok ? `選「${name.length > 18 ? name.slice(0, 17) + "…" : name}」` : "選這個資料夾";
-  pkEl(".pk-why").textContent = info.ok
+  pkEl(".pk-why").textContent = pk.where === "local" ? info.why : info.ok
     ? (info.synced ? `這個資料夾在 GitHub 同步資料夾裡，Resilio 會同步到 ${LN}。` : `這個資料夾只在 ${HN} 上，${LN} 上沒有副本。`)
     : info.why || "";
   pkEl(".pk-mk").disabled = false;
@@ -669,7 +684,7 @@ pkEl(".pk-ok").onclick = async () => {
   if (!pk.info || !pk.info.ok) return;
   const btn = pkEl(".pk-ok");
   btn.disabled = true;
-  if (await addProject(pk.info.path, "host", pk.info.label)) closePicker();
+  if (await addProject(pk.info.path, pk.where, pk.info.label)) closePicker();
   else btn.disabled = false;
 };
 pkEl(".pk-mk").onclick = () => {
@@ -782,7 +797,7 @@ function skTab(tab) {
 }
 
 async function skLoadPlaces() {
-  try { sk.places = (await api("/skills")).places; } catch (e) { sk.places = null; }
+  try { sk.places = (await api("/skills?pid=" + encodeURIComponent(cur?.id || ""))).places; } catch (e) { sk.places = null; }
   if (sk.staged) skRenderFound();
 }
 
@@ -890,7 +905,7 @@ async function skInstall() {
 async function skLoadList() {
   const el = skEl(".sk-list");
   if (!sk.places) el.innerHTML = `<div class="pk-msg">讀取中…</div>`;
-  try { sk.places = (await api("/skills")).places; }
+  try { sk.places = (await api("/skills?pid=" + encodeURIComponent(cur?.id || ""))).places; }
   catch (e) { el.innerHTML = `<div class="pk-msg err">${esc(e.message)}</div>`; return; }
   if (sk.tab !== "list") return;
   el.innerHTML = sk.places.map((p) => {
@@ -1071,6 +1086,8 @@ function showEmpty() {
   $("#empty").hidden = false; $("#composer").hidden = true; $("#resetBtn").hidden = true;
   $("#previewBtn").hidden = true; $("#preview").hidden = true; document.body.classList.remove("previewing", "pv-wide");
   $("#msgs").innerHTML = ""; $("#pname").textContent = ""; $("#ppath").textContent = "";
+  selectAgentStatuses();
+  sk.places = null;
   hermesProfile = ""; renderAgentStatus();  // no project: the Hermes agent picker shows the default one
 }
 
@@ -1082,6 +1099,8 @@ async function openProject(id) {
   try { j = await api(`/projects/${id}/messages`); } catch (e) { toast(e.message); return; }
   cur = j.project; msgs = j.messages; running = j.running; hermesFiles = j.hermes_files !== false;
   hermesProfile = j.hermes_profile || "";
+  sk.places = null;
+  selectAgentStatuses();
   renderAgentStatus();  // the agent picker under Hermes is per project
   store.set("project", id);
   if (NATIVE) bridge.postMessage({ action: "viewing", pid: id });  // no notification for the project on screen

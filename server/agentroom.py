@@ -36,6 +36,7 @@ from adapters import (ADAPTERS, AGENTS, CLAUDE_MODELS, ORDER, RESUME_ERROR, Acc,
                       TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, hermes_remote_cmd, ssh_base)
 from syncstate import fingerprint  # noqa: E402
 import attachments as att  # noqa: E402
+import project_folders as folders
 import skillpack as sp  # noqa: E402
 import urllib.error  # noqa: E402
 import urllib.request  # noqa: E402
@@ -152,7 +153,7 @@ def model_choices(agent: str) -> list:
     if agent == "gemini":
         return [["", "預設"]] + STATUS.get("gemini", {}).get("model_list", [])
     if agent == "hermes":
-        st = STATUS.get("hermes", {})
+        st = REMOTE_HERMES
         if not st.get("model_list"):
             return []
         d = st.get("default_model")
@@ -176,7 +177,7 @@ def profile_choices() -> list:
     """Hermes profiles a project can pick ("" = whichever one the host's Hermes uses by default). Each profile
     is its own agent: its own memories, persona (SOUL.md), skills and sessions. Profiles Hermes keeps for
     itself (internal sandboxes) are left out."""
-    st = STATUS.get("hermes", {})
+    st = REMOTE_HERMES
     profs = st.get("profiles") or []
     if not profs:
         return []
@@ -195,6 +196,8 @@ def profile_choices() -> list:
 
 def hermes_profile(pr: dict | None, cfg: dict) -> str:
     """The Hermes profile this project works with ("" = the host's default one)."""
+    if is_local(pr):
+        return ""  # use the local CLI's active profile
     want = ((pr or {}).get("hermes_profile") or cfg["agents"].get("hermes", {}).get("profile") or "").strip()
     known = profile_choices()
     if want and known and want not in [c["id"] for c in known]:
@@ -216,19 +219,26 @@ def hermes_route(cfg: dict, profile: str) -> str:
 def agents_payload() -> dict:
     cfg = load_config()
     out = {}
+    h = hermes_remote(cfg)
     for a in ORDER:
-        st = {k: v for k, v in STATUS.get(a, {}).items() if k not in ("model_list", "profiles")}
+        status = REMOTE_HERMES if a == "hermes" and h else STATUS.get(a, {})
+        st = {k: v for k, v in status.items() if k not in ("model_list", "profiles")}
         chosen = route_key(cfg, a) if a == "hermes" else (cfg["agents"].get(a, {}).get("model") or "")
         out[a] = {**AGENTS[a], **st, "model": chosen, "models": model_choices(a)}
         if a == "hermes":
-            out[a]["profiles"] = profile_choices()
-    h = hermes_remote(cfg)
+            out[a]["profiles"] = profile_choices() if h else []
+            out[a]["local"] = {**AGENTS[a], **STATUS[a], "model": chosen, "where": LN(), "profiles": []}
     return {"order": ORDER, "agents": out, "host": h["remote"] if h else "", "names": {"laptop": LN(), "host": HN()}}
 
 
-def hermes_remote(cfg: dict) -> dict | None:
+def is_local(pr: dict | None) -> bool:
+    # Unmarked projects keep the original mixed laptop/remote Hermes behavior and history.
+    return bool(pr and pr.get("host") == "local")
+
+
+def hermes_remote(cfg: dict, pr: dict | None = None) -> dict | None:
     h = cfg["agents"].get("hermes", {})
-    return h if h.get("remote") else None
+    return h if h.get("remote") and not is_local(pr) else None
 
 
 def map_path(path: str, cfg: dict) -> str | None:
@@ -373,7 +383,7 @@ SKILL_BACKUPS = DATA / "skill-backups"
 SKILL_STAGE: dict = {}  # id -> {"files", "skills", "source", "t"}
 GITHUB_RE = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?"
                        r"(?:/(tree|blob)/(.+?))?/?(?:[?#].*)?$")
-AGENT_PLACES = [("laptop", "claude"), ("laptop", "gemini"), ("host", "hermes"), ("host", "claude"), ("host", "gemini")]
+AGENT_PLACES = [("laptop", "claude"), ("laptop", "gemini"), ("laptop", "hermes"), ("host", "hermes"), ("host", "claude"), ("host", "gemini")]
 GATE_OLD = "{host} 的門衛還是舊版，不會裝 skill：在 {host} 上重跑 remote/setup_host.sh 更新門衛（見 README）"
 
 
@@ -470,8 +480,6 @@ def skill_places() -> list:
             continue
         out.append({"id": f"{where}:{a}", "agent": a, "where": "host" if where == "host" else "laptop",
                     "label": f"{AGENTS[a]['name']} · {HN() if where == 'host' else LN()}"})
-    if not host:  # Hermes on this laptop
-        out.insert(2, {"id": "laptop:hermes", "agent": "hermes", "where": "laptop", "label": f"Hermes · {LN()}"})
     return out
 
 
@@ -510,8 +518,8 @@ def place_listing(place_id: str, force: bool = False) -> dict:
     return (SKILL_CACHE.get(place_id) or SKILL_CACHE["host:hermes"])[1]  # an older gate: default profile's
 
 
-def skills_installed() -> dict:
-    places = skill_places()
+def skills_installed(pr=None) -> dict:
+    places = [p for p in skill_places() if not is_local(pr) or p["where"] == "laptop"]
     fresh = set()
     for p in places:
         listing = place_listing(p["id"], force=p["where"] not in fresh)
@@ -528,7 +536,7 @@ PROJECT_SKILL_DIRS = {"claude": (".claude", "skills"), "gemini": (".agents", "sk
 def skill_place_for(agent: str, pr: dict | None) -> str:
     """The place whose skills this agent sees when it works on this project."""
     cfg = load_config()
-    host = bool(hermes_remote(cfg))
+    host = bool(hermes_remote(cfg, pr))
     if agent == "hermes":
         prof = hermes_profile(pr, cfg) if host else ""
         return f"host:hermes@{prof}" if prof and prof != "default" else "host:hermes" if host else "laptop:hermes"
@@ -856,7 +864,7 @@ class Turn:
         self.folder_missing = False  # the project folder never showed up on the host
         self.cfg = load_config()
         self.host = is_host(project)  # the folder is on the host: every agent runs there
-        self.remote = hermes_remote(self.cfg) if (agent == "hermes" or self.host) else None
+        self.remote = hermes_remote(self.cfg, project) if (agent == "hermes" or self.host) else None
         self.profile = hermes_profile(project, self.cfg) if agent == "hermes" else ""
         if self.host:
             self.remote_path = project["path"]
@@ -986,6 +994,8 @@ class Turn:
         stderr_tail = []
         log(f"turn {self.pid} {self.agent} resume={bool(session)} prompt_chars={len(prompt)}"
             + (f" profile={self.profile}" if self.profile else ""))
+        if self.stopped:
+            return acc, session, stderr_tail
         try:
             self.proc = subprocess.Popen(
                 argv, cwd=str(Path.home()) if self.host else self.project["path"], env=child_env(),
@@ -995,6 +1005,9 @@ class Turn:
         except FileNotFoundError:
             acc.error = f"找不到 {argv[0]} 這個指令，{AGENTS[self.agent]['name']} 可能沒安裝。"
             return acc, session, stderr_tail
+
+        if self.stopped:  # stop may arrive while Popen is starting the process
+            self.stop()
 
         def feed():
             try:
@@ -1114,9 +1127,9 @@ class Turn:
         chosen = cfg["agents"].get(self.agent, {}).get("model") or ""
         if self.agent == "gemini" and not acc.model and not self.host:
             acc.model = gemini_model_from_log(self.started / 1000)
-        if self.agent == "hermes" and not acc.model:  # Hermes doesn't say; it ran what it was told to
+        if self.agent == "hermes" and self.remote and not acc.model:  # Hermes doesn't say; it ran what it was told to
             acc.model = (chosen or profile_info(self.profile).get("model")
-                         or STATUS.get("hermes", {}).get("default_model", ""))
+                         or REMOTE_HERMES.get("default_model", ""))
         if self.profile:
             msg["profile"] = self.profile
         # what the agent says it ran on beats the menu's short name ("claude-opus-5-5" over "Opus")
@@ -1180,6 +1193,7 @@ def start_turn(project: dict, agent: str, text: str, files: list | None = None):
 # ------------------------------------------------------------------ agent status
 
 STATUS = {a: {"state": "checking", "hint": ""} for a in ORDER}
+REMOTE_HERMES = {"state": "checking"}
 PROFILE_NAME = r"[a-z0-9][a-z0-9_-]{0,39}"  # same as remote/host_gate.py
 
 
@@ -1200,30 +1214,18 @@ def hermes_models(ac: dict, env: dict) -> dict:
         return {"default_model": j.get("default", {}).get("model", ""), "model_list": items,
                 "profiles": profs, "active_profile": j.get("active_profile") or "default"}
     except Exception:
-        old = STATUS.get("hermes", {})  # keep the last list if the host didn't answer this time
+        old = REMOTE_HERMES  # keep the last list if the host didn't answer this time
         return {k: old[k] for k in ("default_model", "model_list", "profiles", "active_profile") if k in old}
 
 
-def check_agents():
+def check_agents(include_remote=True):
     cfg = load_config()
     env = child_env()
     res = {}
     for a in ORDER:
         ac = cfg["agents"].get(a, {})
-        if any(t.agent == a for t in list(RUNNING.values())):
+        if any(t.agent == a and not t.remote for t in list(RUNNING.values())):
             continue  # don't start a second copy of a CLI that is working right now; keep the last status
-        if a == "hermes" and ac.get("remote") and ac.get("enabled", True):
-            try:
-                out = subprocess.run(ssh_base(ac, DATA) + ["version"], env=env, capture_output=True, text=True,
-                                     timeout=25, stdin=subprocess.DEVNULL)
-                if out.returncode == 0 and "Hermes" in out.stdout:
-                    res[a] = {"state": "ok", "where": HN(), **hermes_models(ac, env)}
-                else:
-                    tail = (out.stderr or out.stdout).strip().splitlines()[-1:] or [""]
-                    res[a] = {"state": "error", "where": HN(), "hint": f"連不到 {HN()} 上的 Hermes：" + tail[0][:160]}
-            except subprocess.TimeoutExpired:
-                res[a] = {"state": "error", "where": HN(), "hint": f"連 {HN()} 逾時"}
-            continue
         binname = ac.get("bin") or {"claude": "claude", "hermes": "hermes", "gemini": "agy"}[a]
         path = shutil.which(binname, path=env["PATH"])
         if not ac.get("enabled", True):
@@ -1266,8 +1268,24 @@ def check_agents():
         if a in res and STATUS.get(a, {}).get("host"):
             res[a]["host"] = STATUS[a]["host"]
     STATUS.update(res)
+    if not include_remote or not hermes_remote(cfg):
+        return
+    ac = cfg["agents"]["hermes"]
+    if not ac.get("enabled", True):
+        REMOTE_HERMES.update(state="off", hint="已在設定中關閉")
+    elif not any(t.remote and t.agent == "hermes" for t in list(RUNNING.values())):
+        try:
+            out = subprocess.run(ssh_base(ac, DATA) + ["version"], env=env, capture_output=True, text=True,
+                                 timeout=25, stdin=subprocess.DEVNULL)
+            if out.returncode == 0 and "Hermes" in out.stdout:
+                REMOTE_HERMES.update(state="ok", where=HN(), hint="", **hermes_models(ac, env))
+            else:
+                tail = (out.stderr or out.stdout).strip().splitlines()[-1:] or [""]
+                REMOTE_HERMES.update(state="error", where=HN(), hint=f"連不到 {HN()} 上的 Hermes：" + tail[0][:160])
+        except (OSError, subprocess.TimeoutExpired) as e:
+            REMOTE_HERMES.update(state="error", where=HN(), hint=str(e)[:200])
     host_busy = any(t.host and t.agent in HOST_LOGIN for t in list(RUNNING.values()))
-    if hermes_remote(cfg) and not host_busy:
+    if not host_busy:
         host_status(force=True)
 
 
@@ -1386,7 +1404,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["names"] and method == "POST":
             return self.send_json(save_names(self.body_json()))
         if p == ["agents", "refresh"] and method == "POST":
-            check_agents()
+            check_agents(include_remote=not is_local(find_project((qs.get("pid") or [""])[0])))
             return self.send_json(agents_payload())
         if len(p) == 3 and p[0] == "agents" and p[2] == "model" and method == "POST":
             a = p[1]
@@ -1415,6 +1433,11 @@ class Handler(BaseHTTPRequestHandler):
                               "started": RUNNING[x["id"]].started if x["id"] in RUNNING else None}
                              for x in ps],
                 "agents": {a: AGENTS[a] for a in ORDER}})
+        if p == ["local", "browse"] and method == "GET":
+            try:
+                return self.send_json(folders.browse((qs.get("path") or ["~"])[0]))
+            except ValueError:
+                return self.send_json({"error": "無法瀏覽這個資料夾"}, 400)
         if p == ["host", "browse"] and method == "GET":
             try:
                 return self.send_json(json.loads(gate_call("browse", {"path": (qs.get("path") or ["~"])[0]})))
@@ -1481,15 +1504,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"project": existing})
         if p == ["projects"] and method == "POST":
             b = self.body_json()
-            path = os.path.realpath(os.path.expanduser((b.get("path") or "").strip()))
-            if not b.get("path") or not os.path.isdir(path):
+            raw_path = (b.get("path") or "").strip()
+            path = os.path.realpath(os.path.expanduser(raw_path))
+            if not raw_path or not os.path.isdir(path):
                 return self.send_json({"error": "找不到這個資料夾"}, 400)
             pid = hashlib.sha1(path.encode()).hexdigest()[:12]
             with LOCK:
                 ps = projects()
                 existing = next((x for x in ps if x["id"] == pid), None)
                 if not existing:
-                    existing = {"id": pid, "name": (b.get("name") or os.path.basename(path) or path).strip(),
+                    why = folders.why_not(path)
+                    if why:
+                        return self.send_json({"error": why}, 400)
+                    existing = {"id": pid, "host": "local", "name": (b.get("name") or os.path.basename(path) or path).strip(),
                                 "path": path, "created": now_ms(), "updated": now_ms()}
                     ps.append(existing)
                     save_projects(ps)
@@ -1518,7 +1545,7 @@ class Handler(BaseHTTPRequestHandler):
                                        "sessions": {a: bool(st["sessions"].get(a)) for a in ORDER},
                                        # False = Hermes runs on the host but this folder isn't synced there
                                        "hermes_files": True if is_host(pr) else
-                                       (map_path(pr["path"], cfg) is not None) if hermes_remote(cfg) else True,
+                                       (map_path(pr["path"], cfg) is not None) if hermes_remote(cfg, pr) else True,
                                        "running": t.snapshot() if t else None})
             if rest == ["send"] and method == "POST":
                 b = self.body_json()
@@ -1589,7 +1616,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"port": None, "pages": [], "why": "找不到這個專案的資料夾"})
             if rest == ["hermes-profile"] and method == "POST":
                 want = str(self.body_json().get("profile") or "").strip()
-                if want and want not in [c["id"] for c in profile_choices()]:
+                if want and (is_local(pr) or want not in [c["id"] for c in profile_choices()]):
                     return self.send_json({"error": f"{HN()} 上沒有這個 Hermes agent"}, 400)
                 with LOCK:
                     ps = projects()
@@ -1627,7 +1654,7 @@ class Handler(BaseHTTPRequestHandler):
     def skills_api(self, method, p, qs):
         try:
             if p == [] and method == "GET":
-                return self.send_json(skills_installed())
+                return self.send_json(skills_installed(find_project((qs.get("pid") or [""])[0])))
             if p == ["menu"] and method == "GET":
                 agent = (qs.get("agent") or [""])[0]
                 if agent not in AGENTS:

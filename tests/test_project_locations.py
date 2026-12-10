@@ -1,0 +1,158 @@
+"""End-to-end project routing tests with disposable rooms, CLI and SSH transport."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# Never consult the developer's installed CLIs, credentials or gate.
+CLI = '''#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+if sys.argv[1:] == ["auth", "status"]:
+    print('{"loggedIn":true}')
+elif sys.argv[1:] == ["models"]:
+    print("gemini-test")
+elif sys.argv[1:] == ["--version"]:
+    print("Hermes test")
+else:
+    prompt = sys.stdin.read()
+    print(json.dumps({"type":"text","text":"working"}), flush=True)
+    if "WAIT_FOR_STOP" in prompt:
+        time.sleep(15)
+    print(json.dumps({"type":"result","text":str(Path.cwd()),"session_id":"test-session"}), flush=True)
+'''
+
+class Locations(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.home = self.root / "laptop"
+        self.project = self.home / "demo"
+        self.project.mkdir(parents=True)
+        self.mini = self.root / "mini" / "demo"
+        self.mini.mkdir(parents=True)
+        self.data = self.root / "data"
+        self.data.mkdir()
+        self.cli = self.root / "cli"
+        self.cli.write_text(CLI)
+        self.cli.chmod(0o700)
+        self.ssh = self.root / "ssh"
+        self.ssh.write_text("#!/bin/sh\nexit 42\n")
+        self.ssh.chmod(0o700)
+        self.cfg = {"agents": {a: {"bin": str(self.cli)} for a in ("claude", "gemini", "hermes")}}
+        self.configure()
+        self.srv = None
+        self.addCleanup(self.stop_service)
+        self.log = (self.root / "service.log").open("w+")
+        self.addCleanup(self.log.close)
+        self.start_service()
+
+    def configure(self):
+        (self.data / "config.json").write_text(json.dumps(self.cfg))
+
+    def start_service(self):
+        import socket
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        self.url = f"http://127.0.0.1:{port}"
+        env = dict(os.environ, HOME=str(self.home), AGENTROOM_DATA=str(self.data), AGENTROOM_SSH=str(self.ssh),
+                   AGENTROOM_PORT=str(port), AGENTROOM_HOST="127.0.0.1",
+                   AGENTROOM_SKILLS_HOME=str(self.home), PYTHONDONTWRITEBYTECODE="1")
+        self.srv = subprocess.Popen([sys.executable, str(ROOT / "server" / "agentroom.py")],
+                                    env=env, stdout=self.log, stderr=subprocess.STDOUT)
+        for _ in range(100):
+            if self.srv.poll() is not None:
+                self.fail((self.root / "service.log").read_text())
+            try:
+                with urllib.request.urlopen(self.url + "/api/health", timeout=1) as response:
+                    if response.status == 200:
+                        break
+            except OSError:
+                time.sleep(.05)
+        else:
+            self.fail("Service did not start")
+        self.token = (self.data / "token").read_text().strip()
+
+    def stop_service(self):
+        if self.srv and self.srv.poll() is None:
+            self.srv.terminate()
+            self.srv.wait(timeout=8)
+
+    def api(self, path, body=None):
+        req = urllib.request.Request(self.url + "/api/" + path, headers={"X-AgentRoom-Token": self.token},
+                                     data=json.dumps(body).encode() if body is not None else None)
+        with urllib.request.urlopen(req, timeout=5) as response:
+            return json.load(response)
+
+    def send(self, pid, text):
+        return self.api(f"projects/{pid}/send", {"agent": "hermes", "text": text})
+
+    def wait_done(self, pid):
+        for _ in range(100):
+            room = self.api(f"projects/{pid}/messages")
+            if room["running"] is None:
+                return room["messages"][-1]
+            time.sleep(.05)
+        self.fail("Turn did not finish")
+
+    def test_local_browser_stream_stop_restart_and_offline_host(self):
+        self.assertTrue(any(d["name"] == "demo" for d in self.api("local/browse")["dirs"]))
+        (self.home / ".ssh").mkdir()
+        (self.home / "alias").symlink_to(self.home / ".ssh", target_is_directory=True)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.api("projects", {"path": str(self.home / "alias")})
+        self.assertEqual(error.exception.code, 400)
+        project = self.api("projects", {"path": str(self.project), "host": "local"})["project"]
+        pid = project["id"]
+        self.assertEqual(project["host"], "local")
+        self.assertEqual(pid, hashlib.sha1(str(self.project).encode()).hexdigest()[:12])
+        self.send(pid, "hello")
+        self.assertEqual(self.wait_done(pid)["text"], str(self.project))
+        self.stop_service()
+
+        # Enable an unreachable remote after creating the room.
+        self.cfg["agents"]["hermes"]["remote"] = "user@unavailable"
+        self.configure()
+        self.start_service()
+        self.assertEqual(self.api("projects")["projects"][0]["id"], pid)
+        room = self.api(f"projects/{pid}/messages")
+        self.assertEqual(room["messages"][-1]["text"], str(self.project))
+        self.assertTrue(room["hermes_files"])
+        self.assertEqual(self.api(f"skills/menu?agent=hermes&pid={pid}")["place"], "laptop:hermes")
+        states = self.api(f"agents/refresh?pid={pid}", {})
+        self.assertEqual(states["agents"]["hermes"]["local"]["state"], "ok")
+        with urllib.request.urlopen(self.url + f"/api/projects/{pid}/events?t={self.token}", timeout=6) as stream:
+            self.assertTrue(stream.readline().startswith(b"retry:"))
+            self.send(pid, "WAIT_FOR_STOP")
+            while True:
+                line = stream.readline()
+                if line.startswith(b"data:") and json.loads(line[5:]).get("type") == "delta":
+                    break
+            self.assertTrue(self.api(f"projects/{pid}/stop", {})["was_running"])
+            self.assertTrue(self.wait_done(pid)["stopped"])
+
+    def test_add_existing_keeps_unmarked_room_and_history(self):
+        pid = hashlib.sha1(str(self.project).encode()).hexdigest()[:12]
+        legacy = {"path": str(self.project), "name": "Old", "id": pid}
+        (self.data / "projects.json").write_text(json.dumps([legacy]))
+        self.cfg["agents"]["hermes"]["remote"] = "user@unavailable"
+        self.configure()
+        self.assertEqual(self.api("projects", {"host":"local", "path":str(self.project)})["project"], legacy)
+        self.assertFalse(self.api(f"projects/{pid}/messages")["hermes_files"])
+        self.send(pid, "hello")
+        self.assertIn("42", self.wait_done(pid)["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

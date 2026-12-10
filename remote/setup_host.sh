@@ -11,6 +11,7 @@ AK=~/.ssh/authorized_keys
 
 mkdir -p $BASE/scratch $BASE/runs
 # install (not cp) replaces the read-only copies when this is run again to update the gate
+install -m 400 "$HERE/../server/project_folders.py" $BASE/project_folders.py
 install -m 500 "$HERE/host_gate.py" $BASE/gate.py
 install -m 400 "$HERE/../server/syncstate.py" $BASE/syncstate.py
 install -m 400 "$HERE/../server/attachments.py" $BASE/attachments.py
@@ -20,6 +21,7 @@ chmod 700 $BASE
 
 [[ "$PUB" == ssh-ed25519\ * ]] || { echo "not an ed25519 public key"; exit 1; }
 KEYBODY=$(echo "$PUB" | awk '{print $2}')
+mkdir -p -m 700 ~/.ssh
 touch $AK; chmod 600 $AK
 if grep -q "$KEYBODY" $AK; then
   echo "key already authorized"

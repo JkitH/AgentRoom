@@ -5,9 +5,13 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 DATA=~/Library/Application\ Support/AgentRoom
-HOST_SSH="${HOST_SSH:?set HOST_SSH=user@host-tailscale-ip, e.g. HOST_SSH=me@100.x.y.z ./install.sh}"
 mkdir -p ~/Library/Logs/AgentRoom "$DATA"
 
+if [[ -z "${HOST_SSH:-}" ]]; then
+  exec "$ROOT/mac/build.sh"
+fi
+
+mkdir -p -m 700 ~/.ssh
 # Hermes lives on the host: dedicated key + default settings, first install only.
 if [[ ! -f ~/.ssh/agentroom_host ]]; then
   ssh-keygen -q -t ed25519 -N "" -C "agentroom@$(hostname -s)" -f ~/.ssh/agentroom_host

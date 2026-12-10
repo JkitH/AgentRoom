@@ -12,8 +12,8 @@
 目標：用一台低規的筆電或手機，遠端操作家裡／辦公室主機上的專案開發，讓多個 agent 交叉協作，
 沒有技術背景也能上手。
 
-> ⚠️ **開發中（早期版本）**：目前是作者自用的「筆電＋主機」雙機版本，需要 macOS、Tailscale 和一些終端機操作。
-> 正在改成「主機跑全部、筆電只開網頁」的版本，進度見 [ROADMAP.md](ROADMAP.md)。
+> ⚠️ **開發中（早期版本）**：macOS 可在單機使用，也支援透過 SSH 操作遠端主機。
+
 
 ### 現有功能
 - 每個專案一段對話，Claude / Gemini / Hermes 隨時換手並自動交接
@@ -25,7 +25,9 @@
 - 兩台機器的名字可以自己取（左下角「機器名稱」）
 
 ### 安裝（目前版本）
-需要：兩台 Mac（筆電＋主機）、兩台都裝 [Tailscale](https://tailscale.com)、主機上裝好 `hermes`，筆電上裝好 `claude`／`agy`。
+本機使用只需要一台 Mac、Xcode 命令列工具和想使用的 agent CLI。在此目錄執行 `./install.sh`，然後打開 `~/Applications/AgentRoom.app`。也可以保持 App 在背景，從 Safari 或 Chrome 開啟 [本機網頁](http://127.0.0.1:8790/)。新加入的本機專案會在這台 Mac 執行所有 agent。
+
+首次安裝就要使用 SSH 時，準備兩台 Mac（筆電＋主機）、兩台都裝 [Tailscale](https://tailscale.com)、主機上裝好 `hermes`，筆電上裝好 `claude`／`agy`。
 
 ```bash
 HOST_SSH=你的帳號@主機的Tailscale位址 ./install.sh
@@ -50,9 +52,7 @@ same conversation; when you switch agents, the new one is handed what happened w
 Goal: drive development on a home/office host from a low-spec laptop or phone, with multiple agents
 collaborating — simple enough for non-technical users.
 
-> ⚠️ **Early, work in progress.** The current version is the author's own two-Mac setup (laptop + host) and needs
-> macOS, Tailscale and some terminal work. It is being reworked into "the host runs everything, the laptop just opens
-> a web page". See [ROADMAP.md](ROADMAP.md) (Traditional Chinese).
+> ⚠️ **Early, work in progress.** The current version is a macOS app with local projects and optional SSH access to a remote host.
 
 ### Features today
 - One conversation per project; hand off between Claude / Gemini / Hermes at any time
@@ -64,7 +64,9 @@ collaborating — simple enough for non-technical users.
 - Name the two machines whatever you like ("機器名稱" at the bottom left)
 
 ### Install (current version)
-Requires two Macs (laptop + host) on [Tailscale](https://tailscale.com), `hermes` on the host, `claude` / `agy` on the laptop.
+For local projects, install the Xcode Command Line Tools and your preferred agent CLI on the Mac. Run `./install.sh` from this checkout and open `~/Applications/AgentRoom.app`. With the app running you can also use [Safari or Chrome](http://127.0.0.1:8790/). New local projects run every agent on this Mac.
+
+For SSH at initial installation, use two Macs (laptop + host) on [Tailscale](https://tailscale.com), `hermes` on the host, `claude` / `agy` on the laptop.
 
 ```bash
 HOST_SSH=user@host-tailscale-ip ./install.sh
