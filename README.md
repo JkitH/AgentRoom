@@ -1,6 +1,6 @@
 # AgentRoom
 
-[繁體中文](#繁體中文) · [English](#english)
+[繁體中文](#繁體中文) · [简体中文](#简体中文) · [English](#english)
 
 ---
 
@@ -59,10 +59,40 @@ Claude 和 Codex 登入後，在左側欄選模型與「推理強度」，下一
 - 右側預覽面板：專案網頁、開發伺服器、桌面／手機寬度
 - 手機版排版
 - 兩台機器的名字可以自己取（左下角「機器名稱」）
+- 介面可切換繁體／簡體中文（左上角「简／繁」）
+
+完整說明：[繁體中文](docs/USAGE.zh-TW.md) · [简体中文](docs/USAGE.zh-CN.md)
 
 ### ⚠️ 安全提醒
 - Codex 使用 `workspace-write` 沙盒修改專案檔案。Claude、Antigravity 和使用舊版串流 CLI 的 Hermes 指令免核准，可以在你的電腦上執行任何指令。原生與 Docker 的 Hermes gateway 沿用各實例的核准設定。只在你信任的專案使用。
 - AgentRoom 只呼叫各家官方 CLI，使用你自己的帳號登入；請遵守各家服務條款，不要共用帳號或 token。
+
+---
+
+## 简体中文
+
+**一个项目文件夹＝一段对话。** Claude、Codex、Antigravity 和 Hermes 可以在同一段对话里接力工作。项目可以放在笔记本上，也可以放在通过 SSH 连接的 Mac mini 上。
+
+### 快速开始
+
+1. 在笔记本的 Finder 中打开本仓库的文件夹，双击 [安裝 AgentRoom.command](安裝%20AgentRoom.command)。安装完成后，AgentRoom.app 会自动打开。
+2. 在 Safari 或 Chrome 打开 [AgentRoom](http://127.0.0.1:8790/)，点「加入项目文件夹」。本地项目选「这台 Mac」，选好文件夹就能开始。
+3. 如果项目在 Mac mini 上，先在 Mac mini 的系统设置中打开「远程登录」。在笔记本上选 SSH，填入 Mac mini 的账号和地址，按提示完成首次配对。同一局域网或 Tailscale 都可以连接。
+4. 选一个已登录的 agent，发送「请运行 pwd」确认项目路径。要让 Claude 派工，可以说「请交给 Codex 修复这个问题并运行测试，完成后由你检查」。
+
+### 现有功能
+
+- Claude 和 Codex 可以选择模型和推理强度，Antigravity 使用 `agy` 提供的 Gemini 模型。
+- 原生和 Docker Hermes 可以分别命名、用 `@昵称` 调用或解除绑定。侧栏显示各实例当前的模型。
+- 每个项目保留对话、附件和工作结果。支持从 GitHub、zip 或文件夹安装 Skills，也可以在侧栏预览项目网页。
+- 点左上角「简／繁」切换界面语言，或在网址加上 `?lang=zh-CN`。
+
+更多操作见[简体中文使用说明](docs/USAGE.zh-CN.md)。
+
+### 权限
+
+- Codex 使用 `workspace-write` 沙盒。Claude、Antigravity 和旧版 Hermes 流式 CLI 可直接运行命令，原生与 Docker Hermes gateway 使用各实例的审批设置。请在自己信任的项目中使用。
+- 各 CLI 使用你自己的账号。解除 AgentRoom 绑定会保留 CLI 登录和已有对话。
 
 ---
 
@@ -119,6 +149,7 @@ For daily use, open AgentRoom.app on the laptop and use your browser bookmark. Y
 - Side preview panel for project pages and dev servers, desktop / phone width
 - Mobile layout
 - Name the two machines whatever you like ("機器名稱" at the bottom left)
+- UI in Traditional or Simplified Chinese ("简/繁" at the top left, or `?lang=zh-CN`); English UI is on the roadmap
 
 ### ⚠️ Security
 - Codex runs with the `workspace-write` sandbox. Claude, Antigravity and the legacy Hermes CLI run with **all approvals off** and can run any command on your machine. Native and Docker Hermes gateways use their own approval settings. Use only on projects you trust.

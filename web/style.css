@@ -537,3 +537,8 @@ code.pvlink:hover { color: var(--accent); }
 .assignment { margin: 5px 0; color: var(--muted); font-size: 13px; }
 .assignment summary { cursor: pointer; }
 .assignment .body { white-space: pre-wrap; }
+
+/* 繁 / 简 switch next to the brand */
+.brand .lang { margin-left: auto; color: var(--text-2); font-size: 12px; font-weight: 500; width: 26px; height: 22px;
+  border-radius: 7px; background: rgba(255,255,255,.035); }
+.brand .lang:hover { color: var(--text); background: var(--soft); }

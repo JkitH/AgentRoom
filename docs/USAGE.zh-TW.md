@@ -1,6 +1,7 @@
 # AgentRoom 使用說明（本機專案與 SSH 主機）
 
 > 服務在筆電上執行。首次使用請在 Finder 雙擊 [安裝 AgentRoom.command](../安裝%20AgentRoom.command)，安裝完成會自動打開 App。Safari 和 Chrome 也可以開啟 [本機網頁](http://127.0.0.1:8790/)。「筆電」是你手上那台、「主機」是透過 SSH 連線的遠端 Mac；兩個名字都可以在左下角「機器名稱」改成你喜歡的。開源後的方向見 [ROADMAP.md](../ROADMAP.md)。
+> 想看簡體介面：點左上角 AgentRoom 旁的「简」（再點「繁」切回）。
 
 一個專案資料夾 = 一段對話。對話中隨時可以換 Claude / Hermes / Antigravity / Codex 接手；
 換人時，新的 agent 會拿到「它不在時發生的事」，不用從頭講。

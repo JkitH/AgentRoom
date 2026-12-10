@@ -27,7 +27,7 @@ cp "$SRC/Info.plist" $APP/Contents/Info.plist
 RUNTIME="$APP/Contents/Resources/AgentRoom"
 mkdir -p "$RUNTIME"/{server,web,remote}
 cp "$ROOT"/server/*.py "$RUNTIME/server/"
-cp "$ROOT"/web/{index.html,app.js,style.css} "$RUNTIME/web/"
+cp "$ROOT"/web/{index.html,app.js,i18n.js,style.css} "$RUNTIME/web/"
 cp "$ROOT"/remote/{setup_host.sh,host_gate.py,host_login.sh} "$RUNTIME/remote/"
 cp $OUT/AppIcon.icns $APP/Contents/Resources/AppIcon.icns
 KC=~/Library/Keychains/agentroom-signing.keychain-db
