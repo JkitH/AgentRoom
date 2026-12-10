@@ -41,7 +41,8 @@ AgentRoom 讓 Claude Code、Codex、Antigravity 和 Hermes 在同一個專案裡
 | Hermes | 原生安裝和 Docker 實例可以並列。幫每個實例取暱稱後，輸入 `@暱稱` 就能點名。模型在 Hermes 裡更換，切回 AgentRoom 或按「重新檢查」即可看到新模型。 |
 
 - **使用多個 Hermes。** 開啟 Docker Desktop，再按「重新檢查」。使用既有容器時，把專案資料夾掛入容器，讓 Hermes 能修改檔案。已有 `hermes-data` 資料卷和官方映像時也可直接使用。每個實例會分別記住自己的工作階段。
-- **解除綁定。** 在側欄可解除單一 Hermes，也能重新綁定。要中斷整台 Mac mini 的連線，從「加入專案資料夾」選「解除遠端主機綁定」。這些操作會保留專案對話，Claude Code、Codex 等 CLI 也會維持登入。解除遠端主機綁定後，主機原有的 SSH 金鑰授權仍有效。
+- **移除單一 Hermes。** 先在側欄解除綁定，再展開「已解除綁定的 Hermes」。選「重新綁定」可繼續使用，選「永久刪除」會從 AgentRoom 移除這筆記錄，重新檢查或重開 App 都會略過它。Hermes 安裝、Docker 資料和原有對話都會保留。
+- **中斷 Mac mini 連線。** 從「加入專案資料夾」選「解除遠端主機綁定」。專案對話、主機原有的 SSH 金鑰授權和 Claude Code、Codex 等 CLI 的登入狀態都會保留。
 - **執行權限。** Codex 使用 `workspace-write` 沙盒。Claude Code、Antigravity 和舊版 Hermes CLI 可以直接執行命令。原生與 Docker Hermes gateway 採用各實例的核准設定。請選擇你信任的專案。
 
 你也可以貼上截圖、附加檔案、輸入 `/` 呼叫已安裝的技能，或在對話旁預覽專案網頁。Hermes profile、主機權限和其他操作請見[完整使用說明](docs/USAGE.zh-TW.md)。

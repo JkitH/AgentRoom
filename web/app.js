@@ -21,6 +21,7 @@ let allAgents = AG;
 let agentOrder = ORDER;
 let localHermes = [];
 let unboundHermes = {};
+let unavailableHermes = new Set();
 function selectAgentStatuses() {
   AG = cur?.host === "local" && allAgents.hermes.local ? { ...allAgents, hermes: allAgents.hermes.local } : allAgents;
   ORDER = agentOrder.slice();
@@ -41,11 +42,11 @@ function selectAgentStatuses() {
   AG = { ...AG, hermes: { ...hermes, nickname, nickname_key: profile?.nickname_key || hermes.nickname_key,
     model: profile ? profile.model : hermes.model, name: nickname || hermes.name } };
   const wrongHost = cur?.ssh_target && cur.ssh_target !== HOST_SSH;
-  if (unboundHermes[AG.hermes.nickname_key] || wrongHost || (onHost() && !HOST_SSH)) {
+  if (unavailableHermes.has(AG.hermes.nickname_key) || wrongHost || (onHost() && !HOST_SSH)) {
     ORDER = ORDER.filter(a => a !== "hermes");
   }
   if ((selected === "hermes" && !ORDER.includes("hermes")) ||
-      (selected.startsWith("hermes:") && unboundHermes["instance:" + selected.slice(7)])) {
+      (selected.startsWith("hermes:") && unavailableHermes.has("instance:" + selected.slice(7)))) {
     selected = ORDER.find(a => AG[a]?.instance && AG[a].state === "ok") || "claude";
     store.set("agent", selected);
   }
@@ -616,7 +617,9 @@ function renderAgentStatus() {
     const cliHint = s.state === "cli_missing" ? `<div class="ag-sub">${esc(s.hint)}</div>` : "";
     return `<div class="ag${bad ? " bad" : ""}" style="--c:${s.color}">${row}${cliHint}${hostLine}${a === "gemini" ? "" : pickModel}${settings}</div>`;
   }).join("") + (removed.length ? `<details id="hermesRestore"${restoreOpen ? " open" : ""}><summary>已解除綁定的 Hermes（${removed.length}）</summary>` +
-    removed.map(([key, label]) => `<div><span>${esc(label)}</span><button class="ag-act" data-rebind="${esc(key)}">重新綁定</button></div>`).join("") + "</details>" : "") +
+    removed.map(([key, label]) => `<div class="unbound-entry"><span class="no-i18n">${esc(label)}</span>` +
+      `<button type="button" class="ag-act" data-rebind="${esc(key)}" aria-label="重新綁定 ${esc(label)}">重新綁定</button>` +
+      `<button type="button" class="ag-act" data-delete-hermes="${esc(key)}" aria-label="永久刪除 ${esc(label)}">永久刪除</button></div>`).join("") + "</details>" : "") +
     `<div class="ag-foot"><button id="recheck" title="重新檢查 agent 的狀態">重新檢查</button>` +
     `<button id="skillsBtn" title="幫 agent 安裝 skill">Skills</button>` +
     `<button id="namesBtn" title="幫兩台機器取名字">機器名稱</button></div>`;
@@ -626,6 +629,18 @@ function renderAgentStatus() {
     btn.onclick = (e) => { e.stopPropagation(); openModelMenu(btn.dataset.model, btn); };
   });
   document.querySelectorAll("[data-pick-hermes]").forEach(btn => { btn.onclick = () => pick(btn.dataset.pickHermes); });
+  document.querySelectorAll("[data-delete-hermes]").forEach(btn => {
+    btn.onclick = async () => {
+      const key = btn.dataset.deleteHermes;
+      if (!confirm(`從 AgentRoom 永久刪除「${unboundHermes[key]}」？\n這個實例將無法重新綁定，重新檢查也會略過它。Hermes 安裝、Docker 資料和專案對話都會保留。`)) return;
+      btn.disabled = true;
+      try {
+        showAgentStatus(await api("/agents/hermes/binding", { method: "DELETE", body: { key } }));
+        toast("已從 AgentRoom 永久刪除 Hermes");
+      } catch (e) { toast(e.message); }
+      finally { btn.disabled = false; }
+    };
+  });
   document.querySelectorAll("[data-unbind], [data-rebind]").forEach(btn => {
     btn.onclick = async () => {
       const bound = btn.hasAttribute("data-rebind");
@@ -704,6 +719,7 @@ function showAgentStatus(j) {
   agentStatusRevision++;
   agentOrder = j.order; allAgents = j.agents; localHermes = j.hermes_instances || [];
   unboundHermes = j.unbound_hermes || {};
+  unavailableHermes = new Set([...Object.keys(unboundHermes), ...(j.deleted_hermes || [])]);
   HOST_SSH = j.host || ""; selectAgentStatuses();
   if (j.names) { HN = j.names.host || HN; LN = j.names.laptop || LN; applyNames(); }
   renderAgentStatus();

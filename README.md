@@ -41,7 +41,8 @@ Return to the folder picker and select a folder on the mini. The agents run ther
 | Hermes | Select a native installation or a Docker instance. Give each a nickname and address it with `@nickname`. Change its model in Hermes, then return to AgentRoom or click **重新檢查** (Recheck) to see the new model. |
 
 - **Multiple Hermes instances.** Start Docker Desktop and click **Recheck**. For an existing container, mount the project directory so Hermes can edit it. AgentRoom can also use an existing `hermes-data` volume with the official image. Each instance keeps its own agent session.
-- **Unbinding.** You can unbind one Hermes instance in the sidebar and restore it later, or disconnect a remote Mac from the project picker. AgentRoom preserves project history and CLI sign-ins, including Claude Code and Codex. Disconnecting the Mac also leaves the SSH key authorized on the host.
+- **Removing a Hermes instance.** Unbind it in the sidebar, then expand the unbound list. Choose **重新綁定** (Rebind) to use it again, or **永久刪除** (Delete permanently) to keep it out of AgentRoom after rescans and restarts. Its installation, Docker data, and past conversations are preserved.
+- **Disconnecting a Mac mini.** Disconnect the remote Mac from the project picker. Project history, the host’s SSH key authorization, and CLI sign-ins such as Claude Code and Codex are preserved.
 - **Execution permissions.** Codex uses a `workspace-write` sandbox. Claude Code, Antigravity, and the legacy Hermes CLI can run commands without individual approval. Native and Docker Hermes gateways use their instance’s approval settings. Choose projects you trust.
 
 You can also paste screenshots, attach files, invoke installed skills with `/`, and preview project pages alongside the chat. For profile settings and host permissions, see the [detailed usage guide (Traditional Chinese)](docs/USAGE.zh-TW.md).

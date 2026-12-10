@@ -154,8 +154,8 @@ class Locations(unittest.TestCase):
             self.srv.terminate()
             self.srv.wait(timeout=8)
 
-    def api(self, path, body=None):
-        req = urllib.request.Request(self.url + "/api/" + path, headers={"X-AgentRoom-Token": self.token},
+    def api(self, path, body=None, method=None):
+        req = urllib.request.Request(self.url + "/api/" + path, method=method, headers={"X-AgentRoom-Token": self.token},
                                      data=json.dumps(body).encode() if body is not None else None)
         with urllib.request.urlopen(req, timeout=5) as response:
             return json.load(response)
@@ -567,6 +567,13 @@ for line in sys.stdin:
             self.api(f"projects/{pr['id']}/send", {"agent":"hermes", "text":"@小主機 where"})
         self.api("agents/hermes/binding", {"key":key, "bound":True})
         self.assertEqual(status()["nickname"], "小主機")
+        self.api("agents/hermes/binding", {"key":key, "bound":False})
+        self.api("agents/hermes/binding", {"key":key}, method="DELETE")
+        catalog = self.api("agents/hermes/refresh?pid=" + pr["id"], {})
+        self.assertNotIn(key, catalog["unbound_hermes"])
+        self.assertNotIn(key, [p["nickname_key"] for p in catalog["agents"]["hermes"]["profiles"]])
+        self.assertEqual(catalog["agents"]["hermes"]["local"]["nickname"], "小筆電")
+        self.assertTrue(config.is_file())
         self.assertEqual(self.api("projects")["projects"][0]["id"], pr["id"])
 
     def test_unbind_one_hermes_and_restore_after_restart(self):
@@ -598,6 +605,42 @@ for line in sys.stdin:
         self.assertEqual(bind("native", True)["unbound_hermes"], {})
         self.api(f"projects/{pid}/send", {"agent":"claude", "text":"@小紫 welcome back"})
         self.assertEqual(self.wait_done(pid)["instance_name"], "小紫")
+
+    def test_permanently_delete_only_unbound_hermes(self):
+        self.cfg["agents"]["hermes"]["instances"] = [{"id":"other", "python":str(self.cli)}]
+        self.configure()
+        self.api("agents/refresh", {})
+        pid = self.api("projects", {"path":str(self.project), "host":"local"})["project"]["id"]
+        self.send(pid, "keep this conversation")
+        self.wait_done(pid)
+        history = self.api(f"projects/{pid}/messages")["messages"]
+        path = "agents/hermes/binding"
+        self.api("agents/hermes/nickname", {"key":"native", "nickname":"小紫"})
+        with self.assertRaises(urllib.error.HTTPError) as exc:
+            self.api(path, {"key":"native"}, method="DELETE")
+        self.assertEqual(exc.exception.code, 400)
+        self.api(path, {"key":"native", "bound":False})
+        self.api(path, {"key":"native"}, method="DELETE")
+        self.api(path, {"key":"native"}, method="DELETE")  # a retried request is safe
+        self.stop_service()
+        self.start_service()
+        catalog = self.api("agents/refresh", {})
+        self.assertEqual(catalog["unbound_hermes"], {})
+        self.assertEqual(catalog["deleted_hermes"], ["native"])
+        self.assertEqual([i["id"] for i in catalog["hermes_instances"]], ["other"])
+        for bound in [False, True]:
+            with self.assertRaises(urllib.error.HTTPError):
+                self.api(path, {"key":"native", "bound":bound})
+        with self.assertRaises(urllib.error.HTTPError):
+            self.send(pid, "stale selection")
+        self.api("agents/hermes/nickname", {"key":"instance:other", "nickname":"小紫"})
+        self.api(path, {"key":"instance:other", "bound":False})
+        self.api(path, {"key":"instance:other"}, method="DELETE")
+        catalog = self.api("agents/refresh", {})
+        self.assertEqual(catalog["hermes_instances"], [])
+        self.assertEqual(catalog["unbound_hermes"], {})
+        self.assertTrue(self.cli.is_file())
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], history)
 
     def test_unpair_host_offline_and_reconnect_with_original_history(self):
         self.install_test_gate(self.api("host/setup/key", {})["public_key"])

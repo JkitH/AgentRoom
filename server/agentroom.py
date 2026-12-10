@@ -239,6 +239,7 @@ def remote_hermes_key(cfg, profile=""):
 
 
 def unbound_hermes(cfg):
+    # Labels are restorable bindings. A null label permanently excludes this identity from discovery.
     return cfg["agents"]["hermes"].get("unbound") or {}
 
 
@@ -262,6 +263,8 @@ def set_hermes_binding(key, bound):
     with LOCK:
         cfg = load_config()
         removed = dict(unbound_hermes(cfg))
+        if key in removed and removed[key] is None:
+            raise ValueError("這個 Hermes 已從 AgentRoom 永久刪除。")
         if bound:
             removed.pop(key, None)
         else:
@@ -277,6 +280,21 @@ def set_hermes_binding(key, bound):
             label = (item.get("name") or item["id"]) if item else (profile or "原生")
             removed[key] = cfg["agents"]["hermes"].get("nicknames", {}).get(key) or "Hermes · " + label
         save_agent_setting("hermes", "unbound", removed)
+
+
+def delete_hermes_binding(key):
+    with LOCK:
+        path = DATA / "config.json"
+        user = read_json(path, {})
+        settings = user.get("agents", {}).get("hermes", {})
+        removed = settings.get("unbound") or {}
+        if not isinstance(key, str) or key not in removed:
+            raise ValueError("請先解除這個 Hermes 的綁定，再永久刪除。")
+        if removed[key] is None:
+            return
+        removed[key] = None
+        (settings.get("nicknames") or {}).pop(key, None)
+        write_json(path, user)
 
 
 def set_hermes_nickname(key, raw):
@@ -317,6 +335,7 @@ def addressed(text, targets):
 
 def agents_payload() -> dict:
     cfg = load_config()
+    removed = unbound_hermes(cfg)
     out = {}
     h = hermes_remote(cfg)
     nicknames = cfg["agents"]["hermes"].get("nicknames") or {}
@@ -344,7 +363,9 @@ def agents_payload() -> dict:
                           else REMOTE_HERMES.get("default_model", "")) if h else local["model"])
     return {"order": ORDER, "agents": out, "hermes_instances": [{**item, **identity("instance:" + item["id"]),
             "model": LOCAL_ROUTES.get("instance:" + item["id"], {}).get("model", "")} for item in hermes_instances.public(LOCAL_HERMES)
-            if "instance:" + item["id"] not in unbound_hermes(cfg)], "unbound_hermes": unbound_hermes(cfg),
+            if "instance:" + item["id"] not in removed],
+            "unbound_hermes": {key: label for key, label in removed.items() if label is not None},
+            "deleted_hermes": [key for key, label in removed.items() if label is None],
             "host": h["remote"] if h else "", "names": {"laptop": LN(), "host": HN()}}
 
 
@@ -1938,10 +1959,13 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
             return self.send_json(agents_payload())
-        if p == ["agents", "hermes", "binding"] and method == "POST":
+        if p == ["agents", "hermes", "binding"] and method in ("POST", "DELETE"):
             body = self.body_json()
             try:
-                set_hermes_binding(body.get("key"), body.get("bound"))
+                if method == "DELETE":
+                    delete_hermes_binding(body.get("key"))
+                else:
+                    set_hermes_binding(body.get("key"), body.get("bound"))
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
             return self.send_json(agents_payload())

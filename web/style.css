@@ -73,9 +73,10 @@ body.native .brand { min-height: 58px; padding: 0 0 0 74px; } /* clear the windo
 .ag-rename:hover, .ag-rename:focus-visible { color: var(--text); background: var(--soft); }
 #hermesRestore { color: var(--muted); font-size: 12px; padding: 4px 6px; }
 #hermesRestore summary { cursor: pointer; }
-#hermesRestore div { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 6px; }
-#hermesRestore span { overflow-wrap: anywhere; }
-#hermesRestore button { flex: none; }
+#hermesRestore .unbound-entry { display: flex; flex-wrap: wrap; gap: 5px 8px; padding-top: 8px; }
+.unbound-entry span { width: 100%; overflow-wrap: anywhere; }
+.unbound-entry [data-delete-hermes] { color: var(--muted); background: transparent; }
+.unbound-entry [data-delete-hermes]:is(:hover, :focus-visible) { color: var(--text); background: var(--soft); }
 .ag-select { text-align: left; border-radius: 5px; }
 .ag-select:hover, .ag-select:focus-visible { background: var(--soft); }
 .ag-select[aria-pressed="true"] b { color: var(--c); }
