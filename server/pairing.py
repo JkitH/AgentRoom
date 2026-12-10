@@ -14,7 +14,8 @@ import time
 
 GATE_FILES = (
     "remote/setup_host.sh", "remote/host_gate.py", "remote/host_login.sh",
-    "server/claude_cli.py", "server/codex_cli.py", "server/project_folders.py", "server/syncstate.py", "server/attachments.py", "server/skillpack.py",
+    "server/antigravity_cli.py",
+    "server/claude_cli.py", "server/codex_cli.py", "server/handoff.py", "server/hermes_model.py", "server/project_folders.py", "server/syncstate.py", "server/attachments.py", "server/skillpack.py",
 )
 # sshd supplies the observed peer address. setup_host validates it and scopes the key to it.
 REMOTE_INSTALL = """set -eu

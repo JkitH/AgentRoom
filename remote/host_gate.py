@@ -7,7 +7,7 @@ and only these are allowed:
 
   version                  hermes --version (health check)
   models                   which models and profiles Hermes may be switched to (read-only; see list_models)
-  status                   are Claude / Gemini installed and logged in on the host (read-only)
+  status                   are Claude / Antigravity installed and logged in on the host (read-only)
   browse <b64 json>        list the subfolders of a folder, to pick a project   {"path"}
   mkdir <b64 json>         make a new project folder                            {"path","name"}
   fingerprint <b64 json>   folder fingerprint, to wait for Resilio Sync         {"path"}
@@ -17,10 +17,10 @@ and only these are allowed:
   put <b64 json>           save an attachment into a project, file on stdin     {"cwd","name"}
   get <b64 json>           send back an image inside a project                  {"cwd","path"}
   stop <run_id>            stop a running turn
-  login-start <b64 json>   start Claude's / Gemini's sign-in on the host, returns the sign-in URL  {"agent"}
+  login-start <b64 json>   start Claude's / Antigravity's sign-in on the host, returns the sign-in URL  {"agent"}
   login-code <b64 json>    finish it with the code the sign-in page showed (code on stdin)    {"agent"}
   login-cancel <b64 json>  give up a sign-in that was started                                 {"agent"}
-  skills                   the skills installed for Hermes / Claude / Gemini on the host (read-only)
+  skills                   the skills installed for Hermes / Claude / Antigravity on the host (read-only)
   skill-install <b64 json> install one skill, its folder as .tar.gz on stdin  {"agent","name","category","source"}
   skill-remove <b64 json>  move one installed skill into the backup folder    {"agent","name","category"}
 
@@ -34,6 +34,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -45,7 +46,6 @@ SCRATCH = os.path.join(BASE, "scratch")
 RUNS = os.path.join(BASE, "runs")
 HERMES = os.path.join(HOME, ".local", "bin", "hermes")
 CLAUDE = os.path.join(HOME, ".local", "bin", "claude")
-AGY = os.path.join(HOME, ".local", "bin", "agy")
 AGY_LOG = os.path.join(HOME, ".gemini", "antigravity-cli", "cli.log")
 CLAUDE_TOKEN_FILE = os.path.join(BASE, "claude-token")  # optional: `claude setup-token` output
 HERMES_HOME = os.path.join(HOME, ".hermes")
@@ -53,8 +53,11 @@ LOG = os.path.join(BASE, "gate.log")
 MAX_PROMPT = 4 * 1024 * 1024
 
 sys.path.insert(0, BASE)
+import antigravity_cli
 import claude_cli
 import codex_cli
+import handoff
+import hermes_model
 from project_folders import SYNC_ROOT, browse, browsable, inside, project_dir, short, why_not
 from syncstate import fingerprint  # noqa: E402
 import attachments as att  # noqa: E402
@@ -69,9 +72,10 @@ os.environ["PATH"] = ":".join([os.path.join(HOME, ".local/bin"), "/opt/homebrew/
 os.environ.setdefault("LANG", "en_US.UTF-8")
 os.environ["NO_COLOR"] = "1"
 os.environ["TERM"] = "dumb"
+AGY = shutil.which("agy") or os.path.join(HOME, ".local", "bin", "agy")
 
 # Same as on the laptop (server/adapters.py). The user wants nothing blocked (2026-12-05): Claude and
-# Hermes run with approvals off; Gemini (agy) gets every everyday command, shells included.
+# Hermes run with approvals off; Antigravity (agy) gets every everyday command, shells included.
 ALLOWED_COMMANDS = ["ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "tree", "diff", "cmp",
                     "ps", "pgrep", "pkill", "kill", "lsof", "which", "stat", "file", "du", "df", "find",
                     "sed", "awk", "sort", "uniq", "cut", "tr", "xargs", "jq", "echo", "printf", "date", "env",
@@ -111,19 +115,8 @@ def check(value, pattern, name):
 
 
 def default_route(home=HERMES_HOME):
-    """Hermes's own default model/provider, read from the top-level `model:` block of config.yaml
-    (no secrets live there; keys are in .env, which this never opens). `home`: a profile's folder."""
-    try:
-        text = open(os.path.join(home, "config.yaml"), encoding="utf-8").read()
-    except OSError:
-        return "", ""
-    m = re.search(r"^model:[ \t]*\n((?:[ \t]+.*\n?)+)", text, re.M)
-    if not m:
-        return "", ""
-    def field(name):
-        f = re.search(r"^[ \t]+" + name + r":[ \t]*['\"]?([^'\"\s#]+)", m.group(1), re.M)
-        return f.group(1) if f else ""
-    return field("default"), field("provider")
+    route = hermes_model.config_route(home)
+    return route.get("model", ""), route.get("provider", "")
 
 
 PROFILES_DIR = os.path.join(HERMES_HOME, "profiles")
@@ -247,8 +240,11 @@ def anthropic_models():
     return [x for *_, x in sorted(keep)]
 
 
-def list_models():
+def list_models(current_only=False):
     model, provider = default_route()
+    if current_only:
+        return {"default": {"model": model, "provider": provider}, "profiles": list_profiles(),
+                "active_profile": active_profile()}
     out = [{"model": x, "provider": "ollama-cloud", "group": "ollama"} for x in ollama_models()]
     out += [{"model": x, "provider": "omlx-local", "group": "local", "size_gb": gb} for x, gb in local_models()]
     out += [{"model": x, "provider": "anthropic", "group": "paid"} for x in anthropic_models()]
@@ -257,7 +253,7 @@ def list_models():
 
 
 def agent_env(agent):
-    """Claude and Gemini run on their own logins (the subscription), never on an API key that
+    """Claude and Antigravity run on their own logins (the subscription), never on an API key that
     happens to be in the environment."""
     env = {k: v for k, v in os.environ.items()
            if not (k.startswith("ANTHROPIC_") or k.startswith("CLAUDE") or k.startswith("SSH_"))}
@@ -284,25 +280,12 @@ def agent_status():
             ok = False
         out["claude"] = {"state": "ok" if ok else "login"}
         if ok:
+            out["claude"]["can_delegate"] = True
             out["claude"].update(claude_cli.catalog(CLAUDE, agent_env("claude")))
-    if not os.path.exists(AGY):
-        out["gemini"] = {"state": "missing"}
-    else:
-        try:
-            r = subprocess.run([AGY, "models"], capture_output=True, text=True, timeout=30,
-                               env=agent_env("gemini"), stdin=subprocess.DEVNULL)
-            blob = (r.stdout + r.stderr).lower()
-            if "sign in" in blob or "authentication required" in blob:
-                out["gemini"] = {"state": "login"}
-            else:
-                models = []
-                for line in r.stdout.splitlines():
-                    mid, _, label = line.strip().partition("\t")
-                    if mid and not mid.startswith("claude") and " " not in mid:
-                        models.append([mid, label.strip() or mid])
-                out["gemini"] = {"state": "ok", "models": models[:40]}
-        except Exception:
-            out["gemini"] = {"state": "error"}
+    agy = antigravity_cli.status(shutil.which(AGY), agent_env("gemini"))
+    if "model_list" in agy:
+        agy["models"] = agy.pop("model_list")
+    out["gemini"] = agy
     return out
 
 
@@ -450,7 +433,7 @@ def login_worker(agent):
     if agent == "gemini":
         pump(25, lambda: "login method" in buf or "Google OAuth" in buf or "Type" in buf[-400:])
         if "login method" not in buf and "Google OAuth" not in buf:
-            finish({"ok": False, "error": "主機上的 Gemini 沒有出現登入選單（可能已經登入了，按「重新檢查」看看）"})
+            finish({"ok": False, "error": "主機上的 Antigravity 沒有出現登入選單（可能已經登入了，按「重新檢查」看看）"})
         os.write(fd, b"\r")  # 1. Google OAuth
     if not pump(30, lambda: bool(find_url())):
         finish({"ok": False, "error": "主機上沒有出現登入網址：" + buf.strip()[-200:]})
@@ -494,7 +477,7 @@ def login_worker(agent):
     if re.search(r"(?i)(invalid|expired|wasn.t accepted|bad request|invalid_grant)", buf[mark:]):
         finish({"ok": False, "error": BAD_CODE})
     tail = [l.strip() for l in buf[mark:].splitlines() if l.strip()]
-    finish({"ok": False, "error": "Gemini 還是沒登入：" + (" / ".join(tail[-3:])[:240] or "沒有回應")})
+    finish({"ok": False, "error": "Antigravity 還是沒登入：" + (" / ".join(tail[-3:])[:240] or "沒有回應")})
 
 
 def agy_model(started):
@@ -564,8 +547,8 @@ def run_turn(req, agent):
     elif agent == "claude":
         # The user wants nothing blocked (2026-12-05): full access, no approval prompts.
         argv = [CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                "--permission-mode", "bypassPermissions",
-                "--append-system-prompt", WORK_STANDARD]
+                "--permission-mode", "bypassPermissions"]
+        argv += handoff.flags(WORK_STANDARD, req.get("allow_handoff") is True)
         argv += claude_cli.reasoning_flags(effort, req.get("ultracode"))
         if model:
             argv += ["--model", model]
@@ -596,7 +579,8 @@ def run_turn(req, agent):
     try:
         proc = subprocess.Popen(argv, cwd=cwd, start_new_session=True, env=env, stdin=stdin)  # stdout passes through
     except OSError as e:
-        fail(f"{agent} not installed on the host ({e.strerror})", 127)
+        name = "Antigravity" if agent == "gemini" else agent
+        fail(f"{name} not installed on the host ({e.strerror})", 127)
     pidfile = os.path.join(RUNS, run_id + ".pid")
     with open(pidfile, "w") as f:
         f.write(str(proc.pid))
@@ -625,7 +609,7 @@ def main():
         os.execv(HERMES, [HERMES, "--version"])
 
     if cmd == "models":
-        print(json.dumps(list_models()))
+        print(json.dumps(list_models(current_only=arg == "current")))
         return
 
     if cmd == "status":

@@ -66,7 +66,25 @@ body.native .brand { min-height: 58px; padding: 0 0 0 74px; } /* clear the windo
 .ag-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 6px; }
 .ag-row i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); flex: none; }
 .ag.bad .ag-row i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--c); }
-.ag-row b { font-weight: 560; }
+.ag-row b { font-weight: 560; min-width: 0; overflow-wrap: anywhere; }
+.ag-heading { display: flex; align-items: center; gap: 4px; }
+.ag-heading .ag-row { flex: 1; }
+.ag-rename { color: var(--muted); font-size: 11px; flex: none; padding: 2px 5px; border-radius: 4px; }
+.ag-rename:hover, .ag-rename:focus-visible { color: var(--text); background: var(--soft); }
+#hermesRestore { color: var(--muted); font-size: 12px; padding: 4px 6px; }
+#hermesRestore summary { cursor: pointer; }
+#hermesRestore div { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 6px; }
+#hermesRestore span { overflow-wrap: anywhere; }
+#hermesRestore button { flex: none; }
+.ag-select { text-align: left; border-radius: 5px; }
+.ag-select:hover, .ag-select:focus-visible { background: var(--soft); }
+.ag-select[aria-pressed="true"] b { color: var(--c); }
+.ag-toggle { border-radius: 5px; text-align: left; }
+.ag-toggle:hover, .ag-toggle:focus-visible { background: var(--soft); }
+.ag-toggle b::after { content: ""; display: inline-block; width: 5px; height: 5px; margin-left: 7px; vertical-align: .2em;
+  border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.ag-toggle[aria-expanded="true"] b::after { transform: rotate(45deg); }
+.ag-settings { display: flex; flex-direction: column; gap: 5px; }
 .ag-row .where { color: var(--muted); font-size: 12px; }
 .ag-st { margin-left: auto; color: var(--warn); font-size: 12px; font-weight: 560; }
 .ag:not(.bad) .ag-st { color: var(--muted); font-weight: 400; }
@@ -78,7 +96,7 @@ body.native .brand { min-height: 58px; padding: 0 0 0 74px; } /* clear the windo
 .ag-sub { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 21px; font-size: 12px; color: var(--warn); font-weight: 560; }
 .ag-sub .ag-act { margin-left: auto; }
 .model { margin: 0 0 0 15px; font: inherit; font-size: 12px; color: var(--muted); max-width: calc(100% - 15px); }
-.model.fixed { padding: 0 6px; }
+.model.fixed { padding: 0 6px; overflow-wrap: anywhere; }
 .model-btn { display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; width: calc(100% - 15px);
   padding: 4px 7px 4px 8px; border-radius: 8px; line-height: 1.4; text-align: left; color: var(--text-2);
   background: rgba(255,255,255,.035); transition: background .12s, color .12s; }
@@ -209,7 +227,7 @@ body.native #ppath:hover { color: var(--text-2); }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px 8px; min-width: 0; }
 .bar-gap { flex: 1; }
-#switch { display: inline-flex; gap: 2px; padding: 3px; border-radius: 11px; background: var(--bg); min-width: 0; overflow-x: auto; scrollbar-width: none; }
+#switch { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 11px; background: var(--bg); min-width: 0; overflow-x: auto; scrollbar-width: none; }
 #switch::-webkit-scrollbar { display: none; }
 .pill { display: inline-flex; align-items: center; gap: 7px; padding: 4px 12px 4px 10px; border-radius: 8px; white-space: nowrap;
   font-size: 13px; font-weight: 520; color: var(--muted); transition: background .16s var(--ease), color .16s var(--ease); }
@@ -309,6 +327,8 @@ body.dropping #dropzone { display: flex; position: fixed; inset: 12px; z-index: 
 .location-options button { display: grid; gap: 3px; text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .location-options button:hover, .location-options button:focus-visible { background: var(--soft); }
 .location-options small, #sshSetup p { color: var(--muted); }
+.location-options #disconnectHost { justify-self: end; color: var(--text-2); padding: 4px 8px; font-size: 12px; }
+.location-options #disconnectHost[hidden] { display: none; }
 #sshSetup { padding: 0 16px 16px; font-size: 13px; }
 #sshSetup form { display: grid; gap: 6px; }
 #sshSetup input { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
@@ -514,3 +534,6 @@ code.pvlink:hover { color: var(--accent); }
 .sl-add { font-size: 13px; color: var(--c); padding: 4px 10px 10px; }
 .bubble .slash { font: 600 .92em ui-monospace, Menlo, monospace; background: color-mix(in srgb, var(--c) 22%, transparent); border-radius: 6px; padding: 1px 6px; margin-right: 4px; }
 @media (max-width: 760px) { .sl-head span { display: none; } }
+.assignment { margin: 5px 0; color: var(--muted); font-size: 13px; }
+.assignment summary { cursor: pointer; }
+.assignment .body { white-space: pre-wrap; }

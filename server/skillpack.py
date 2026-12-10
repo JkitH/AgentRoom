@@ -4,7 +4,7 @@ A skill is a folder with a SKILL.md (YAML frontmatter with `name` and `descripti
 looks for them in its own place:
 
   Claude   ~/.claude/skills/<name>/
-  Gemini   ~/.gemini/config/skills/<name>/          (agy's global customization root)
+  Antigravity   ~/.gemini/config/skills/<name>/          (agy's global customization root)
   Hermes   ~/.hermes/skills/<category>/<name>/
 
 The laptop's service (server/agentroom.py) and the host's gate (remote/host_gate.py) both use this file,

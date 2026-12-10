@@ -2,7 +2,7 @@
 // and shows its page. Running the service under the app (not launchd) is what lets macOS
 // grant it, and the agents it starts, access to ~/Documents (projects live in
 // ~/Documents/GitHub). The app also adds what a web page can't: a folder picker, Finder
-// reveal, and opening Terminal for the one-time Claude / Gemini logins.
+// reveal, and opening Terminal for the one-time Claude / Antigravity logins.
 // Closing the window keeps the service running; ⌘Q stops it.
 // Native extras: a notification when an agent finishes while you're elsewhere, an unread count on
 // the Dock icon, a menu-bar icon that shows who is working (its menu jumps to a project), the same
@@ -41,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     var unseen = 0              // replies that came in while AgentRoom wasn't the front app
     var viewingPid: String?     // the project the page shows (the page tells us)
     var projectsSnapshot: [[String: Any]] = []
-    var agentNames: [String: String] = ["claude": "Claude", "hermes": "Hermes", "gemini": "Gemini", "codex": "Codex"]
+    var agentNames: [String: String] = ["claude": "Claude", "hermes": "Hermes", "gemini": "Antigravity", "codex": "Codex"]
     var statusItem: NSStatusItem?
     var pulse = false
 
@@ -102,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        web?.evaluateJavaScript("window.refreshClaudeOnReturn?.()")
+        web?.evaluateJavaScript("window.refreshClaudeOnReturn?.(); window.refreshHermes?.(); void 0")
         unseen = 0
         updateBadge()
         if let pid = viewingPid { clearNotifications(pid: pid) }
@@ -485,11 +485,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
             let localLogin: String
             switch cmd {
-            case "claude":
+            case "claude", "agy":
                 let data = ProcessInfo.processInfo.environment["AGENTROOM_DATA"]
                     ?? home.appendingPathComponent("Library/Application Support/AgentRoom").path
                 let helper = quoted(rootPath + "/server/agentroom.py")
-                localLogin = "AGENTROOM_DATA=\(quoted(data)) PATH=\(quoted(servicePath)) /usr/bin/python3 -B \(helper) --login-claude"
+                let action = cmd == "agy" ? "--login-antigravity" : "--login-claude"
+                localLogin = "AGENTROOM_DATA=\(quoted(data)) PATH=\(quoted(servicePath)) /usr/bin/python3 -B \(helper) \(action)"
             case "codex":
                 localLogin = "/usr/bin/python3 -B " + quoted(rootPath + "/server/codex_cli.py")
             default: localLogin = cmd

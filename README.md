@@ -6,7 +6,7 @@
 
 ## 繁體中文
 
-**一個專案資料夾＝一段對話。** Claude、Gemini、Hermes、Codex 等多個 AI agent 在同一段對話裡接力工作；
+**一個專案資料夾＝一段對話。** Claude、Antigravity、Hermes、Codex 等多個 AI agent 在同一段對話裡接力工作；
 換人時，新的 agent 會自動拿到「它不在時發生的事」，不用從頭講。
 
 目標：用一台低規的筆電或手機，遠端操作家裡／辦公室主機上的專案開發，讓多個 agent 交叉協作，
@@ -21,6 +21,14 @@
 3. **試跑第一則訊息。** 選一個已登入的 agent，送出「請執行 pwd」，確認回覆是剛選的專案路徑。
 
 Claude 和 Codex 登入後，在左側欄選模型與「推理強度」，下一則訊息就會使用新設定。用輸入框下方的 agent 按鈕讓另一個 agent 接手同一段對話。Codex 若顯示「未登入」，在 App 按「登入」，或在專案所在的 Mac 執行 `codex login`，完成後按「重新檢查」。已配對的 Mac mini 請在遠端資料夾選擇器按「重新配對」更新門衛。
+
+**本機有多個 Hermes 時**，開啟 Docker Desktop，在 AgentRoom 按「重新檢查」。選「這台 Mac」的專案後，輸入框下方會分別列出原生 Hermes 和 Docker Hermes。在側欄或輸入框下方點名稱就能切換，每個 Hermes 各自續接上次的對話。已有 `hermes-data` 資料卷和官方映像時，AgentRoom 會在送訊息時啟動容器，並掛入選取的專案。其他安裝方式請看[多個 Hermes 的設定](docs/USAGE.zh-TW.md#多個-hermes)。
+
+點 Hermes 旁的「暱稱」命名後，可在輸入框打 `@小紫 請檢查剛才的修改`，也可以請目前的 agent 把工作交給小紫。每個 Hermes 旁顯示它目前設定的模型；在 Hermes 更換後，回到視窗或按「重新檢查」即可更新。
+
+只想使用 Docker Hermes 時，按側欄原生 Hermes 旁的「解除綁定」。之後可展開「已解除綁定的 Hermes」重新綁定。要中斷整台 Mac mini 的連線，選「加入專案資料夾 → 解除遠端主機綁定」。原本的對話、SSH 金鑰授權和各 CLI 的登入都會保留。
+
+要自動交接，選 **Claude**，送出「請交給 Codex 修正這個問題並跑測試，完成後由你檢查」。同一段對話會依序顯示 Claude 的委派內容、Codex 的執行結果，以及 Claude 的驗收。途中按「停止」會結束這次交接。
 
 往後只要在筆電打開 AgentRoom.app 和瀏覽器書籤。關閉 App 視窗後仍可用瀏覽器操作，按 ⌘Q 才會停止服務。
 
@@ -44,7 +52,7 @@ Claude 和 Codex 登入後，在左側欄選模型與「推理強度」，下一
 
 ### 現有功能
 
-- 每個專案一段對話，Claude / Gemini / Hermes / Codex 隨時換手並自動交接
+- 每個專案一段對話，Claude / Antigravity / Hermes / Codex 隨時換手並自動交接
 - 選模型、思考強度；每則回覆標示是哪個模型
 - 附件：貼上截圖、拖曳檔案、iPhone HEIC 自動轉檔
 - Skills：從 GitHub／zip／資料夾安裝，輸入框打 `/` 叫出
@@ -53,14 +61,14 @@ Claude 和 Codex 登入後，在左側欄選模型與「推理強度」，下一
 - 兩台機器的名字可以自己取（左下角「機器名稱」）
 
 ### ⚠️ 安全提醒
-- Codex 使用 `workspace-write` 沙盒修改專案檔案。Claude、Gemini 和 Hermes 的指令免核准，可以在你的電腦上執行任何指令。只在你信任的專案使用。
+- Codex 使用 `workspace-write` 沙盒修改專案檔案。Claude、Antigravity 和使用舊版串流 CLI 的 Hermes 指令免核准，可以在你的電腦上執行任何指令。原生與 Docker 的 Hermes gateway 沿用各實例的核准設定。只在你信任的專案使用。
 - AgentRoom 只呼叫各家官方 CLI，使用你自己的帳號登入；請遵守各家服務條款，不要共用帳號或 token。
 
 ---
 
 ## English
 
-**One project folder = one conversation.** Several AI agents (Claude, Gemini, Hermes, Codex, …) take turns in the
+**One project folder = one conversation.** Several AI agents (Claude, Antigravity, Hermes, Codex, …) take turns in the
 same conversation; when you switch agents, the new one is handed what happened while it was away.
 
 Goal: drive development on a home/office host from a low-spec laptop or phone, with multiple agents
@@ -75,6 +83,14 @@ collaborating — simple enough for non-technical users.
 3. **Try a message.** Select a signed-in agent and send “Run pwd.” The reply should match the project folder you chose.
 
 Once signed in, choose a model and reasoning effort under Claude or Codex in the sidebar. The next message uses those settings. Use the agent buttons below the composer to hand the same conversation to another agent. If Codex needs a login, click **登入** in the app or run `codex login` on the Mac that holds the project, then click **重新檢查**. For a previously paired mini, use **重新配對** in the remote folder picker to update the gate.
+
+For multiple local Hermes agents, open Docker Desktop and click **重新檢查** (Recheck). In a **This Mac** project, select the native Hermes or a Docker instance in the sidebar or below the composer. Each resumes its own session. AgentRoom can reuse an existing `hermes-data` volume and the locally installed official image, mounting the selected project for each turn.
+
+Click **暱稱** beside a Hermes instance to give it a nickname. Start a message with `@nickname` to address it, or ask the current agent to hand it a task for review. Each Hermes model is read-only here. Change it in Hermes and return to AgentRoom or click **重新檢查** to refresh.
+
+To use only Docker Hermes, click **解除綁定** (Unbind) beside native Hermes. Expand **已解除綁定的 Hermes** to bind it again. To disconnect the Mac mini, choose **加入專案資料夾 → 解除遠端主機綁定**. Chat history, SSH key authorization and CLI sign-ins are preserved.
+
+For an automatic handoff, select **Claude** and send “Delegate this fix and its tests to Codex, then review the result.” The assignment, Codex’s work and Claude’s review appear in the same conversation. **Stop** ends the handoff at its current step.
 
 For daily use, open AgentRoom.app on the laptop and use your browser bookmark. You can close the app window. Quitting the app with ⌘Q stops the service.
 
@@ -96,7 +112,7 @@ For daily use, open AgentRoom.app on the laptop and use your browser bookmark. Y
 
 ### Features today
 
-- One conversation per project; hand off between Claude / Gemini / Hermes / Codex at any time
+- One conversation per project; hand off between Claude / Antigravity / Hermes / Codex at any time
 - Pick model and reasoning effort; each reply shows which model answered
 - Attachments: paste screenshots, drag files, HEIC auto-conversion
 - Skills: install from GitHub / zip / folders, invoke with `/`
@@ -105,7 +121,7 @@ For daily use, open AgentRoom.app on the laptop and use your browser bookmark. Y
 - Name the two machines whatever you like ("機器名稱" at the bottom left)
 
 ### ⚠️ Security
-- Codex runs with the `workspace-write` sandbox. Claude, Gemini and Hermes run with **all approvals off** and can run any command on your machine. Use only on projects you trust.
+- Codex runs with the `workspace-write` sandbox. Claude, Antigravity and the legacy Hermes CLI run with **all approvals off** and can run any command on your machine. Native and Docker Hermes gateways use their own approval settings. Use only on projects you trust.
 - AgentRoom only calls each vendor's official CLI with your own login. Follow each vendor's terms; don't share accounts or tokens.
 
 ## License

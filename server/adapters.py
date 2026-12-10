@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import claude_cli
 import codex_cli
+import handoff
 
 import base64
 import json
@@ -17,13 +18,13 @@ import re
 AGENTS = {
     "claude": {"name": "Claude", "color": "#E08262"},
     "hermes": {"name": "Hermes", "color": "#9B82F3"},
-    "gemini": {"name": "Gemini", "color": "#E5A23C"},
+    "gemini": {"name": "Antigravity", "color": "#E5A23C"},
     "codex": {"name": "Codex", "color": "#71C9B2"},
 }
 ORDER = list(AGENTS)
 
 # The user wants nothing blocked (2026-12-05). Claude and Hermes run with approvals off; agy has
-# no known "allow everything" switch here, so Gemini gets every everyday command, shells included.
+# no known "allow everything" switch here, so Antigravity gets every everyday command, shells included.
 # Keep this list identical to the one in remote/host_gate.py.
 ALLOWED_COMMANDS = ["ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "tree", "diff", "cmp",
                     "ps", "pgrep", "pkill", "kill", "lsof", "which", "stat", "file", "du", "df", "find",
@@ -32,12 +33,12 @@ ALLOWED_COMMANDS = ["ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "tre
                     "python3", "python", "pip3", "pip", "uv", "node", "npm", "npx", "swift", "swiftc", "make",
                     "sqlite3", "curl", "ssh", "scp", "rsync", "open", "osascript", "launchctl", "docker",
                     "git", "gh", "bash", "sh", "zsh"]
-# How hard Claude and Gemini think (low|medium|high|xhigh|max). The CLIs' headless default is lighter
+# How hard Claude and Antigravity think (low|medium|high|xhigh|max). The CLIs' headless default is lighter
 # than their own apps, which made AgentRoom answers quick but shallow. Override per agent: config "effort".
 DEFAULT_EFFORT = "high"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # How AgentRoom wants every agent to work. Claude gets it as part of its system prompt on every turn
-# (--append-system-prompt); Gemini and Hermes have no such switch, so the room's prompt carries it
+# (--append-system-prompt); Antigravity and Hermes have no such switch, so the room's prompt carries it
 # in full on a fresh session and as TURN_REMINDER on every later turn.
 # Keep WORK_STANDARD identical to the one in remote/host_gate.py.
 WORK_STANDARD = ("你在 AgentRoom 裡替使用者做正式工作，不是快問快答。用你在自己 App 裡的標準做事："
@@ -48,7 +49,7 @@ TURN_REMINDER = "（提醒：照你在自己 App 裡的標準完整做完——�
 # Antigravity's rule format: command(<binary and subcommand>); kept as a fallback to the skip switch
 GEMINI_ALLOW = [f"command({c})" for c in ALLOWED_COMMANDS]
 
-# Model choices shown in the app ("" = the CLI's own default). Gemini's list comes from `agy models`.
+# Model choices shown in the app ("" = the CLI's own default). Antigravity's list comes from `agy models`.
 CLAUDE_MODELS = [["", "預設"], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]]
 
 
@@ -77,6 +78,10 @@ class Acc:
         self._emit_tool = emit_tool
         self.session_id = None
         self.final = None
+        self.completed = False
+        self.handoff_requests = {}
+        self.handoff_rejected = False
+        self.delegation = None
         self.error = None
         self.text = ""
         self.streamed = False
@@ -108,8 +113,8 @@ class Acc:
 def claude_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     argv = [cfg.get("bin") or "claude", "-p",
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-            "--permission-mode", "bypassPermissions",  # the user wants nothing blocked (2026-12-05)
-            "--append-system-prompt", WORK_STANDARD]
+            "--permission-mode", "bypassPermissions"]  # the user wants nothing blocked (2026-12-05)
+    argv += handoff.flags(WORK_STANDARD, cfg.get("allow_handoff", False))
     argv += claude_cli.reasoning_flags(cfg.get("effort", DEFAULT_EFFORT), cfg.get("ultracode"))
     if cfg.get("model"):
         argv += ["--model", cfg["model"]]
@@ -131,11 +136,24 @@ def claude_parse(ev: dict, acc: Acc):
     elif t == "assistant":
         for b in (ev.get("message") or {}).get("content") or []:
             if b.get("type") == "tool_use":
-                acc.tool(b.get("name", "tool"), summarize_input(b.get("input")))
+                if b.get("name") == handoff.TOOL and not ev.get("parent_tool_use_id"):
+                    task = (b.get("input") or {}).get("task")
+                    if b.get("id") and handoff.valid_task(task):
+                        acc.handoff_requests[b["id"]] = task.strip()
+                    acc.tool("委派給 Codex", str(task or "")[:160])
+                else:
+                    acc.tool(b.get("name", "tool"), summarize_input(b.get("input")))
             elif b.get("type") == "text" and not acc.streamed:
                 acc.text_delta(b.get("text", ""))
     elif t == "user":
         for b in (ev.get("message") or {}).get("content") or []:
+            if isinstance(b, dict) and b.get("type") == "tool_result" and not ev.get("parent_tool_use_id"):
+                task = acc.handoff_requests.pop(b.get("tool_use_id"), None)
+                if task:
+                    if b.get("is_error"):
+                        acc.handoff_rejected = True
+                    elif acc.delegation is None:
+                        acc.delegation = task
             if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("is_error"):
                 c = b.get("content")
                 txt = c if isinstance(c, str) else json.dumps(c, ensure_ascii=False)
@@ -153,6 +171,7 @@ def claude_parse(ev: dict, acc: Acc):
                 acc.error = "Claude 還沒登入：請在終端機執行 claude，輸入 /login 用訂閱帳號登入。"
         else:
             acc.final = res or ""
+            acc.completed = True
 
 
 # ---------------------------------------------------------------- Hermes Agent
@@ -163,10 +182,6 @@ def hermes_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
         argv += ["--profile", cfg["profile"]]
     argv += ["chat", "--query-file", "-", "--oneshot", "--format", "stream-json",
              "--in", cwd, "--source", "tool"]
-    if cfg.get("model"):
-        argv += ["--model", cfg["model"]]
-        if cfg.get("provider"):
-            argv += ["--provider", cfg["provider"]]
     if session:
         argv += ["--resume", session]
     return argv, prompt
@@ -192,9 +207,7 @@ def b64(obj) -> str:
 
 
 def hermes_remote_cmd(cfg: dict, prompt: str, session: str | None, remote_cwd: str, run_id: str, data_dir):
-    model = cfg.get("model") or ""
-    req = {"cwd": remote_cwd, "session": session or "", "profile": cfg.get("profile") or "", "model": model,
-           "provider": (cfg.get("provider") or "") if model else "", "run_id": run_id}
+    req = {"cwd": remote_cwd, "session": session or "", "profile": cfg.get("profile") or "", "run_id": run_id}
     return ssh_base(cfg, data_dir) + ["chat " + b64(req)], prompt
 
 
@@ -219,9 +232,10 @@ def hermes_parse(ev: dict, acc: Acc):
                 acc.final = ev["text"]
         else:
             acc.final = ev.get("text") or ""
+            acc.completed = True
 
 
-# ---------------------------------------------------------------- Gemini (Antigravity CLI)
+# ---------------------------------------------------------------- Antigravity CLI
 
 def gemini_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     argv = [cfg.get("bin") or "agy", "--output-format", "stream-json", "--mode", "accept-edits",
@@ -279,14 +293,15 @@ def gemini_parse(ev: dict, acc: Acc):
             resp = body.get("response")
             if not resp and body.get("denied_actions"):
                 cmds = "、".join(f"「{c}」" for c in acc.denied[:3]) or "需要核准的動作"
-                acc.error = (f"Gemini 想執行 {cmds}，但這不在放行範圍內（背景模式沒辦法問你），"
+                acc.error = (f"Antigravity 想執行 {cmds}，但這不在放行範圍內（背景模式沒辦法問你），"
                              "所以它這一輪停在這裡。可以請它改用不需要執行指令的方式，或換 Claude / Hermes 處理。")
             elif status != "SUCCESS":
                 err = body.get("error")
-                acc.error = (err.get("message") if isinstance(err, dict) else err) or resp or f"Gemini 結束狀態 {status}"
+                acc.error = (err.get("message") if isinstance(err, dict) else err) or resp or f"Antigravity 結束狀態 {status}"
                 if resp:
                     acc.final = resp
             else:
+                acc.completed = True
                 acc.final = resp if resp is not None else acc.final
         elif kind == "error":
             acc.error = body.get("message") or json.dumps(body, ensure_ascii=False)[:400]
@@ -312,8 +327,9 @@ def gemini_parse(ev: dict, acc: Acc):
         res = ev.get("result") or ev.get("response") or ev.get("text")
         if ev.get("is_error") or ev.get("status") == "error" or (ev.get("error") and not res):
             err = ev.get("error")
-            acc.error = (err.get("message") if isinstance(err, dict) else err) or res or "Gemini 執行失敗"
+            acc.error = (err.get("message") if isinstance(err, dict) else err) or res or "Antigravity 執行失敗"
         else:
+            acc.completed = True
             acc.final = res if res is not None else acc.final
 
 
@@ -321,7 +337,7 @@ def gemini_raw(line: str, acc: Acc):
     low = line.lower()
     if ("authentication required" in low or "please sign in" in low
             or "authentication failed" in low or "authentication timed out" in low):
-        acc.error = "Gemini 還沒登入：請在終端機執行 agy，用你的 Google 帳號登入一次。"
+        acc.error = "Antigravity 還沒登入：請在終端機執行 agy，用你的 Google 帳號登入一次。"
         acc.fatal = True
 
 
@@ -360,6 +376,7 @@ def codex_parse(ev: dict, acc: Acc):
         # The CLI also emits error events for recoverable retries. A completed turn clears them.
         acc.error = ev.get("message") or "Codex 執行失敗"
     elif kind == "turn.completed":
+        acc.completed = True
         acc.error = None
     elif kind in ("item.started", "item.completed"):
         item = ev.get("item") or {}

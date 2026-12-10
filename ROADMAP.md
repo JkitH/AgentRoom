@@ -38,7 +38,7 @@
 - [x] 舊專案沿用原 ID、對話及原有的 Hermes 執行位置。
 
 ### A2. 多 agent 交叉對話
-- [ ] 一則訊息可勾選多個 agent 同時回答（例如 `@claude @gemini`），回覆並排或依序顯示，可各自停止
+- [ ] 一則訊息可勾選多個 agent 同時回答（例如 `@claude @antigravity`），回覆並排或依序顯示，可各自停止
 - [ ] 並行時每個 agent 自動開自己的 git worktree（分支 `agentroom/<agent>-<時間>`），單獨一個 agent 時直接在專案裡改
 - [ ] 做完後畫面列出各 agent 的變更（檔案清單＋差異），使用者按「合併」；沒衝突自動合併，有衝突可請某個 agent 處理衝突
 - [ ] 合併或放棄後自動清掉 worktree 與分支；放棄的變更先留備份
@@ -47,7 +47,7 @@
 - [ ] 防無限來回：每則使用者訊息最多 N 次自動交棒（預設 3），使用者隨時可停止全部
 
 ### B. Agent 接入
-- [ ] Adapter 介面抽象化：內建 Claude Code、Gemini（agy）、Hermes 改寫成同一套介面
+- [ ] Adapter 介面抽象化：內建 Claude Code、Antigravity（agy）、Hermes 改寫成同一套介面
 - [ ] ACP client：可接 Gemini CLI、Codex、OpenCode、Goose 等支援 ACP 的 agent
 - [ ] 自訂 CLI：設定檔描述指令、參數、輸出格式（純文字／JSON 事件流）
 - [ ] 介面上「新增 agent」：從清單挑、自動偵測主機上已安裝的 CLI

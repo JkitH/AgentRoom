@@ -1,9 +1,9 @@
 #!/bin/zsh
 # Run ON HOST_SSH over a normal ssh login (your own password), started by AgentRoom's 「登入」 button on the host's line:
-#   ssh -t you@host '~/.agentroom-remote/login.sh claude|gemini'
+#   ssh -t you@host '~/.agentroom-remote/login.sh antigravity'
 # AgentRoom reaches the host's agents through SSH, where macOS keeps the login keychain locked, so the
 # logins must be ones an SSH session can read: Claude gets a long-lived subscription token
-# (`claude setup-token`) that the gate hands to it; Gemini (agy) falls back to its own token file.
+# (`claude setup-token`) that the gate hands to it; Antigravity (agy) falls back to its own token file.
 set -u
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 BASE=~/.agentroom-remote
@@ -37,14 +37,14 @@ case "${1:-}" in
   codex)
     exec /usr/bin/python3 -B "$BASE/codex_cli.py" --device-auth
     ;;
-  gemini)
-    echo "在主機上登入 Gemini：照畫面用你的 Google 帳號登入。"
+  antigravity|gemini)
+    echo "在主機上登入 Antigravity：照畫面用你的 Google 帳號登入。"
     echo "登入完成、看到輸入框後，輸入 /quit 離開，再回 AgentRoom 按「重新檢查」。"
     echo
     cd ~ && agy
     ;;
   *)
-    echo "usage: login.sh claude|gemini|codex"
+    echo "usage: login.sh claude|antigravity|codex"
     exit 2
     ;;
 esac
