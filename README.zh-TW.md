@@ -36,10 +36,13 @@ AgentRoom 讓 Claude Code、Codex、Antigravity 和 Hermes 在同一個專案裡
 
 | Agent | 可以怎麼調整 |
 | --- | --- |
-| Claude Code、Codex | 在側欄選模型，再選該模型支援的推理強度。下一則訊息就會套用。 |
+| Claude Code、Codex | 把滑鼠移到側欄的 agent 上，就能選模型，再選該模型支援的推理強度。下一則訊息就會套用。 |
 | Antigravity | 可選擇 Google 的 `agy` CLI 提供的 Gemini 模型。即使已安裝 Antigravity 桌面版，AgentRoom 仍需要這個 CLI。 |
 | Hermes | 原生安裝和 Docker 實例可以並列。幫每個實例取暱稱後，輸入 `@暱稱` 就能點名。模型在 Hermes 裡更換，切回 AgentRoom 或按「重新檢查」即可看到新模型。 |
 
+- **一眼看狀態。** 側欄每個 agent 只顯示一顆狀態燈：綠燈是可用，黃燈是檢查中，紅燈是未安裝、未登入或連不上，旁邊用一個短詞說明原因。滑鼠移上去可以快速切換模型與推理強度，也能切換目前專案使用的 Hermes 身分。
+- **設定頁。** 按側欄下方的齒輪，進入整頁設定，每個選項都有白話說明：逐一開關 agent（關閉的 agent 會從側欄消失，也不能收到訊息）、分機器設定模型、推理強度和 CLI 路徑、幫 Hermes 實例取暱稱或解除綁定、修改兩台機器的名稱與 SSH 配對、編輯 `path_map` 同步資料夾和 `extra_hosts`、調整久無輸出逾時、同步等待與交接字數上限，以及切換介面語言、預覽自動重新整理和原始輸出除錯紀錄。
+- **兩台機器上的 Hermes。** 標成「筆電」的專案使用筆電自己的 Hermes，Mac mini 上的專案使用 mini 的 Hermes。設定頁會分開顯示兩台機器各自的 Hermes 狀態，所以筆電上的「未安裝」不會和 mini 上正常的 Hermes 混在一起。
 - **使用多個 Hermes。** 開啟 Docker Desktop，再按「重新檢查」。使用既有容器時，把專案資料夾掛入容器，讓 Hermes 能修改檔案。已有 `hermes-data` 資料卷和官方映像時也可直接使用。每個實例會分別記住自己的工作階段。
 - **移除單一 Hermes。** 先在側欄解除綁定，再展開「已解除綁定的 Hermes」。選「重新綁定」可繼續使用，選「永久刪除」會從 AgentRoom 移除這筆記錄，重新檢查或重開 App 都會略過它。Hermes 安裝、Docker 資料和原有對話都會保留。
 - **中斷 Mac mini 連線。** 從「加入專案資料夾」選「解除遠端主機綁定」。專案對話、主機原有的 SSH 金鑰授權和 Claude Code、Codex 等 CLI 的登入狀態都會保留。

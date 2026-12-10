@@ -22,10 +22,23 @@ let agentOrder = ORDER;
 let localHermes = [];
 let unboundHermes = {};
 let unavailableHermes = new Set();
+/* Hermes can live on two machines. This says which one a status is about and how the other one is doing. */
+function hermesLocalHint(h) {
+  const loc = (h && h.local) || {};
+  const why = loc.state === "missing" ? `${LN} 沒有安裝 Hermes` : (loc.hint || `${LN} 上的 Hermes 目前不能用`);
+  return h && h.state === "ok" && HOST_SSH
+    ? `${why}，所以標成「${LN}」的專案不能用 Hermes。${HN} 上的 Hermes 是正常的，用 ${HN} 的專案就能用。`
+    : why;
+}
+
 function selectAgentStatuses() {
-  AG = cur?.host === "local" && allAgents.hermes.local ? { ...allAgents, hermes: allAgents.hermes.local } : allAgents;
-  ORDER = agentOrder.slice();
-  if (localHermes.length && !onHost()) {
+  AG = cur?.host === "local" && allAgents.hermes?.local ? { ...allAgents, hermes: allAgents.hermes.local } : allAgents;
+  if (cur?.host === "local" && allAgents.hermes?.local && allAgents.hermes.local.state !== "ok") {
+    AG = { ...AG, hermes: { ...AG.hermes, hint: hermesLocalHint(allAgents.hermes) } };
+  }
+  const hermesEnabled = allAgents.hermes?.enabled !== false;
+  ORDER = agentOrder.filter(a => allAgents[a]?.enabled !== false);
+  if (hermesEnabled && localHermes.length && !onHost()) {
     AG = { ...AG };
     if (cur?.host === "local" || !HOST_SSH) AG.hermes = { ...AG.hermes, name: "Hermes · 原生" };
     const keys = [];
@@ -42,22 +55,28 @@ function selectAgentStatuses() {
   AG = { ...AG, hermes: { ...hermes, nickname, nickname_key: profile?.nickname_key || hermes.nickname_key,
     model: profile ? profile.model : hermes.model, name: nickname || hermes.name } };
   const wrongHost = cur?.ssh_target && cur.ssh_target !== HOST_SSH;
-  if (unavailableHermes.has(AG.hermes.nickname_key) || wrongHost || (onHost() && !HOST_SSH)) {
+  if (!hermesEnabled || unavailableHermes.has(AG.hermes.nickname_key) || wrongHost || (onHost() && !HOST_SSH)) {
     ORDER = ORDER.filter(a => a !== "hermes");
   }
   if ((selected === "hermes" && !ORDER.includes("hermes")) ||
-      (selected.startsWith("hermes:") && unavailableHermes.has("instance:" + selected.slice(7)))) {
-    selected = ORDER.find(a => AG[a]?.instance && AG[a].state === "ok") || "claude";
-    store.set("agent", selected);
+      (selected.startsWith("hermes:") && (!hermesEnabled || unavailableHermes.has("instance:" + selected.slice(7))))) {
+    selected = ORDER.find(a => AG[a]?.instance && AG[a].state === "ok") || ORDER.find(a => AG[a]?.state === "ok") || ORDER[0] || "";
+    if (selected) store.set("agent", selected);
   }
-  if (!AG[selected] && selected.startsWith("hermes:")) {
-    if (onHost()) selected = ORDER.includes("hermes") ? "hermes" : "claude";
+  if (selected && !AG[selected] && selected.startsWith("hermes:") && hermesEnabled) {
+    if (onHost()) selected = ORDER.includes("hermes") ? "hermes" : (ORDER[0] || "");
     else {
       const missing = selected.slice(7);
       AG = { ...AG, [selected]: { instance: missing, name: store.get("hermesName", "Hermes · " + missing),
         color: AG.hermes.color, state: "off", hint: "請重新檢查這個 Hermes 是否可用" } };
       ORDER = [...ORDER, selected];
     }
+  }
+  if (ORDER.length && !ORDER.includes(selected)) {
+    selected = ORDER.find(a => AG[a]?.state === "ok") || ORDER[0];
+    store.set("agent", selected);
+  } else if (!ORDER.length) {
+    selected = "";
   }
   if (onHost()) {
     AG = { ...AG };
@@ -294,6 +313,12 @@ function renderSwitch() {
     $("#input").placeholder = "重新配對這個專案的主機後即可繼續對話";
     return;
   }
+  if (!ORDER.length) {
+    sw.innerHTML = '<span class="sw-empty">所有 agent 已停用</span>';
+    $("#composer").style.setProperty("--c", "#888");
+    $("#input").placeholder = running ? `${speaker(running)} 正在工作…` : "請先到設定開啟至少一個 agent";
+    return;
+  }
   sw.innerHTML = ORDER.map((a, i) => {
     const st = stateOf(a);
     const issue = {login: "未登入", missing: "未安裝", cli_missing: "缺少 CLI", off: "關閉", error: "連不上"}[st];
@@ -322,7 +347,7 @@ function renderComposer() {
   renderSwitch();
   const btn = $("#sendBtn");
   if (running) { btn.innerHTML = `停止<span class="who"> ${esc(speaker(running))}</span>`; btn.classList.add("stop"); btn.disabled = false; btn.style.setProperty("--c", color(running.agent)); }
-  else { btn.textContent = "送出"; btn.classList.remove("stop"); btn.style.removeProperty("--c"); btn.disabled = hostOffline(cur) || (!$("#input").value.trim() && !pending.some((p) => p.status === "ok")); }
+  else { btn.textContent = "送出"; btn.classList.remove("stop"); btn.style.removeProperty("--c"); btn.disabled = !selected || hostOffline(cur) || (!$("#input").value.trim() && !pending.some((p) => p.status === "ok")); }
 }
 
 /* ------------------------------------------------------------ attachments */
@@ -411,6 +436,7 @@ function renderProjects() {
   });
 }
 
+const GEAR_SVG = `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M13.2 9.4a1.1 1.1 0 0 0 .22 1.21l.04.04a1.33 1.33 0 1 1-1.88 1.88l-.04-.04a1.1 1.1 0 0 0-1.21-.22 1.1 1.1 0 0 0-.67 1.01v.12a1.33 1.33 0 1 1-2.66 0v-.06a1.1 1.1 0 0 0-.72-1.01 1.1 1.1 0 0 0-1.21.22l-.04.04a1.33 1.33 0 1 1-1.88-1.88l.04-.04a1.1 1.1 0 0 0 .22-1.21 1.1 1.1 0 0 0-1.01-.67h-.12a1.33 1.33 0 1 1 0-2.66h.06a1.1 1.1 0 0 0 1.01-.72 1.1 1.1 0 0 0-.22-1.21l-.04-.04a1.33 1.33 0 1 1 1.88-1.88l.04.04a1.1 1.1 0 0 0 1.21.22h.05a1.1 1.1 0 0 0 .67-1.01v-.12a1.33 1.33 0 1 1 2.66 0v.06a1.1 1.1 0 0 0 .67 1.01 1.1 1.1 0 0 0 1.21-.22l.04-.04a1.33 1.33 0 1 1 1.88 1.88l-.04.04a1.1 1.1 0 0 0-.22 1.21v.05a1.1 1.1 0 0 0 1.01.67h.12a1.33 1.33 0 1 1 0 2.66h-.06a1.1 1.1 0 0 0-1.01.67z"/></svg>`;
 const CHEV_SVG = `<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4.5 6 2l2.5 2.5M3.5 7.5 6 10l2.5-2.5"/></svg>`;
 const CHK_SVG = `<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 6.4 4.8 9l5-5.8"/></svg>`;
 let menuState = null;
@@ -425,8 +451,8 @@ function closeModelMenu(refocus = false) {
   menuState = null;
 }
 
-function modelOptionsOf(a) {
-  const s = AG[a];
+function modelOptionsOf(a, sOverride) {
+  const s = sOverride || AG[a];
   if (!s || !s.models) return [];
   const curId = s.model || "";
   return s.models.some(([id]) => id === curId) ? s.models : s.models.concat([[curId, curId]]);
@@ -442,19 +468,33 @@ function setMenuActive(idx) {
   items[n].scrollIntoView({ block: "nearest" });
 }
 
-async function chooseModel(a, val, lab) {
-  const curId = (AG[a] && AG[a].model) || "";
-  closeModelMenu(true);
+async function setAgentModel(a, val, lab, hostMode) {
+  const host = hostMode || (onHost() ? "host" : "local");
+  const curId = (host === "host" && AG[a]?.host ? AG[a].host.model : AG[a]?.model) || "";
   if (val === curId) return;
   try {
-    const j = await api(`/agents/${a}/model`, { method: "POST", body: { model: val, host: onHost() ? "host" : "local" } });
+    const j = await api(`/agents/${a}/model`, { method: "POST", body: { model: val, host } });
     showAgentStatus(j);
     toast(`${aname(a)} 改用 ${lab}`);
   } catch (e) { toast(e.message); renderAgentStatus(); }
 }
 
-function openModelMenu(a, btn) {
-  openMenu(a, btn, modelOptionsOf(a), (AG[a] && AG[a].model) || "", (id, lab) => chooseModel(a, id, lab), color(a));
+async function setAgentReasoning(a, setting, id, hostMode, sOverride) {
+  const host = hostMode || (onHost() ? "host" : "local");
+  const s = sOverride || (host === "host" && AG[a]?.host ? AG[a].host : AG[a]);
+  if (!s) return;
+  const current = reasoningOption(s, setting);
+  if (id === current) return;
+  const value = setting === "ultracode" ? (id === "" ? null : id === "on") : id;
+  try {
+    showAgentStatus(await api(`/agents/${a}/${setting}`, { method: "POST", body: { host, model: s.model, [setting]: value } }));
+    toast(`${aname(a)} 設定已更新`);
+  } catch (e) { toast(e.message); loadAgents(false); }
+}
+
+async function chooseModel(a, val, lab) {
+  closeModelMenu(true);
+  await setAgentModel(a, val, lab);
 }
 
 const effortNames = { none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max", ultra: "Ultra" };
@@ -465,25 +505,7 @@ function reasoningOption(s, setting) {
 }
 function reasoningOptions(s, setting) {
   if (setting === "ultracode") return ultraOptions;
-  return [["", "跟隨 CLI"], ...s.efforts.map(id => [id, id === "xhigh" && s.name === "Claude" ? "Extra" : effortNames[id] || id])];
-}
-function reasoningButton(a, s, setting, label) {
-  const id = reasoningOption(s, setting);
-  const value = reasoningOptions(s, setting).find(item => item[0] === id)?.[1] || id;
-  return `<button type="button" class="model model-btn" data-agent="${a}" data-reasoning="${setting}" aria-label="${esc(s.name)} ${label} · ${esc(value)}" aria-haspopup="listbox" aria-expanded="false"><span class="mlab">${label} · ${esc(value)}</span>${CHEV_SVG}</button>`;
-}
-function openReasoningMenu(btn) {
-  const { agent, reasoning } = btn.dataset;
-  const s = AG[agent], host = onHost() ? "host" : "local";
-  const current = reasoningOption(s, reasoning);
-  openMenu(agent + reasoning, btn, reasoningOptions(s, reasoning), current, async (id) => {
-    closeModelMenu(true);
-    if (id === current) return;
-    const value = reasoning === "ultracode" ? (id === "" ? null : id === "on") : id;
-    try {
-      showAgentStatus(await api(`/agents/${agent}/${reasoning}`, { method: "POST", body: { host, model: s.model, [reasoning]: value } }));
-    } catch (e) { toast(e.message); loadAgents(false); }
-  }, color(agent));
+  return [["", "跟隨 CLI"], ...(s.efforts || []).map(id => [id, id === "xhigh" && s.name === "Claude" ? "Extra" : effortNames[id] || id])];
 }
 
 /* Hermes agents (profiles): [id, name, second line, model]. Each profile is its own agent with its own
@@ -498,7 +520,7 @@ function agentName(id, label) {
 function profileOpts() {
   const ps = (AG.hermes && AG.hermes.profiles) || [];
   return ps.map((x) => {
-    return [x.id, x.nickname || agentName(x.id, x.label), x.description || ""];
+    return [x.id, x.nickname || agentName(x.id, x.label), x.description || "", x.model || ""];
   });
 }
 
@@ -517,173 +539,702 @@ async function chooseProfile(id, lab) {
   } catch (e) { toast(e.message); renderAgentStatus(); }
 }
 
-/* opts: [id, label, optional second line]; onPick(id, label) */
-function openMenu(key, btn, opts, curId, onPick, c) {
-  if (menuState && menuState.key === key) { closeModelMenu(true); return; }
-  closeModelMenu();
-  if (!opts.length) return;
-  const menu = $("#modelMenu");
-  menu.style.setProperty("--c", c);
-  menu.innerHTML = opts.map(([id, lab, sub], i) => {
-    const on = id === curId;
-    const two = sub ? `<span class="txt two"><span>${esc(lab)}</span><small>${esc(sub)}</small></span>` : `<span class="txt">${esc(lab)}</span>`;
-    return `<button type="button" class="mopt${on ? " on" : ""}${sub ? " tall" : ""}" role="option" aria-selected="${on}" data-i="${i}" title="${esc(sub ? lab + "：" + sub : lab)}"><span class="chk">${on ? CHK_SVG : ""}</span>${two}</button>`;
-  }).join("");
-  menu.hidden = false;
-  btn.classList.add("open");
-  btn.setAttribute("aria-expanded", "true");
+const STATE_LABELS = { ok: "可用", login: "未登入", missing: "未安裝", cli_missing: "缺少 CLI", off: "已關閉", checking: "檢查中", error: "連不上" };
+const statusLight = (st) => st === "ok" ? "ok" : st === "checking" ? "chk" : "bad";
 
-  const r = btn.getBoundingClientRect();
-  const mw = Math.max(menu.offsetWidth, Math.min(260, r.width + 24));
-  menu.style.minWidth = `${Math.round(Math.max(196, r.width))}px`;
-  const mh = menu.offsetHeight;
-  const spaceBelow = window.innerHeight - r.bottom - 10;
-  const top = spaceBelow >= mh ? r.bottom + 5 : Math.max(8, r.top - mh - 5);
-  const left = Math.max(8, Math.min(r.left, window.innerWidth - Math.max(mw, menu.offsetWidth) - 8));
-  menu.style.top = `${Math.round(top)}px`;
-  menu.style.left = `${Math.round(left)}px`;
+function agentDisplayData(a) {
+  const hostAgent = onHost() && a !== "hermes";
+  const s = hostAgent ? { ...AG[a], state: stateOf(a), hint: AG[a].host?.hint || "", where: HN } : AG[a];
+  return { s, hostAgent, isHermes: a === "hermes" || !!s.instance };
+}
 
-  const initIdx = Math.max(0, opts.findIndex(([id]) => id === curId));
-  menuState = { key, btn, opts, idx: initIdx, onPick };
-  setMenuActive(initIdx);
+/* Hover quick-switch popover next to the left sidebar */
+const popState = { agent: null, row: null, timer: null, pinned: false };
 
-  menu.querySelectorAll(".mopt").forEach((el) => {
-    const i = Number(el.dataset.i);
-    el.onmouseenter = () => setMenuActive(i);
-    el.onclick = () => onPick(opts[i][0], opts[i][1]);
+function cancelPopoverClose() {
+  if (popState.timer) { clearTimeout(popState.timer); popState.timer = null; }
+}
+
+function schedulePopoverClose() {
+  if (popState.pinned) return;
+  cancelPopoverClose();
+  popState.timer = setTimeout(() => closeAgentPopover(), 210);
+}
+
+function closeAgentPopover() {
+  cancelPopoverClose();
+  const pop = $("#agentPopover");
+  if (!pop || (pop.hidden && !popState.agent)) return;
+  pop.hidden = true;
+  pop.innerHTML = "";
+  document.querySelectorAll(".ag.pop-open").forEach((el) => el.classList.remove("pop-open"));
+  document.querySelectorAll(".ag-hit[aria-expanded='true']").forEach((el) => el.setAttribute("aria-expanded", "false"));
+  popState.agent = null;
+  popState.row = null;
+  popState.pinned = false;
+}
+
+function positionAgentPopover(row) {
+  const pop = $("#agentPopover");
+  if (!pop || !row) return;
+  const r = row.getBoundingClientRect();
+  const side = $("#side").getBoundingClientRect();
+  const pw = pop.offsetWidth || 280;
+  const ph = pop.offsetHeight || 220;
+  let left = side.right + 6;
+  if (left + pw > window.innerWidth - 10) {
+    left = Math.max(10, Math.min(r.left, window.innerWidth - pw - 10));
+  }
+  const top = Math.max(10, Math.min(r.top - 6, window.innerHeight - ph - 10));
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
+function renderAgentPopoverContent(a) {
+  const pop = $("#agentPopover");
+  if (!pop || !AG[a]) return closeAgentPopover();
+  const { s, hostAgent, isHermes } = agentDisplayData(a);
+  const bad = s.state && s.state !== "ok";
+  const light = statusLight(s.state);
+  const stLab = STATE_LABELS[s.state] || "連不上";
+  const act = s.state === "login"
+    ? `<button type="button" class="ag-act" ${hostAgent ? "data-pop-host-login" : "data-pop-login"}="${esc(a)}">登入</button>` : "";
+
+  let body = "";
+  if (bad && s.hint) {
+    body += `<div class="pop-hint">${esc(s.hint)}</div>`;
+  }
+  if (s.state === "ok") {
+    if (isHermes) {
+      body += `<div class="pop-sec"><div class="pop-lab"><span>目前模型</span><button type="button" class="pop-mini" data-pop-refresh-hermes title="重新讀取 Hermes 模型">↻</button></div>` +
+        `<div class="pop-model-val">${esc(s.model || "讀不到模型設定")}</div></div>`;
+      const profs = a === "hermes" ? profileOpts() : [];
+      if (profs.length > 1) {
+        body += `<div class="pop-sec"><div class="pop-lab"><span>此專案使用的身分</span></div><div class="pop-list">` +
+          profs.map(([id, lab, desc, mod]) => {
+            const on = id === hermesProfile;
+            const sub = [mod, desc].filter(Boolean).join(" · ");
+            return `<button type="button" class="pop-opt${on ? " on" : ""}" data-pop-profile="${esc(id)}" data-pop-label="${esc(lab)}">` +
+              `<span class="chk">${on ? CHK_SVG : ""}</span><span class="txt two"><span>${esc(lab)}</span>${sub ? `<small>${esc(sub)}</small>` : ""}</span></button>`;
+          }).join("") + `</div></div>`;
+      }
+      if (cur) {
+        body += `<div class="pop-actions">` +
+          (selected === a ? `<span class="pop-picked">目前對話已選用</span>`
+            : `<button type="button" class="pop-btn primary-soft" data-pop-pick="${esc(a)}">以此 Hermes 回答</button>`) +
+          (s.nickname_key ? `<button type="button" class="pop-btn" data-pop-rename="${esc(a)}">編輯暱稱</button>` : "") +
+          `</div>`;
+      }
+    } else {
+      const opts = modelOptionsOf(a, s);
+      if (opts.length > 1 || (a === "codex" && s.model)) {
+        const curId = s.model || "";
+        const curLab = (opts.find(([id]) => id === curId) || opts[0])[1];
+        body += `<div class="pop-sec"><div class="pop-lab"><span>模型</span><small>${esc(curLab)}</small></div><div class="pop-list">` +
+          opts.map(([id, lab]) => {
+            const on = id === curId;
+            return `<button type="button" class="pop-opt${on ? " on" : ""}" data-pop-model="${esc(id)}" data-pop-label="${esc(lab)}">` +
+              `<span class="chk">${on ? CHK_SVG : ""}</span><span class="txt">${esc(lab)}</span></button>`;
+          }).join("") + `</div></div>`;
+      } else if (a === "codex") {
+        body += `<div class="pop-note">${esc(s.hint || "使用 CLI 預設。讀不到模型清單時可按「重新檢查」。")}</div>`;
+      }
+      if (s.efforts?.length) {
+        const curEff = reasoningOption(s, "effort");
+        body += `<div class="pop-sec"><div class="pop-lab"><span>推理強度</span></div><div class="pop-pills">` +
+          reasoningOptions(s, "effort").map(([id, lab]) =>
+            `<button type="button" class="pop-pill${id === curEff ? " on" : ""}" data-pop-effort="${esc(id)}">${esc(lab)}</button>`
+          ).join("") + `</div></div>`;
+      }
+      if (s.supports_ultracode) {
+        const curUlt = reasoningOption(s, "ultracode");
+        body += `<div class="pop-sec"><div class="pop-lab"><span>Ultracode</span></div><div class="pop-pills">` +
+          ultraOptions.map(([id, lab]) =>
+            `<button type="button" class="pop-pill${id === curUlt ? " on" : ""}" data-pop-ultra="${esc(id)}">${esc(lab)}</button>`
+          ).join("") + `</div></div>`;
+      }
+    }
+  }
+
+  if (!hostAgent && cur?.host !== "local" && HOST_SSH && a !== "hermes" && s.host && s.host.state !== "ok") {
+    const ns = s.host.state;
+    const nl = { login: "未登入", missing: "未安裝", cli_missing: "已安裝桌面版，缺少 CLI", error: "查不到" }[ns] || "檢查中";
+    const nact = ns === "login" ? `<button type="button" class="ag-act" data-pop-host-login="${esc(a)}">登入</button>` : "";
+    body += `<div class="pop-host-warn"><span>${esc(HN)} 上${esc(nl)}</span>${nact}</div>`;
+  }
+  if (hostAgent && a === "claude" && s.state === "ok" && s.host?.can_delegate === false) {
+    body += `<div class="pop-note">要自動派工，請在遠端資料夾選擇器按「重新配對」。</div>`;
+  }
+
+  pop.style.setProperty("--c", s.color);
+  pop.innerHTML =
+    `<div class="pop-head"><i class="ag-dot ${light}" aria-hidden="true"></i><b>${esc(s.name)}</b>` +
+    (s.where ? `<span class="where">${esc(s.where)}</span>` : "") +
+    `<span class="pop-st ${light}">${esc(stLab)}</span>${act}</div>` +
+    body +
+    `<div class="pop-foot"><button type="button" class="pop-more" data-pop-settings="${esc(a)}">前往完整設定（開關與詳細配置）→</button></div>`;
+
+  pop.querySelector("[data-pop-login]")?.addEventListener("click", () => { closeAgentPopover(); login(a); });
+  pop.querySelectorAll("[data-pop-host-login]").forEach((b) => b.addEventListener("click", () => { closeAgentPopover(); login(a, true); }));
+  pop.querySelector("[data-pop-refresh-hermes]")?.addEventListener("click", () => { refreshHermes(); });
+  pop.querySelectorAll("[data-pop-model]").forEach((b) => b.addEventListener("click", () => setAgentModel(a, b.dataset.popModel, b.dataset.popLabel)));
+  pop.querySelectorAll("[data-pop-effort]").forEach((b) => b.addEventListener("click", () => setAgentReasoning(a, "effort", b.dataset.popEffort)));
+  pop.querySelectorAll("[data-pop-ultra]").forEach((b) => b.addEventListener("click", () => setAgentReasoning(a, "ultracode", b.dataset.popUltra)));
+  pop.querySelectorAll("[data-pop-profile]").forEach((b) => b.addEventListener("click", () => chooseProfile(b.dataset.popProfile, b.dataset.popLabel)));
+  pop.querySelector("[data-pop-pick]")?.addEventListener("click", () => { pick(a); renderAgentPopoverContent(a); });
+  pop.querySelector("[data-pop-rename]")?.addEventListener("click", () => renameHermesPrompt(a));
+  pop.querySelector("[data-pop-settings]")?.addEventListener("click", () => {
+    const base = a.startsWith("hermes:") ? "hermes" : a;
+    closeAgentPopover();
+    openSettings("sp-agent-" + base);
   });
 }
 
+function openAgentPopover(a, row, pinned = false) {
+  cancelPopoverClose();
+  if (!AG[a] || !row) return;
+  const pop = $("#agentPopover");
+  document.querySelectorAll(".ag.pop-open").forEach((el) => el.classList.remove("pop-open"));
+  document.querySelectorAll(".ag-hit[aria-expanded='true']").forEach((el) => el.setAttribute("aria-expanded", "false"));
+  popState.agent = a;
+  popState.row = row;
+  popState.pinned = popState.pinned && popState.agent === a ? true : pinned;
+  row.classList.add("pop-open");
+  row.querySelector(".ag-hit")?.setAttribute("aria-expanded", "true");
+  renderAgentPopoverContent(a);
+  pop.hidden = false;
+  positionAgentPopover(row);
+}
+
+async function renameHermesPrompt(a) {
+  const target = AG[a];
+  if (!target?.nickname_key) return;
+  const nickname = prompt("Hermes 暱稱（可用 @暱稱 呼叫，留白會還原名稱）", target.nickname || "");
+  if (nickname === null) return;
+  try {
+    showAgentStatus(await api("/agents/hermes/nickname", { method: "POST", body: { key: target.nickname_key, nickname } }));
+    toast("暱稱已儲存");
+  } catch (e) { toast(e.message); }
+}
+
 function renderAgentStatus() {
-  const focusedDisclosure = document.activeElement?.dataset.disclosure;
-  const restoreOpen = $("#hermesRestore")?.open;
-  const removed = Object.entries(unboundHermes).filter(([key]) => key.startsWith("host:")
-    ? cur?.host !== "local" && HOST_SSH && key.startsWith("host:" + HOST_SSH + "/") : !onHost());
   closeModelMenu();
-  $("#agentStatus").innerHTML = (hostOffline(cur) ? [] : ORDER).map((a) => {
-    const hostAgent = onHost() && a !== "hermes";
-    const s = hostAgent ? { ...AG[a], state: stateOf(a), hint: AG[a].host?.hint || "", where: HN } : AG[a];
+  const list = hostOffline(cur) ? [] : ORDER;
+  const rowsHTML = list.length ? list.map((a) => {
+    const { s, isHermes } = agentDisplayData(a);
     const bad = s.state && s.state !== "ok";
-    const label = { ok: (a === "claude" && !hostAgent) || a === "codex" ? "已登入" : "", login: "未登入", missing: "未安裝", cli_missing: "缺少 CLI", off: "關閉", checking: "檢查中", error: "連不上" }[s.state] || "";
-    const act = s.state === "login" ? `<button class="ag-act" ${hostAgent ? "data-host-login" : "data-login"}="${a}">登入</button>` : "";
-    const where = s.where ? `<span class="where">${esc(s.where)}</span>` : "";
-    let pickModel = "";
-    if (a === "hermes" || s.instance) {
-      if (s.state === "ok") {
-        pickModel = `<span class="model fixed" title="Hermes 目前設定的模型">${esc(s.model || "讀不到模型設定")}</span>`;
-        const profs = a === "hermes" ? profileOpts() : [];
+    const light = statusLight(s.state);
+    const shortBad = { login: "未登入", missing: "未安裝", cli_missing: "缺少 CLI", off: "已關閉", checking: "檢查中", error: "連不上" }[s.state] || "異常";
+    const hostAgent = onHost() && a !== "hermes";
+    const act = s.state === "login"
+      ? `<button type="button" class="ag-act" ${hostAgent ? "data-host-login" : "data-login"}="${esc(a)}">登入</button>`
+      : "";
+    const right = act || (bad ? `<span class="ag-st">${esc(shortBad)}</span>` : `<span class="ag-chev" aria-hidden="true">›</span>`);
+    const isHermesSel = cur && isHermes;
+    return `<div class="ag${bad ? " bad" : ""}" data-ag="${esc(a)}" style="--c:${s.color}">` +
+      `<div class="ag-row">` +
+        `<button type="button" class="ag-hit${isHermesSel ? " ag-select" : ""}" data-ag-hit="${esc(a)}"` +
+          `${isHermesSel ? ` aria-pressed="${a === selected}"` : ""} aria-haspopup="dialog" aria-expanded="${popState.agent === a}"` +
+          ` title="${esc(s.hint || `${s.name}：移動到這裡可快速切換模型與推理強度`)}">` +
+          `<i class="ag-dot ${light}" aria-hidden="true"></i>` +
+          `<b class="ag-name">${esc(s.name)}</b>` +
+          (s.where ? `<span class="where">${esc(s.where)}</span>` : "") +
+        `</button>` +
+        right +
+      `</div>` +
+    `</div>`;
+  }).join("") : (hostOffline(cur) ? "" : `<div class="ag-empty">尚未啟用 agent，點右下角齒輪開啟</div>`);
+
+  $("#agentStatus").innerHTML = rowsHTML +
+    `<div class="ag-foot">` +
+      `<button id="recheck" title="重新檢查 agent 的狀態">重新檢查</button>` +
+      `<button id="skillsBtn" title="幫 agent 安裝 skill">Skills</button>` +
+      `<button id="settingsBtn" class="ag-gear" title="設定（逐項開關、說明、模型配置）" aria-label="設定">${GEAR_SVG}</button>` +
+    `</div>`;
+
+  document.querySelectorAll("[data-login]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); login(b.dataset.login); }));
+  document.querySelectorAll("[data-host-login]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); login(b.dataset.hostLogin, true); }));
+
+  const canHover = window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+  document.querySelectorAll("#agentStatus .ag[data-ag]").forEach((row) => {
+    const a = row.dataset.ag;
+    const hit = row.querySelector(".ag-hit");
+    if (canHover) {
+      row.addEventListener("mouseenter", () => {
+        if (!popState.pinned || popState.agent !== a) openAgentPopover(a, row, false);
+      });
+      row.addEventListener("mouseleave", schedulePopoverClose);
+    }
+    hit.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (cur && (a === "hermes" || AG[a]?.instance)) pick(a);
+      if (popState.agent === a && popState.pinned) closeAgentPopover();
+      else openAgentPopover(a, row, true);
+    });
+  });
+
+  $("#recheck").onclick = async () => { toast("檢查中…"); toast(await loadAgents(true) ? "已更新" : "狀態檢查失敗，請再試一次。"); };
+  $("#skillsBtn").onclick = openSkills;
+  $("#settingsBtn").onclick = () => openSettings();
+
+  if (popState.agent) {
+    const newRow = document.querySelector(`#agentStatus .ag[data-ag="${CSS.escape(popState.agent)}"]`);
+    if (newRow && AG[popState.agent]) {
+      popState.row = newRow;
+      newRow.classList.add("pop-open");
+      renderAgentPopoverContent(popState.agent);
+      positionAgentPopover(newRow);
+    } else {
+      closeAgentPopover();
+    }
+  }
+}
+
+const popEl = $("#agentPopover");
+if (popEl) {
+  popEl.addEventListener("mouseenter", cancelPopoverClose);
+  popEl.addEventListener("mouseleave", schedulePopoverClose);
+}
+
+/* ------------------------------------------------------------ full-page settings */
+let settingsData = null;
+const AGENT_DESC = {
+  claude: "Claude Code CLI：負責程式開發、架構分析與自動派工給 Codex。",
+  hermes: "Hermes Agent：支援遠端主機（SSH）Profile、原生安裝與 Docker 實例，並有獨立記憶與人設。",
+  gemini: "Antigravity（agy CLI）：Google Gemini 代理與多模型推理。",
+  codex: "Codex CLI：在 workspace-write 沙盒中執行修改與測試，可單獨對話或由 Claude 委派。",
+};
+
+async function openSettings(focusId) {
+  closeAgentPopover();
+  closeModelMenu();
+  document.body.classList.remove("drawer");
+  const page = $("#settingsPage");
+  page.hidden = false;
+  if (!settingsData) {
+    page.querySelector(".sp-body").innerHTML = `<div class="sp-loading">讀取設定中…</div>`;
+  } else {
+    renderSettingsPage();
+  }
+  try {
+    settingsData = await api("/settings");
+    if (!page.hidden) {
+      renderSettingsPage();
+      if (focusId) document.getElementById(focusId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  } catch (e) {
+    if (!page.hidden) page.querySelector(".sp-body").innerHTML = `<div class="sp-loading err">${esc(e.message)}</div>`;
+  }
+}
+
+function closeSettings() {
+  $("#settingsPage").hidden = true;
+}
+
+async function patchSettings(payload, okMsg = "已儲存設定") {
+  try {
+    const j = await api("/settings", { method: "POST", body: payload });
+    settingsData = j.settings;
+    showAgentStatus(j.agents);
+    renderProjects();
+    if (cur) renderPath();
+    if (!$("#settingsPage").hidden) renderSettingsPage();
+    if (okMsg) toast(okMsg);
+    return true;
+  } catch (e) {
+    toast(e.message);
+    return false;
+  }
+}
+
+function settingsModelBlock(a, labelPrefix, sObj, hostMode) {
+  if (!sObj) return "";
+  const opts = modelOptionsOf(a, sObj);
+  const curId = sObj.model || "";
+  let html = "";
+  if (opts.length) {
+    html += `<div class="sp-subrow">` +
+      `<div class="sp-info"><b>${esc(labelPrefix)}模型</b><p class="sp-desc">選擇在 ${hostMode === "host" ? esc(HN) : esc(LN)} 執行 ${esc(aname(a))} 時使用的模型。</p></div>` +
+      `<div class="sp-ctrl"><select class="sp-select" data-sp-model="${esc(a)}" data-sp-host="${hostMode}">` +
+      opts.map(([id, lab]) => `<option value="${esc(id)}"${id === curId ? " selected" : ""}>${esc(lab)}</option>`).join("") +
+      `</select></div></div>`;
+  }
+  if (sObj.efforts?.length) {
+    const curEff = reasoningOption(sObj, "effort");
+    html += `<div class="sp-subrow">` +
+      `<div class="sp-info"><b>${esc(labelPrefix)}推理強度</b><p class="sp-desc">控制思考深度。調高較嚴謹但耗時較久，調低回覆較快。</p></div>` +
+      `<div class="sp-ctrl"><div class="sp-pills">` +
+      reasoningOptions(sObj, "effort").map(([id, lab]) =>
+        `<button type="button" class="sp-pill${id === curEff ? " on" : ""}" data-sp-effort="${esc(a)}" data-sp-host="${hostMode}" data-val="${esc(id)}">${esc(lab)}</button>`
+      ).join("") + `</div></div></div>`;
+  }
+  if (sObj.supports_ultracode) {
+    const curUlt = reasoningOption(sObj, "ultracode");
+    html += `<div class="sp-subrow">` +
+      `<div class="sp-info"><b>${esc(labelPrefix)} Ultracode</b><p class="sp-desc">啟用 Claude CLI 的深度編程模式（支援的版本適用）。</p></div>` +
+      `<div class="sp-ctrl"><div class="sp-pills">` +
+      ultraOptions.map(([id, lab]) =>
+        `<button type="button" class="sp-pill${id === curUlt ? " on" : ""}" data-sp-ultra="${esc(a)}" data-sp-host="${hostMode}" data-val="${esc(id)}">${esc(lab)}</button>`
+      ).join("") + `</div></div></div>`;
+  }
+  return html;
+}
+
+function renderSettingsPage() {
+  const page = $("#settingsPage");
+  if (!page || page.hidden || !settingsData) return;
+  const nav = page.querySelector(".sp-nav");
+  const body = page.querySelector(".sp-body");
+  const sections = [
+    ["sp-agents", "Agent 與模型配置"],
+    ["sp-hermes", "Hermes 實例與暱稱"],
+    ["sp-machines", "機器與遠端連線"],
+    ["sp-behavior", "對話與執行行為"],
+    ["sp-system", "介面與除錯"],
+  ];
+  nav.innerHTML = sections.map(([id, title], i) =>
+    `<button type="button" class="sp-nav-btn${i === 0 ? " on" : ""}" data-sp-jump="${id}">${esc(title)}</button>`
+  ).join("");
+
+  const agHTML = agentOrder.map((a) => {
+    const cfgA = settingsData.agents[a] || { enabled: true, bin: a, default_bin: a };
+    const st = allAgents[a] || {};
+    const activeState = cfgA.enabled ? (st.state || "checking") : "off";
+    // Hermes on two machines: say each one's state (this card used to show only the host's, the sidebar only the laptop's)
+    const dual = a === "hermes" && cfgA.enabled && HOST_SSH && !!st.local;
+    const lights = dual ? [statusLight(st.state), statusLight(st.local.state)] : [statusLight(activeState)];
+    const light = lights.includes("ok") ? "ok" : lights.includes("chk") ? "chk" : "bad";
+    const stLab = STATE_LABELS[activeState] || "連不上";
+    const stPills = dual
+      ? `<span class="pop-st ${statusLight(st.state)}">${esc(HN)} ${esc(STATE_LABELS[st.state] || "連不上")}</span>` +
+        `<span class="pop-st ${statusLight(st.local.state)}">${esc(LN)} ${esc(STATE_LABELS[st.local.state] || "連不上")}</span>`
+      : `<span class="pop-st ${light}">${esc(stLab)}</span>`;
+    let cfgRows = "";
+    if (cfgA.enabled) {
+      if (a === "hermes") {
+        const mod = st.model || st.local?.model || "由各 Hermes 設定檔決定";
+        if (dual && st.local.state !== "ok") {
+          cfgRows += `<div class="sp-subrow">` +
+            `<div class="sp-info"><b>${esc(LN)} 的 Hermes</b><p class="sp-desc">${esc(hermesLocalHint(st))}</p></div>` +
+            `<div class="sp-ctrl"><span class="sp-badge">${esc(STATE_LABELS[st.local.state] || "連不上")}</span></div></div>`;
+        }
+        cfgRows += `<div class="sp-subrow">` +
+          `<div class="sp-info"><b>${dual ? esc(HN) + " " : ""}目前模型</b><p class="sp-desc">Hermes 的模型由實例或主機上的 Hermes 設定決定；更換後按右上角「重新檢查狀態」即可同步。</p></div>` +
+          `<div class="sp-ctrl"><span class="sp-badge">${esc(mod)}</span></div></div>`;
+        const profs = st.profiles || [];
         if (profs.length > 1) {
-          const current = profs.find(([id]) => id === hermesProfile) || profs[0];
-          pickModel += `<button type="button" class="model model-btn" data-persona aria-label="選擇 Hermes 身分" aria-haspopup="listbox"><span class="mlab">${esc(current[1])}</span>${CHEV_SVG}</button>`;
+          const curProf = cfgA.profile || "";
+          cfgRows += `<div class="sp-subrow">` +
+            `<div class="sp-info"><b>預設 Hermes Profile</b><p class="sp-desc">尚未個別指定的專案預設使用哪個 Hermes 身分；每個專案仍可在左側懸浮選單單獨切換。</p></div>` +
+            `<div class="sp-ctrl"><select class="sp-select" data-sp-hermes-profile>` +
+            profs.map((p) => `<option value="${esc(p.id)}"${p.id === curProf ? " selected" : ""}>${esc(p.nickname || agentName(p.id, p.label))}${p.model ? ` (${p.model})` : ""}</option>`).join("") +
+            `</select></div></div>`;
+        }
+      } else {
+        cfgRows += settingsModelBlock(a, HOST_SSH && (a === "claude" || a === "codex") ? `${LN} ` : "", st, "local");
+        if (HOST_SSH && (a === "claude" || a === "codex") && st.host) {
+          cfgRows += settingsModelBlock(a, `${HN} `, st.host, "host");
         }
       }
-    } else if (s.models && (s.models.length > 1 || (a === "codex" && s.model)) && s.state === "ok") {
-      const opts = modelOptionsOf(a);
-      const curId = s.model || "";
-      const curLab = (opts.find(([id]) => id === curId) || opts[0])[1];
-      pickModel = `<button type="button" class="model model-btn" data-model="${a}" aria-haspopup="listbox" aria-expanded="false" title="${esc(s.name)}：${esc(curLab)}"><span class="mlab">${esc(curLab)}</span>${CHEV_SVG}</button>`;
-    } else if (a === "codex" && s.state === "ok") {
-      pickModel = `<div class="ag-sub">${esc(s.hint || "使用 CLI 預設。讀不到模型清單，可按「重新檢查」。")}</div>`;
+      cfgRows += `<div class="sp-subrow">` +
+        `<div class="sp-info"><b>CLI 指令或路徑</b><p class="sp-desc">指定執行的 CLI 名稱或完整路徑（預設 <code>${esc(cfgA.default_bin)}</code>）。</p></div>` +
+        `<div class="sp-ctrl sp-inline"><input class="sp-in mono" data-sp-bin="${esc(a)}" value="${esc(cfgA.bin || "")}" placeholder="${esc(cfgA.default_bin)}">` +
+        `<button type="button" class="sp-btn" data-sp-bin-save="${esc(a)}">套用</button></div></div>`;
     }
-    // Antigravity exposes its reasoning variants through its model picker.
-    let settings = a === "gemini" ? pickModel : "";
-    if (s.state === "ok" && s.efforts?.length) settings += reasoningButton(a, s, "effort", "推理強度");
-    if (s.state === "ok" && s.supports_ultracode) settings += reasoningButton(a, s, "ultracode", "Ultracode");
-    let hostLine = "";
-    if (hostAgent && a === "claude" && s.state === "ok" && s.host?.can_delegate === false) {
-      hostLine = '<div class="ag-sub">要自動派工，請在遠端資料夾選擇器按「重新配對」。</div>';
+    return `<div class="sp-card" id="sp-agent-${esc(a)}" style="--c:${st.color || "#888"}">` +
+      `<div class="sp-card-head">` +
+        `<div class="sp-agent-id"><i class="ag-dot ${light}"></i><div><h3>${esc(st.name || a)}</h3><p class="sp-desc">${esc(AGENT_DESC[a] || "")}</p></div></div>` +
+        `<div class="sp-card-right">${stPills}` +
+        (cfgA.enabled && activeState === "login" ? `<button type="button" class="sp-btn" data-sp-login="${esc(a)}">登入</button>` : "") +
+        `<label class="sp-switch" title="開啟或關閉 ${esc(st.name || a)}"><input type="checkbox" data-sp-enable="${esc(a)}"${cfgA.enabled ? " checked" : ""}><span></span></label></div>` +
+      `</div>` +
+      (cfgA.enabled && st.hint && activeState !== "ok" ? `<div class="sp-warn">${esc(st.hint)}</div>` : "") +
+      (cfgRows ? `<div class="sp-subrows">${cfgRows}</div>` : "") +
+    `</div>`;
+  }).join("");
+
+  // Hermes instances, profiles & bindings
+  const hermesItems = [];
+  if (HOST_SSH && allAgents.hermes?.profiles?.length) {
+    for (const p of allAgents.hermes.profiles) {
+      hermesItems.push({ key: p.nickname_key, name: agentName(p.id, p.label), kind: `${HN} Profile`, model: p.model, state: allAgents.hermes.state, nickname: p.nickname || "" });
     }
-    if (!hostAgent && cur?.host !== "local" && HOST_SSH && a !== "hermes" && s.host && s.host.state !== "ok") {  // the host's copy only shows up when it needs you
-      const ns = s.host.state;
-      const nl = { login: "未登入", missing: "未安裝", cli_missing: "已安裝桌面版，缺少 CLI", error: "查不到" }[ns] || "檢查中";
-      const nact = ns === "login" ? `<button class="ag-act" data-host-login="${a}">登入</button>` : "";
-      hostLine = `<div class="ag-sub" title="${HN} 上的專案用這個">${HN} 上${nl}${nact}</div>`;
-    }
-    const name = `<i></i><b>${esc(s.name)}</b>${where}<span class="ag-st">${label}</span>`;
-    let row = `<div class="ag-row" title="${esc(s.hint || "")}">${name}${act}</div>`;
-    if (cur && (a === "hermes" || s.instance)) {
-      row = `<button type="button" class="ag-row ag-select" data-pick-hermes="${a}" aria-pressed="${a === selected}" title="${esc(s.hint || "選擇這個 Hermes 回覆")}">${name}</button>`;
-    }
-    if (s.nickname_key) {
-      row = `<div class="ag-heading">${row}<button type="button" class="ag-rename" data-rename-hermes="${esc(a)}" aria-label="${esc(s.name)} 編輯暱稱" title="編輯暱稱">暱稱</button>` +
-        `<button type="button" class="ag-rename" data-unbind="${esc(s.nickname_key)}" aria-label="${esc(s.name)} 解除綁定">解除綁定</button></div>`;
-    }
-    if (settings) {
-      const expanded = store.get("settingsCollapsed." + a, "0") !== "1";
-      const title = a === "gemini" ? "模型設定" : "推理設定";
-      row = `<button type="button" class="ag-row ag-toggle" data-disclosure="${a}" aria-label="${esc(s.name)} ${title}" title="${title}" aria-expanded="${expanded}" aria-controls="settings-${a}">${name}</button>`;
-      settings = `<div class="ag-settings" id="settings-${a}"${expanded ? "" : " hidden"}>${settings}</div>`;
-    }
-    const cliHint = s.state === "cli_missing" ? `<div class="ag-sub">${esc(s.hint)}</div>` : "";
-    return `<div class="ag${bad ? " bad" : ""}" style="--c:${s.color}">${row}${cliHint}${hostLine}${a === "gemini" ? "" : pickModel}${settings}</div>`;
-  }).join("") + (removed.length ? `<details id="hermesRestore"${restoreOpen ? " open" : ""}><summary>已解除綁定的 Hermes（${removed.length}）</summary>` +
-    removed.map(([key, label]) => `<div class="unbound-entry"><span class="no-i18n">${esc(label)}</span>` +
-      `<button type="button" class="ag-act" data-rebind="${esc(key)}" aria-label="重新綁定 ${esc(label)}">重新綁定</button>` +
-      `<button type="button" class="ag-act" data-delete-hermes="${esc(key)}" aria-label="永久刪除 ${esc(label)}">永久刪除</button></div>`).join("") + "</details>" : "") +
-    `<div class="ag-foot"><button id="recheck" title="重新檢查 agent 的狀態">重新檢查</button>` +
-    `<button id="skillsBtn" title="幫 agent 安裝 skill">Skills</button>` +
-    `<button id="namesBtn" title="幫兩台機器取名字">機器名稱</button></div>`;
-  document.querySelectorAll("[data-login]").forEach((b) => (b.onclick = () => login(b.dataset.login)));
-  document.querySelectorAll("[data-host-login]").forEach((b) => (b.onclick = () => login(b.dataset.hostLogin, true)));
-  document.querySelectorAll("button[data-model]").forEach((btn) => {
-    btn.onclick = (e) => { e.stopPropagation(); openModelMenu(btn.dataset.model, btn); };
-  });
-  document.querySelectorAll("[data-pick-hermes]").forEach(btn => { btn.onclick = () => pick(btn.dataset.pickHermes); });
-  document.querySelectorAll("[data-delete-hermes]").forEach(btn => {
-    btn.onclick = async () => {
-      const key = btn.dataset.deleteHermes;
-      if (!confirm(`從 AgentRoom 永久刪除「${unboundHermes[key]}」？\n這個實例將無法重新綁定，重新檢查也會略過它。Hermes 安裝、Docker 資料和專案對話都會保留。`)) return;
-      btn.disabled = true;
-      try {
-        showAgentStatus(await api("/agents/hermes/binding", { method: "DELETE", body: { key } }));
-        toast("已從 AgentRoom 永久刪除 Hermes");
-      } catch (e) { toast(e.message); }
-      finally { btn.disabled = false; }
+  }
+  if (allAgents.hermes?.local?.nickname_key && !unavailableHermes.has("native")) {
+    const loc = allAgents.hermes.local;
+    hermesItems.push({ key: "native", name: "Hermes · 原生", kind: LN, model: loc.model, state: loc.state, nickname: loc.nickname || "" });
+  }
+  for (const item of localHermes) {
+    hermesItems.push({ key: "instance:" + item.id, name: "Hermes · " + item.name, kind: item.kind, model: item.model, state: item.state, nickname: item.nickname || "" });
+  }
+  const unboundList = Object.entries(unboundHermes);
+  const hermesHTML = `<div class="sp-card">` +
+    (hermesItems.length ? hermesItems.map((item) => `
+      <div class="sp-subrow">
+        <div class="sp-info">
+          <div class="sp-hrow"><i class="ag-dot ${statusLight(item.state)}"></i><b>${esc(item.name)}</b><span class="sp-tag">${esc(item.kind)}</span>${item.model ? `<span class="sp-tag">${esc(item.model)}</span>` : ""}</div>
+          <p class="sp-desc">設定暱稱後，在訊息開頭輸入 <code>@暱稱</code> 可直接呼叫，或讓其他 agent 自動點名交接。</p>
+        </div>
+        <div class="sp-ctrl sp-inline">
+          <input class="sp-in sm" data-sp-nick="${esc(item.key)}" value="${esc(item.nickname)}" placeholder="暱稱（選填）" maxlength="32">
+          <button type="button" class="sp-btn" data-sp-nick-save="${esc(item.key)}">儲存</button>
+          <button type="button" class="sp-btn ghost-danger" data-sp-unbind="${esc(item.key)}">解除綁定</button>
+        </div>
+      </div>`).join("")
+      : `<div class="sp-empty">目前沒有已綁定的 Hermes 實例或遠端 Profile。</div>`) +
+    (unboundList.length ? `<div class="sp-unbound"><h4>已解除綁定的 Hermes（${unboundList.length}）</h4>` +
+      unboundList.map(([key, label]) => `
+        <div class="sp-subrow">
+          <div class="sp-info"><b class="no-i18n">${esc(label)}</b><p class="sp-desc">重新綁定可恢復使用；永久刪除只會從 AgentRoom 清單移除，不影響 Docker 或檔案。</p></div>
+          <div class="sp-ctrl sp-inline">
+            <button type="button" class="sp-btn" data-sp-rebind="${esc(key)}">重新綁定</button>
+            <button type="button" class="sp-btn ghost-danger" data-sp-del-hermes="${esc(key)}">永久刪除</button>
+          </div>
+        </div>`).join("") + `</div>` : "") +
+    `</div>`;
+
+  const gen = settingsData.general;
+  const names = settingsData.names;
+  const pmRows = (gen.path_map || []).map(([lp, rp], i) => `
+    <div class="sp-pm-row" data-pm-idx="${i}">
+      <input class="sp-in mono" data-pm-local value="${esc(lp)}" placeholder="${esc(LN)} 資料夾路徑">
+      <span class="sp-arrow">⇄</span>
+      <input class="sp-in mono" data-pm-remote value="${esc(rp)}" placeholder="${esc(HN)} 對應路徑">
+      <button type="button" class="sp-btn ghost-danger" data-pm-del="${i}" aria-label="移除這組對照">×</button>
+    </div>`).join("");
+
+  const machinesHTML = `<div class="sp-card">
+    <div class="sp-subrow">
+      <div class="sp-info"><b>兩台機器的顯示名稱</b><p class="sp-desc">自訂本機與遠端主機在專案清單與狀態列裡的名稱（例如 MacBook / Mac mini）。</p></div>
+      <div class="sp-ctrl sp-inline">
+        <label class="sp-field"><small>筆電</small><input class="sp-in sm" id="spLaptopName" value="${esc(names.laptop)}" maxlength="20"></label>
+        <label class="sp-field"><small>主機</small><input class="sp-in sm" id="spHostName" value="${esc(names.host)}" maxlength="20"></label>
+        <button type="button" class="sp-btn" id="spSaveNames">儲存名稱</button>
+      </div>
+    </div>
+    <div class="sp-subrow">
+      <div class="sp-info"><b>遠端 SSH 主機連線</b><p class="sp-desc">${HOST_SSH ? `目前已配對遠端主機 <code>${esc(HOST_SSH)}</code>。` : "尚未配對遠端主機；單機使用可略過此項。"}</p></div>
+      <div class="sp-ctrl sp-inline">
+        <button type="button" class="sp-btn" id="spPairHost">${HOST_SSH ? "管理 / 重新配對" : "連線遠端主機"}</button>
+        ${HOST_SSH ? `<button type="button" class="sp-btn ghost-danger" id="spUnpairHost">解除綁定</button>` : ""}
+      </div>
+    </div>
+    <div class="sp-subrow col">
+      <div class="sp-info"><b>同步資料夾路徑對照（path_map）</b><p class="sp-desc">當兩台機器透過 Resilio Sync 等工具同步專案時，設定兩端資料夾根路徑對應，讓遠端 Hermes 能讀寫同一份檔案。</p></div>
+      <div class="sp-pm-list" id="spPathMap">${pmRows || `<div class="sp-desc">尚未設定路徑對照</div>`}</div>
+      <div class="sp-inline"><button type="button" class="sp-btn" id="spAddPathMap">＋ 新增路徑對照</button><button type="button" class="sp-btn primary-soft" id="spSavePathMap">儲存路徑對照</button></div>
+    </div>
+    <div class="sp-subrow">
+      <div class="sp-info"><b>額外允許連線的主機名稱（extra_hosts）</b><p class="sp-desc">若透過 Tailscale 名稱或自訂域名連入此服務，請以逗號分隔填入允許的主機名稱（可含埠號）。</p></div>
+      <div class="sp-ctrl sp-inline">
+        <input class="sp-in mono" id="spExtraHosts" value="${esc((gen.extra_hosts || []).join(", "))}" placeholder="例如 my-mac.tailnet.ts.net">
+        <button type="button" class="sp-btn" id="spSaveExtraHosts">儲存</button>
+      </div>
+    </div>
+  </div>`;
+
+  const behaviorHTML = `<div class="sp-card">
+    <div class="sp-subrow">
+      <div class="sp-info"><b>久無輸出自動逾時（秒）</b><p class="sp-desc">Agent 啟動後若超過這段時間完全沒有任何輸出，會自動停止並提示重試，避免卡住。</p></div>
+      <div class="sp-ctrl"><input type="number" class="sp-in num" id="spFirstOut" min="10" max="3600" value="${gen.first_output_seconds}"></div>
+    </div>
+    <div class="sp-subrow">
+      <div class="sp-info"><b>等待遠端同步上限（秒）</b><p class="sp-desc">本機專案呼叫遠端 Hermes 時，等待同步工具將檔案同步到主機的最長秒數（設為 0 表示不等待）。</p></div>
+      <div class="sp-ctrl"><input type="number" class="sp-in num" id="spSyncWait" min="0" max="3600" value="${gen.sync_wait_seconds}"></div>
+    </div>
+    <div class="sp-subrow">
+      <div class="sp-info"><b>交接上下文總字數上限</b><p class="sp-desc">切換不同 agent 接手對話時，最多帶入多少字元的先前歷史紀錄給新接手的 agent。</p></div>
+      <div class="sp-ctrl"><input type="number" class="sp-in num" id="spCtxChars" min="1000" max="200000" step="500" value="${gen.context_chars}"></div>
+    </div>
+    <div class="sp-subrow">
+      <div class="sp-info"><b>單則交接訊息上限（字元）</b><p class="sp-desc">交接歷史紀錄中單一則訊息最多保留的字元數，避免單次長回覆佔滿所有額度。</p></div>
+      <div class="sp-ctrl"><input type="number" class="sp-in num" id="spPerMsg" min="500" max="100000" step="500" value="${gen.per_message_chars}"></div>
+    </div>
+    <div class="sp-card-foot"><button type="button" class="sp-btn primary-soft" id="spSaveBehavior">儲存執行與交接設定</button></div>
+  </div>`;
+
+  const curLang = window.I18N ? window.I18N.lang : "zh-TW";
+  const pvAutoOn = store.get("pvAuto", "1") === "1";
+  const systemHTML = `<div class="sp-card">
+    <div class="sp-subrow">
+      <div class="sp-info"><b>介面語言</b><p class="sp-desc">切換 AgentRoom 介面文字為繁體中文或简体中文（不會修改對話與程式碼內容）。</p></div>
+      <div class="sp-ctrl"><div class="sp-pills no-i18n">
+        <button type="button" class="sp-pill${curLang === "zh-TW" ? " on" : ""}" data-sp-lang="zh-TW">繁體中文</button>
+        <button type="button" class="sp-pill${curLang === "zh-CN" ? " on" : ""}" data-sp-lang="zh-CN">简体中文</button>
+      </div></div>
+    </div>
+    <div class="sp-subrow">
+      <div class="sp-info"><b>Agent 回覆後自動重新整理網頁預覽</b><p class="sp-desc">開啟右側預覽面板時，每次 agent 完成一輪回覆後自動重新整理預覽畫面。</p></div>
+      <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spPvAuto"${pvAutoOn ? " checked" : ""}><span></span></label></div>
+    </div>
+    <div class="sp-subrow">
+      <div class="sp-info"><b>記錄 Agent 原始輸出（debug_raw）</b><p class="sp-desc">除錯專用：將每次執行的命令列與 CLI 原始輸出存進專案的 <code>.agentroom/raw/</code> 資料夾，平時建議關閉。</p></div>
+      <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spDebugRaw"${gen.debug_raw ? " checked" : ""}><span></span></label></div>
+    </div>
+  </div>`;
+
+  body.innerHTML =
+    `<section class="sp-sec" id="sp-agents"><h2>Agent 開關與模型配置</h2><p class="sp-lead">決定哪些 agent 出現在房間裡，並配置各端執行的模型、推理強度與 CLI 路徑。</p>${agHTML}</section>` +
+    `<section class="sp-sec" id="sp-hermes"><h2>Hermes 實例與暱稱</h2><p class="sp-lead">管理原生、Docker 與遠端主機上的 Hermes 身分、<code>@暱稱</code> 點名與綁定狀態。</p>${hermesHTML}</section>` +
+    `<section class="sp-sec" id="sp-machines"><h2>機器與遠端連線</h2><p class="sp-lead">設定本機與遠端主機的顯示名稱、SSH 連線配對與同步資料夾路徑對照。</p>${machinesHTML}</section>` +
+    `<section class="sp-sec" id="sp-behavior"><h2>對話與執行行為</h2><p class="sp-lead">調整無輸出逾時保護、遠端同步等待時間與跨 agent 交接的記憶字數限制。</p>${behaviorHTML}</section>` +
+    `<section class="sp-sec" id="sp-system"><h2>介面與除錯</h2><p class="sp-lead">個人化顯示語言、預覽自動刷新與除錯紀錄開關。</p>${systemHTML}</section>`;
+
+  // Wire navigation
+  nav.querySelectorAll("[data-sp-jump]").forEach((b) => {
+    b.onclick = () => {
+      nav.querySelectorAll("[data-sp-jump]").forEach((x) => x.classList.toggle("on", x === b));
+      document.getElementById(b.dataset.spJump)?.scrollIntoView({ behavior: "smooth", block: "start" });
     };
   });
-  document.querySelectorAll("[data-unbind], [data-rebind]").forEach(btn => {
-    btn.onclick = async () => {
-      const bound = btn.hasAttribute("data-rebind");
-      const key = btn.dataset.rebind || btn.dataset.unbind;
-      btn.disabled = true;
+
+  // Wire Agent enable toggles, models, reasoning, bin, login
+  body.querySelectorAll("[data-sp-enable]").forEach((cb) => {
+    cb.onchange = () => patchSettings({ agents: { [cb.dataset.spEnable]: { enabled: cb.checked } } },
+      `${aname(cb.dataset.spEnable)} 已${cb.checked ? "開啟" : "關閉"}`);
+  });
+  body.querySelectorAll("[data-sp-login]").forEach((b) => {
+    b.onclick = () => login(b.dataset.spLogin);
+  });
+  body.querySelectorAll("[data-sp-model]").forEach((sel) => {
+    sel.onchange = () => {
+      const lab = sel.options[sel.selectedIndex]?.textContent || sel.value;
+      setAgentModel(sel.dataset.spModel, sel.value, lab, sel.dataset.spHost);
+    };
+  });
+  body.querySelectorAll("[data-sp-effort]").forEach((b) => {
+    b.onclick = () => {
+      const a = b.dataset.spEffort, host = b.dataset.spHost;
+      const sObj = host === "host" && allAgents[a]?.host ? allAgents[a].host : allAgents[a];
+      setAgentReasoning(a, "effort", b.dataset.val, host, sObj);
+    };
+  });
+  body.querySelectorAll("[data-sp-ultra]").forEach((b) => {
+    b.onclick = () => {
+      const a = b.dataset.spUltra, host = b.dataset.spHost;
+      const sObj = host === "host" && allAgents[a]?.host ? allAgents[a].host : allAgents[a];
+      setAgentReasoning(a, "ultracode", b.dataset.val, host, sObj);
+    };
+  });
+  body.querySelector("[data-sp-hermes-profile]")?.addEventListener("change", (e) => {
+    patchSettings({ agents: { hermes: { profile: e.target.value } } }, "預設 Hermes Profile 已更新");
+  });
+  body.querySelectorAll("[data-sp-bin-save]").forEach((b) => {
+    b.onclick = () => {
+      const a = b.dataset.spBinSave;
+      const val = body.querySelector(`[data-sp-bin="${a}"]`).value;
+      patchSettings({ agents: { [a]: { bin: val } } }, `${aname(a)} CLI 路徑已儲存`);
+    };
+  });
+
+  // Wire Hermes nicknames & bindings
+  body.querySelectorAll("[data-sp-nick-save]").forEach((b) => {
+    b.onclick = async () => {
+      const key = b.dataset.spNickSave;
+      const nickname = body.querySelector(`[data-sp-nick="${CSS.escape(key)}"]`).value;
+      try {
+        showAgentStatus(await api("/agents/hermes/nickname", { method: "POST", body: { key, nickname } }));
+        renderSettingsPage();
+        toast("暱稱已儲存");
+      } catch (e) { toast(e.message); }
+    };
+  });
+  body.querySelectorAll("[data-sp-unbind], [data-sp-rebind]").forEach((b) => {
+    b.onclick = async () => {
+      const bound = b.hasAttribute("data-sp-rebind");
+      const key = b.dataset.spRebind || b.dataset.spUnbind;
+      b.disabled = true;
       try {
         showAgentStatus(await api("/agents/hermes/binding", { method: "POST", body: { key, bound } }));
         sk.places = null;
         toast(bound ? "已重新綁定 Hermes" : "已解除 Hermes 綁定");
         if (bound) await loadAgents(true);
+        renderSettingsPage();
       } catch (e) { toast(e.message); }
-      finally { btn.disabled = false; }
+      finally { b.disabled = false; }
     };
   });
-  document.querySelectorAll("[data-rename-hermes]").forEach(btn => {
-    btn.onclick = async () => {
-      const target = AG[btn.dataset.renameHermes];
-      const nickname = prompt("Hermes 暱稱（可用 @暱稱 呼叫，留白會還原名稱）", target.nickname || "");
-      if (nickname === null) return;
+  body.querySelectorAll("[data-sp-del-hermes]").forEach((b) => {
+    b.onclick = async () => {
+      const key = b.dataset.spDelHermes;
+      if (!confirm(`從 AgentRoom 永久刪除「${unboundHermes[key]}」？\n這個實例將無法重新綁定，重新檢查也會略過它。Hermes 安裝、Docker 資料和專案對話都會保留。`)) return;
+      b.disabled = true;
       try {
-        showAgentStatus(await api("/agents/hermes/nickname", { method: "POST", body: { key: target.nickname_key, nickname } }));
-        toast("暱稱已儲存");
+        showAgentStatus(await api("/agents/hermes/binding", { method: "DELETE", body: { key } }));
+        renderSettingsPage();
+        toast("已從 AgentRoom 永久刪除 Hermes");
       } catch (e) { toast(e.message); }
+      finally { b.disabled = false; }
     };
   });
-  document.querySelectorAll("[data-persona]").forEach((btn) => {
-    btn.onclick = (e) => { e.stopPropagation(); openMenu("persona", btn, profileOpts(), hermesProfile, chooseProfile, color("hermes")); };
+
+  // Wire Machine names, SSH, Path Map, Extra Hosts
+  body.querySelector("#spSaveNames").onclick = () => {
+    patchSettings({ names: { laptop: body.querySelector("#spLaptopName").value, host: body.querySelector("#spHostName").value } }, "機器名稱已更新");
+  };
+  body.querySelector("#spPairHost").onclick = () => { closeSettings(); askFolder(); if (!HOST_SSH) pairHost(false); };
+  body.querySelector("#spUnpairHost")?.addEventListener("click", () => { $("#disconnectHost").click(); });
+  const pmList = body.querySelector("#spPathMap");
+  pmList.querySelectorAll("[data-pm-del]").forEach((b) => b.onclick = () => b.closest(".sp-pm-row").remove());
+  body.querySelector("#spAddPathMap").onclick = () => {
+    if (pmList.querySelector(".sp-desc")) pmList.innerHTML = "";
+    const row = document.createElement("div");
+    row.className = "sp-pm-row";
+    row.innerHTML = `<input class="sp-in mono" data-pm-local placeholder="${esc(LN)} 資料夾路徑"><span class="sp-arrow">⇄</span>` +
+      `<input class="sp-in mono" data-pm-remote placeholder="${esc(HN)} 對應路徑">` +
+      `<button type="button" class="sp-btn ghost-danger" aria-label="移除這組對照">×</button>`;
+    row.querySelector("button").onclick = () => row.remove();
+    pmList.appendChild(row);
+  };
+  body.querySelector("#spSavePathMap").onclick = () => {
+    const pairs = Array.from(pmList.querySelectorAll(".sp-pm-row"))
+      .map((r) => [r.querySelector("[data-pm-local]").value.trim(), r.querySelector("[data-pm-remote]").value.trim()])
+      .filter(([a, b]) => a || b);
+    patchSettings({ general: { path_map: pairs } }, "同步路徑對照已儲存");
+  };
+  body.querySelector("#spSaveExtraHosts").onclick = () => {
+    const list = body.querySelector("#spExtraHosts").value.split(",").map((x) => x.trim()).filter(Boolean);
+    patchSettings({ general: { extra_hosts: list } }, "額外允許主機已儲存");
+  };
+
+  // Wire Behavior numbers
+  body.querySelector("#spSaveBehavior").onclick = () => {
+    patchSettings({
+      general: {
+        first_output_seconds: Number(body.querySelector("#spFirstOut").value),
+        sync_wait_seconds: Number(body.querySelector("#spSyncWait").value),
+        context_chars: Number(body.querySelector("#spCtxChars").value),
+        per_message_chars: Number(body.querySelector("#spPerMsg").value),
+      },
+    }, "執行與交接設定已儲存");
+  };
+
+  // Wire System toggles
+  body.querySelectorAll("[data-sp-lang]").forEach((b) => {
+    b.onclick = () => { if (window.I18N && window.I18N.lang !== b.dataset.spLang) window.I18N.set(b.dataset.spLang); };
   });
-  document.querySelectorAll("[data-reasoning]").forEach(btn => { btn.onclick = () => openReasoningMenu(btn); });
-  document.querySelectorAll("[data-disclosure]").forEach(btn => {
-    if (btn.dataset.disclosure === focusedDisclosure) btn.focus({ preventScroll: true });
-    btn.onclick = () => {
-      closeModelMenu();
-      const panel = document.getElementById(btn.getAttribute("aria-controls"));
-      panel.hidden = !panel.hidden;
-      btn.setAttribute("aria-expanded", String(!panel.hidden));
-      store.set("settingsCollapsed." + btn.dataset.disclosure, panel.hidden ? "1" : "0");
-    };
-  });
-  $("#recheck").onclick = async () => { toast("檢查中…"); toast(await loadAgents(true) ? "已更新" : "狀態檢查失敗，請再試一次。"); };
-  $("#skillsBtn").onclick = openSkills;
-  $("#namesBtn").onclick = renameMachines;
+  body.querySelector("#spPvAuto").onchange = (e) => {
+    const on = e.target.checked;
+    store.set("pvAuto", on ? "1" : "");
+    pvEl(".pv-auto").checked = on;
+    toast(on ? "已開啟預覽自動重整" : "已關閉預覽自動重整");
+  };
+  body.querySelector("#spDebugRaw").onchange = (e) => {
+    patchSettings({ general: { debug_raw: e.target.checked } }, e.target.checked ? "已開啟原始輸出紀錄" : "已關閉原始輸出紀錄");
+  };
 }
+
+$("#settingsPage .sp-back").onclick = closeSettings;
+$("#settingsPage .sp-x").onclick = closeSettings;
+$("#settingsPage .sp-recheck").onclick = async () => {
+  toast("檢查中…");
+  const ok = await loadAgents(true);
+  if (ok) {
+    try { settingsData = await api("/settings"); } catch (e) {}
+    renderSettingsPage();
+    toast("所有狀態已更新");
+  } else toast("狀態檢查失敗，請再試一次。");
+};
 
 /* the project's folder under its name, with the machine it lives on */
 function renderPath() {
@@ -698,21 +1249,6 @@ function applyNames() {
   const m = document.querySelector(".pk-mac"); if (m) m.textContent = `改選${LN}的資料夾`;
 }
 
-async function renameMachines() {
-  const host = prompt("跑 agent 的那台主機要叫什麼？", HN);
-  if (host === null) return;
-  const laptop = prompt("你手上這台筆電要叫什麼？", LN);
-  if (laptop === null) return;
-  try {
-    const j = await api("/names", { method: "POST", body: { host, laptop } });
-    HN = j.host; LN = j.laptop; applyNames();
-    await loadAgents();
-    renderProjects();
-    if (cur) renderPath();
-    toast("已改名");
-  } catch (e) { toast("改名失敗"); }
-}
-
 /* ------------------------------------------------------------ actions */
 let agentStatusRevision = 0;
 function showAgentStatus(j) {
@@ -723,6 +1259,7 @@ function showAgentStatus(j) {
   HOST_SSH = j.host || ""; selectAgentStatuses();
   if (j.names) { HN = j.names.host || HN; LN = j.names.laptop || LN; applyNames(); }
   renderAgentStatus();
+  if (!$("#settingsPage").hidden && settingsData) renderSettingsPage();
   if (cur) renderComposer();
 }
 
@@ -737,7 +1274,7 @@ async function loadAgents(refresh) {
 
 let hermesRefresh;
 function refreshHermes() {
-  if (document.hidden || !$("#modelMenu").hidden) return;
+  if (document.hidden || !$("#modelMenu").hidden || !$("#agentPopover").hidden) return;
   if (!hermesRefresh) {
     const revision = agentStatusRevision;
     hermesRefresh = api("/agents/hermes/refresh?pid=" + encodeURIComponent(cur?.id || ""), { method: "POST" })
@@ -1728,11 +2265,12 @@ $("#input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
 });
 document.addEventListener("pointerdown", (e) => {
+  if (popState.agent && !e.target.closest("#agentPopover, #agentStatus .ag")) closeAgentPopover();
   if (!menuState) return;
   if (e.target.closest("#modelMenu, button[data-model], [data-reasoning], [data-persona]")) return;
   closeModelMenu();
 });
-window.addEventListener("resize", () => closeModelMenu());
+window.addEventListener("resize", () => { closeModelMenu(); closeAgentPopover(); });
 document.addEventListener("keydown", (e) => {
   if (locationBox.open) return;
   if (menuState) {
@@ -1746,6 +2284,7 @@ document.addEventListener("keydown", (e) => {
       return;
     }
   }
+  if (e.key === "Escape" && popState.agent) { e.preventDefault(); closeAgentPopover(); return; }
   if (e.key === "Escape" && !$("#lightbox").hidden) { $("#lightbox").hidden = true; return; }
   if (!$("#loginBox").hidden) {
     if (e.key === "Escape") { e.preventDefault(); closeLogin(); }
@@ -1758,6 +2297,10 @@ document.addEventListener("keydown", (e) => {
   if (!$("#picker").hidden) {
     if (e.key === "Escape") { e.preventDefault(); if (!pkEl(".pk-new").hidden) pkEl(".pk-new").hidden = true; else closePicker(); }
     return;  // no agent shortcuts behind the dialog
+  }
+  if (!$("#settingsPage").hidden) {
+    if (e.key === "Escape") { e.preventDefault(); closeSettings(); }
+    return;
   }
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "p" && cur) {
     e.preventDefault();

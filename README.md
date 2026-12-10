@@ -36,10 +36,13 @@ Return to the folder picker and select a folder on the mini. The agents run ther
 
 | Agent | What you can change in AgentRoom |
 | --- | --- |
-| Claude Code and Codex | Choose a model and a supported reasoning effort in the sidebar. The next message uses your selection. |
+| Claude Code and Codex | Hover the agent in the sidebar to choose a model and a supported reasoning effort. The next message uses your selection. |
 | Antigravity | Choose a Gemini model offered by Google’s `agy` CLI. AgentRoom needs the CLI even if the Antigravity desktop app is installed. |
 | Hermes | Select a native installation or a Docker instance. Give each a nickname and address it with `@nickname`. Change its model in Hermes, then return to AgentRoom or click **重新檢查** (Recheck) to see the new model. |
 
+- **Status at a glance.** Each sidebar row shows only a status light: green when the agent is ready, yellow while it is being checked, red when it is not installed, signed out, or unreachable, and a short word saying why. Hover a row for quick model and reasoning controls, or for the Hermes profile of the current project.
+- **Settings page.** Click the gear at the bottom of the sidebar for a full page with a plain-language explanation for every option: turn each agent on or off (a turned-off agent disappears from the sidebar and cannot receive messages), set the model, reasoning effort and CLI path per machine, nickname or unbind Hermes instances, rename the two machines and manage SSH pairing, edit the `path_map` synced folders and `extra_hosts`, tune the no-output timeout, sync wait and hand-over size limits, and switch the interface language, preview auto-refresh and the raw-output debug log.
+- **Hermes on two machines.** A project marked as the laptop uses the laptop’s own Hermes, while a project on the Mac mini uses the mini’s. The settings page shows each machine’s Hermes status separately, so “not installed” on the laptop is not confused with a healthy Hermes on the mini.
 - **Multiple Hermes instances.** Start Docker Desktop and click **Recheck**. For an existing container, mount the project directory so Hermes can edit it. AgentRoom can also use an existing `hermes-data` volume with the official image. Each instance keeps its own agent session.
 - **Removing a Hermes instance.** Unbind it in the sidebar, then expand the unbound list. Choose **重新綁定** (Rebind) to use it again, or **永久刪除** (Delete permanently) to keep it out of AgentRoom after rescans and restarts. Its installation, Docker data, and past conversations are preserved.
 - **Disconnecting a Mac mini.** Disconnect the remote Mac from the project picker. Project history, the host’s SSH key authorization, and CLI sign-ins such as Claude Code and Codex are preserved.
