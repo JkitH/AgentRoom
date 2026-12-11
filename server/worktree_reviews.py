@@ -97,20 +97,30 @@ def repository(project, initialize=False):
             "dirty": bool(value(project, "status", "--porcelain")) if head else False}
 
 
-def prepare(store, project, ids, source=None):
+def container_tree_dir(project):
+    # This directory is on the existing Docker project mount, outside tracked files.
+    common = value(project, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(common).resolve() / "agentroom-checkouts"
+
+
+def checkout(folder, meta):
+    return Path(meta["checkout"]) if "checkout" in meta else folder / "tree"
+
+
+def prepare(store, project, ids, source=None, *, container_hermes=False):
     if (not isinstance(ids, dict) or not all(supports(agent, "worktree") for agent in ids)
-            or len(ids) != (1 if source else 2) or len(set(ids.values())) != len(ids)):
+            or (len(ids) != 1 if source else len(ids) < 2) or len(set(ids.values())) != len(ids)):
         raise ReviewError("請為每位支援獨立改檔的 agent 指定一個工作目錄。")
     folders = {a: location(store, rid) for a, rid in ids.items()}
     root = git(project, "rev-parse", "--show-toplevel", check=False)
     if root.returncode:
-        raise ReviewError("雙選改檔需要 Git 專案。請先初始化 Git 並提交起始版本。")
+        raise ReviewError("獨立改檔需要 Git 專案。請先初始化 Git 並提交起始版本。")
     root = Path(os.fsdecode(root.stdout).rstrip("\n")).resolve()
     require_merge_tree(root)
     project = Path(project).resolve()
     ref = git(root, "symbolic-ref", "--quiet", "HEAD", check=False)
     if ref.returncode or git(root, "rev-parse", "--verify", "HEAD", check=False).returncode:
-        raise ReviewError("請先在要合併的分支提交起始版本，再使用雙選改檔。")
+        raise ReviewError("請先在要合併的分支提交起始版本，再使用獨立改檔。")
     target = os.fsdecode(ref.stdout).strip().removeprefix("refs/heads/")
     base = value(root, "rev-parse", "refs/heads/" + target)
     resolution = None
@@ -130,19 +140,21 @@ def prepare(store, project, ids, source=None):
             meta = dict(id=rid, agent=agent, project=str(project), root=str(root),
                         relative=str(project.relative_to(root)), target=target, base=base,
                         branch=f"agentroom/{agent}-{rid}", status="writing", cleaned=False)
+            if container_hermes and agent == "hermes":
+                meta["checkout"] = str(container_tree_dir(project) / rid)
             if resolution:
                 meta["resolves"] = source["rid"]
                 meta["check_markers"] = origin.get("conflicts", [])
             save(folder, meta)
             made.append((folder, meta))
-            git(root, "worktree", "add", "-b", meta["branch"], str(folder / "tree"), base)
+            git(root, "worktree", "add", "-b", meta["branch"], str(checkout(folder, meta)), base)
             if resolution:
-                git(folder / "tree", "read-tree", "--reset", "-u", resolution)
+                git(checkout(folder, meta), "read-tree", "--reset", "-u", resolution)
         return {m["agent"]: public(m) for _, m in made}
     except Exception:
-        # No worker has been handed either checkout yet. Remove only refs we created.
+        # Workers start only after every checkout is ready. Remove only refs we created.
         for folder, meta in reversed(made):
-            tree = folder / "tree"
+            tree = checkout(folder, meta)
             if tree.exists() and git(root, "worktree", "remove", str(tree), check=False).returncode == 0:
                 git(root, "update-ref", "-d", "refs/heads/" + meta["branch"], base, check=False)
             if not tree.exists():
@@ -158,7 +170,7 @@ def writer(store, project, rid, agent):
         meta = read(folder, project)
         if meta["status"] != "writing" or meta["agent"] != agent:
             raise ReviewError("這個工作目錄已經結束寫入。")
-        tree = folder / "tree"
+        tree = checkout(folder, meta)
         cwd = (tree / meta["relative"]).resolve()
         if not cwd.is_relative_to(tree.resolve()) or not cwd.is_dir():
             raise ReviewError("起始版本中沒有這個專案資料夾。")
@@ -169,7 +181,7 @@ def freeze(folder, meta):
     if meta["status"] != "writing":
         return
     with lock(folder / "writer.lock", block=False):
-        tree = folder / "tree"
+        tree = checkout(folder, meta)
         if not tree.is_dir() or value(tree, "symbolic-ref", "HEAD") != "refs/heads/" + meta["branch"]:
             raise ReviewError("工作目錄的分支已變更，保留現場供檢查。")
         git(tree, "add", "-A", "--", ".")
@@ -198,7 +210,7 @@ def changed(meta):
 
 
 def cleanup(folder, meta):
-    root, tree = meta["root"], folder / "tree"
+    root, tree = meta["root"], checkout(folder, meta)
     ref = "refs/heads/" + meta["branch"]
     try:
         if tree.exists():

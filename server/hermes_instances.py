@@ -15,6 +15,20 @@ import uuid
 
 import hermes_model
 
+WORKTREE_GUARD = Path(__file__).with_name("hermes_worktree.py")
+
+# Check the installed Hermes file tools themselves. Older releases that ignore a
+# write root must never run in a container that also mounts the original project.
+FILE_SCOPE_PROBE = """import os
+from agent.file_safety import is_write_denied
+from toolsets import resolve_toolset
+root = "/tmp/agentroom-scope-probe"
+os.environ["HERMES_WRITE_SAFE_ROOT"] = root
+if (set(resolve_toolset("file")) == {"read_file", "search_files", "patch", "write_file"}
+        and not is_write_denied(root + "/inside") and is_write_denied(root + "-outside/file")):
+    print("ready")
+"""
+
 IMAGE = "nousresearch/hermes-agent:latest"
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,90}\Z")
 
@@ -94,6 +108,13 @@ def discover(settings, env):
         for item in found.values():
             if item.get("kind") == "Docker":
                 item["docker_bin"] = docker
+            if item.get("container") and item.get("state") == "ok":
+                name = item["container"]
+                mounts = docker_output(docker, ["inspect", "--format", "{{json .Mounts}}", name], env)
+                item["mounts"] = json.loads(mounts or "[]")
+                item["scoped_writes"] = docker_output(docker, [
+                    "exec", "--user", item.get("user") or "hermes", name, "python", "-I", "-B", "-c",
+                    FILE_SCOPE_PROBE], env) == "ready"
             if not item.get("volume"):
                 continue
             exists = docker_output(docker, ["volume", "inspect", "--format", "{{.Name}}", item["volume"]], env)
@@ -157,7 +178,7 @@ def mounted_cwd(mounts, cwd):
     raise ValueError("這個容器看不到專案。請在 Docker 將專案資料夾掛載到容器，再送一次。")
 
 
-def gateway_command(item, prompt, session, cwd, env):
+def gateway_command(item, prompt, session, cwd, env, *, worktree=False):
     work = cwd
     home = item.get("home") or ""
     cleanup = []
@@ -174,7 +195,13 @@ def gateway_command(item, prompt, session, cwd, env):
             if not raw:
                 raise ValueError("讀不到 Hermes 容器，請確認 Docker 與容器已啟動。")
             work = mounted_cwd(json.loads(raw), cwd)
-            cmd = [docker, "exec", "-i", "--user", user, "--workdir", work, name]
+            cmd = [docker, "exec", "-i", "--user", user, "--workdir", work]
+            if worktree:
+                if not item.get("scoped_writes") or ":" in work:
+                    raise ValueError("這個容器不支援指定的 worktree 寫入範圍。")
+                cmd += ["--env", "HERMES_TUI_TOOLSETS=file", "--env", "HERMES_WRITE_SAFE_ROOT=" + work,
+                        "--env", "TERMINAL_CWD=" + work]
+            cmd.append(name)
         else:
             volume = item["volume"]
             if (docker_output(docker, ["volume", "inspect", "--format", "{{.Name}}", volume], env) != volume
@@ -191,7 +218,11 @@ def gateway_command(item, prompt, session, cwd, env):
             cleanup = [docker, "rm", "-f", name]
         if item.get("container"):
             cmd.append("python")
+    if worktree and item.get("python"):
+        cmd = [sys.executable, "-I", "-B", str(WORKTREE_GUARD), work, home, *cmd]
     cmd += ["-I", "-m", "tui_gateway.entry"]
     request = {"argv": cmd, "cleanup": cleanup, "cwd": work, "project": cwd, "prompt": prompt.replace(cwd, work),
                "session": session, "profile": item.get("profile", ""), "home": os.path.expanduser(home) if item.get("python") else ""}
+    if worktree and item.get("container"):
+        request["verify_file_tools"] = True
     return [sys.executable, "-I", "-B", str(Path(__file__).with_name("hermes_gateway.py"))], json.dumps(request)

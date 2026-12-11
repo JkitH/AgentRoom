@@ -36,6 +36,18 @@ def exchange(proc, req):
             sid = result["session_id"]
             stored = result.get("stored_session_id") or result.get("session_key") or stored
             emit("system", subtype="init", model=(result.get("info") or {}).get("model"))
+            if req.get("verify_file_tools"):
+                # A newly created session builds its agent lazily. Query the gateway's
+                # effective startup toolsets before submitting the first prompt.
+                send(3, "tools.show", {})
+                continue
+            send(2, "prompt.submit", {"session_id": sid, "text": req["prompt"]})
+            continue
+        if msg.get("id") == 3 and req.get("verify_file_tools"):
+            sections = msg.get("result", {}).get("sections", [])
+            names = {t["name"] for section in sections for t in section.get("tools", [])}
+            if not {"read_file", "write_file"} <= names <= {"read_file", "search_files", "write_file", "patch"}:
+                raise ValueError("Hermes 容器未提供受限的檔案工具，已停止獨立改檔。")
             send(2, "prompt.submit", {"session_id": sid, "text": req["prompt"]})
             continue
         ev = msg.get("params") or {}
@@ -72,6 +84,7 @@ def main():
         env["HERMES_HOME"] = req["home"]
     # When the service stops the process group, also remove our own ephemeral Docker container.
     def cancelled(*_):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         raise SystemExit(143)
     signal.signal(signal.SIGTERM, cancelled)
     proc = None
@@ -89,7 +102,9 @@ def main():
             except BrokenPipeError:
                 pass
             try:
-                proc.wait(timeout=1)
+                # docker exec exits after the in-container TUI handles EOF. Killing
+                # only its client would let the checkout be reviewed while still live.
+                proc.wait(timeout=None if req.get("verify_file_tools") else 1)
             except subprocess.TimeoutExpired:
                 proc.terminate()
                 try:

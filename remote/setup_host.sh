@@ -27,6 +27,7 @@ install -m 400 "$HERE/../server/codex_analysis.py" $BASE/codex_analysis.py
 install -m 400 "$HERE/../server/codex_cli.py" $BASE/codex_cli.py
 install -m 400 "$HERE/../server/antigravity_cli.py" $BASE/antigravity_cli.py
 install -m 400 "$HERE/../server/claude_cli.py" $BASE/claude_cli.py
+install -m 400 "$HERE/../server/hermes_worktree.py" $BASE/hermes_worktree.py
 install -m 400 "$HERE/../server/hermes_model.py" $BASE/hermes_model.py
 install -m 400 "$HERE/../server/handoff.py" $BASE/handoff.py
 install -m 500 "$HERE/host_gate.py" $BASE/gate.py

@@ -237,14 +237,9 @@ def hermes_parse(ev: dict, acc: Acc):
 
 def gemini_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     argv = [cfg.get("bin") or "agy", "--output-format", "stream-json"]
-    argv += antigravity_cli.analysis_flags() if cfg.get("analysis") else ["--mode", "accept-edits", "--dangerously-skip-permissions"]  # the user wants nothing blocked (2026-12-05)
+    argv += antigravity_cli.permission_flags(cfg.get("analysis"), cfg.get("worktree"), cfg.get("allow", GEMINI_ALLOW))
     if not re.search(r"-(low|medium|high|xhigh|max)$", cfg.get("model") or ""):
         argv += ["--effort", cfg.get("effort") or DEFAULT_EFFORT]  # a model like gemini-4-x-high already says it
-    # Headless agy ends the whole turn on the first command it may not ask about, so let the
-    # read-only ones through (session-only settings; nothing is written to the user's config).
-    allow = cfg.get("allow", GEMINI_ALLOW)
-    if allow and not cfg.get("analysis"):
-        argv += ["--settings", json.dumps({"permissions": {"allow": allow}})]
     if cfg.get("model"):
         argv += ["--model", cfg["model"]]
     if session:

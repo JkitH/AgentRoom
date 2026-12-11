@@ -85,7 +85,7 @@ function selectAgentStatuses() {
   } else if (!ORDER.length) {
     selected = "";
   }
-  if (paired === "analysis") participants = participants.filter(a => eligible("analysis").includes(a));
+  if (["analysis", "worktree"].includes(paired)) participants = participants.filter(a => eligible(paired).includes(a));
 }
 let projects = [];
 let cur = null;        // current project
@@ -96,9 +96,10 @@ let repoHint = "";
 let directWriter = "";
 let participants = [];
 const eligible = operation => operations[operation] || [];
+const participantType = a => a.startsWith("hermes:") ? "hermes" : a;
+const hasWorktreeGroup = () => new Set(eligible("worktree").map(participantType)).size >= 2;
 function validGroup(mode, agents, writer) {
-  if (agents.length < 2 || new Set(agents).size !== agents.length) return false;
-  if (mode === "worktree" && agents.length !== 2) return false;
+  if (agents.length < 2 || new Set(agents.map(participantType)).size !== agents.length) return false;
   if (mode === "direct" && !agents.includes(writer)) return false;
   return agents.every(a => eligible(mode === "direct" && a !== writer ? "analysis" : mode).includes(a));
 }
@@ -272,18 +273,22 @@ function agentMsgHTML(m) {
 async function selectWorktrees(initialize = false) {
   if (!initialize && ["worktree", "direct", "nogit"].includes(paired)) { paired = false; renderComposer(); return; }
   const id = cur?.id;
-  if (!id || eligible("worktree").length < 2) return;
-  participants = eligible("worktree").slice(0, 2);
+  if (!id || !hasWorktreeGroup()) return;
+  const editors = eligible("worktree");
+  const previous = participants.filter(a => editors.includes(a));
+  const preferred = [selected, ...eligible("direct"), ...editors].filter(a => editors.includes(a));
+  participants = previous.length >= 2 ? previous : preferred.filter((a, i) =>
+    preferred.findIndex(other => participantType(a) === participantType(other)) === i).slice(0, 2);
   paired = "checking"; repoHint = "檢查 Git 專案中…"; renderComposer();
   try {
     const repo = await api(`/projects/${id}/repository`, initialize ? {method: "POST"} : {});
     if (cur?.id !== id || paired !== "checking") return;
     if (!repo.committed) {
-      paired = "nogit"; repoHint = "尚無 Git 起始版本。可建立本機起始提交，或指定一位直接改檔、另一位唯讀。";
+      paired = "nogit"; repoHint = "尚無 Git 起始版本。可建立本機起始提交，或指定一位直接改檔、其餘參與者唯讀。";
       renderComposer(); return;
     }
     if (!repo.target) throw new Error("請先切到要合併的 Git 分支。");
-    repoHint = `兩個 worktree 從 ${repo.target} 已提交的版本開始。${repo.dirty ? "目前未提交的變更會留在原專案。" : ""}`;
+    repoHint = `各自的 worktree 從 ${repo.target} 已提交的版本開始。${repo.dirty ? "目前未提交的變更會留在原專案。" : ""}`;
     paired = "worktree"; selected = participants[0]; renderComposer(); $("#input").focus(); closeSlash();
   } catch (e) { if (cur?.id === id) { paired = false; renderComposer(); toast(e.message); } }
 }
@@ -368,7 +373,7 @@ function render() {
   for (const m of msgs) {
     if (m.role === "user") {
       // one relay marker per hand-over: the message that brings in another agent (or another Hermes agent) says so
-      const who = m.agents ? m.agents.map(aname).join(" + ") + (m.worktrees ? " · 獨立改檔" : m.direct_writer ? " · " + aname(m.direct_writer) + " 改檔" : " · 唯讀分析") : speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
+      const who = m.agents ? m.agents.map(a => m.participant_names?.[a] || aname(a)).join(" + ") + (m.worktrees ? " · 獨立改檔" : m.direct_writer ? " · " + aname(m.direct_writer) + " 改檔" : " · 唯讀分析") : speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
       const to = m.agents ? (m.worktrees ? "worktrees" : "analysis") : m.agent + "|" + (m.instance || "") + "|" + (m.profile || "");
       const label = m.agents ? esc(who) : lastTo === null ? `→ ${esc(who)}` : lastTo !== to ? `改由 <b>${esc(who)}</b> 接手` : "";
       lastTo = to;
@@ -476,21 +481,20 @@ function renderSwitch() {
       renderComposer(); $("#input").focus(); closeSlash();
     };
   }
-  if (eligible("worktree").length >= 2 || (paired && paired !== "analysis")) {
-    sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill worktree-toggle" aria-pressed="${!!paired && paired !== "analysis"}">雙選改檔</button>`);
+  if (hasWorktreeGroup() || (paired && paired !== "analysis")) {
+    sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill worktree-toggle" aria-pressed="${!!paired && paired !== "analysis"}">獨立改檔</button>`);
     sw.querySelector(".worktree-toggle").onclick = () => selectWorktrees();
   }
   sw.querySelectorAll("[data-a]").forEach(b => b.onclick = () => {
     const a = b.dataset.a;
     if (!paired) return pick(a);
-    if (!["analysis", "worktree"].includes(paired)) return;
-    if (!participants.includes(a) && paired === "worktree" && participants.length === 2) return toast("請先取消一位改檔對象。");
-    participants = participants.includes(a) ? participants.filter(k => k !== a) : [...participants, a];
+    if (!["analysis", "worktree", "nogit"].includes(paired)) return;
+    participants = participants.includes(a) ? participants.filter(k => k !== a) : [...participants.filter(k => participantType(k) !== participantType(a)), a];
     renderComposer(); $("#input").focus();
   });
   $("#composer").style.setProperty("--c", color(selected));
   $("#input").placeholder = runs.length ? `${runs.map(speaker).join("、")} 正在工作…`
-    : paired === "worktree" ? "選取兩位，各自在獨立 worktree 改檔…" : paired === "analysis" ? "選取至少兩位，分析同一個問題…" : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
+    : paired === "worktree" ? "選取兩到四位，各自在獨立 worktree 改檔…" : paired === "analysis" ? "選取至少兩位，分析同一個問題…" : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
 }
 
 function renderComposer() {
@@ -502,7 +506,7 @@ function renderComposer() {
     const choices = [["初始化 Git 並提交", () => {
       if (confirm("將目前所有未忽略的專案檔案建立為本機起始提交？")) selectWorktrees(true);
     }], ...participants.filter(a => validGroup("direct", participants, a)).map(a => [aname(a) + " 直接改檔", () => {
-      paired = "direct"; directWriter = a; repoHint = aname(a) + " 直接改原專案，另一位唯讀。"; renderComposer();
+      paired = "direct"; directWriter = a; repoHint = aname(a) + " 直接改原專案，其餘參與者唯讀。"; renderComposer();
     }])];
     for (const [label, click] of choices) {
       const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.onclick = click; hint.append(b);
@@ -2213,7 +2217,15 @@ function addressedDraft(text) {
       rest = rest.slice(1 + handle.name.length).replace(/^[\s,:：，]+/, "");
     }
   }
-  if (handles.length > 1) return {mode: paired || "analysis", agents: handles.map(h => h.agent), text: rest};
+  if (handles.length > 1) {
+    const hermes = handles.find(h => participantType(h.agent) === "hermes");
+    if (hermes?.agent === "hermes" && !hermes.nickname && paired === "worktree") {
+      const available = eligible("worktree").filter(a => participantType(a) === "hermes");
+      const chosen = participants.find(a => available.includes(a));
+      hermes.agent = chosen || (available.length === 1 ? available[0] : "hermes");
+    }
+    return {mode: paired || "analysis", agents: handles.map(h => h.agent), mention: hermes?.nickname, text: rest};
+  }
   if (paired) return {mode: paired, agents: participants, text};
   return {handle: handles[0], text: rest};
 }
@@ -2238,7 +2250,7 @@ async function send() {
   let target;
   if (draft.mode) {
     if (!validGroup(draft.mode, draft.agents, directWriter)) return toast("請選擇目前專案中可執行這項操作的參與者。");
-    target = { agents: draft.agents, mode: draft.mode, writer: directWriter };
+    target = { agents: draft.agents, mode: draft.mode, writer: directWriter, mention: draft.mention };
     text = draft.text;
   } else {
     const handle = draft.handle;

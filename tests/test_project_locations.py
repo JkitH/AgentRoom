@@ -144,6 +144,23 @@ else:
         assert "write_file(*)" in perms["deny"] and "command(*)" in perms["deny"]
         await_release()
         reply = "Antigravity finished"
+    elif "--mode" in sys.argv and "WORKTREE_TEST" in sys.argv[-1]:
+        assert "--sandbox" in sys.argv and "--dangerously-skip-permissions" not in sys.argv
+        assert sys.argv[sys.argv.index("--mode")+1] == "accept-edits"
+        policy = json.loads(sys.argv[sys.argv.index("--settings")+1])
+        assert not policy["allowNonWorkspaceAccess"] and "command(*)" in policy["permissions"]["deny"]
+        Path("gemini.txt").write_text("gemini")
+    elif "chat" in sys.argv and "WORKTREE_TEST" in prompt:
+        assert Path(sys.argv[sys.argv.index("--in")+1]) == Path.cwd()
+        assert Path(os.environ["HERMES_WRITE_SAFE_ROOT"]) == Path.cwd()
+        assert not os.environ.get("HERMES_YOLO_MODE")
+        try:
+            (Path.cwd().parent / "outside.txt").write_text("wrong directory")
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("Hermes wrote outside its worktree")
+        Path("hermes.txt").write_text("hermes")
     elif "--mode" in sys.argv and "RELAY_TEST" in sys.argv[-1]:
         if "STOP_CHAIN" in sys.argv[-1]:
             time.sleep(15)
@@ -246,13 +263,14 @@ class Locations(unittest.TestCase):
     def send(self, pid, text):
         return self.api(f"projects/{pid}/send", {"agent": "hermes", "text": text})
 
-    def wait_done(self, pid):
-        for _ in range(100):
+    def wait_done(self, pid, timeout=15):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             room = self.api(f"projects/{pid}/messages")
             if room["running"] is None:
                 return room["messages"][-1]
             time.sleep(.05)
-        self.fail("Turn did not finish")
+        self.fail(f"Turn did not finish within {timeout}s: {room['runs']}")
 
     def test_local_browser_stream_stop_restart_and_offline_host(self):
         self.assertTrue(any(d["name"] == "demo" for d in self.api("local/browse")["dirs"]))
@@ -480,7 +498,7 @@ else:
         self.assertEqual(catalog["project_id"], pid)
         readers = catalog["operations"]["analysis"]
         self.assertCountEqual(readers, ["claude", "codex", "gemini"])
-        self.assertCountEqual(catalog["operations"]["worktree"], ["claude", "codex"])
+        self.assertCountEqual(catalog["operations"]["worktree"], ["claude", "codex", "gemini", "hermes"])
         (self.project / "release").touch()
         for count in (2, 3):
             for group in combinations(readers, count):
@@ -499,7 +517,7 @@ else:
             self.assertEqual((snapshot["messages"], snapshot["runs"]), (history, []))
 
         reject({"agents": ["claude", "hermes"]}, "Hermes")
-        reject({"agents": ["claude", "gemini"], "mode": "worktree"}, "Antigravity")
+        reject({"agents": ["claude"], "mode": "worktree"}, "兩位")
         reject({"agents": ["claude", "codex"], "mode": "unknown"}, "模式")
         reject({"agents": ["claude", "claude"]}, "不同")
         reject({"agent": "claude", "mode": "analysis"}, "參與者")
@@ -510,6 +528,7 @@ else:
         for agents in catalog["operations"].values():
             self.assertNotIn("codex", agents)
         reject({"agents": ["claude", "codex"]}, "關閉")
+        reject({"agents": ["gemini", "hermes"], "mode": "worktree"}, "關閉")
         reject({"agent": "claude", "mention": "小紫"}, "關閉")
 
     def test_location_and_gate_flags_govern_worktree_and_analysis_independently(self):
@@ -530,7 +549,7 @@ else:
         self.assertNotIn("codex", here["operations"]["worktree"])
         self.assertNotIn("codex", there["operations"]["analysis"])
         self.assertNotIn("codex", there["operations"]["direct"])
-        self.assertCountEqual(there["operations"]["worktree"], ["claude", "codex"])
+        self.assertCountEqual(there["operations"]["worktree"], ["claude", "codex", "gemini", "hermes"])
         for pid, mode, reason in [(local, "worktree", "尚未就緒"), (host, "analysis", "遠端門衛"),
                                   (host, "direct", "遠端門衛")]:
             with self.assertRaises(urllib.error.HTTPError) as err:
@@ -543,13 +562,17 @@ else:
                                            "text": "WORKTREE_TEST"})
         self.wait_done(host)
         history = self.api(f"projects/{host}/messages")["messages"]
-        self.assertEqual(len(history), 3)
+        self.assertEqual(len(history), 5)
         for reply in history[1:]:
             self.assertEqual(reply["review"]["files"], [{"status": "A", "path": reply["agent"] + ".txt"}])
-        omit.write_text(json.dumps([["codex", "can_worktree"]]))
+        omit.write_text(json.dumps([["codex", "can_worktree"], ["hermes", "can_worktree"]]))
         old_gate = self.api(f"agents/refresh?pid={host}", {})["operations"]
         self.assertIn("codex", old_gate["analysis"])
         self.assertNotIn("codex", old_gate["worktree"])
+        self.assertNotIn("hermes", old_gate["worktree"])
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.api(f"projects/{host}/send", {"mode": "worktree", "agents": ["gemini", "hermes"], "text": "old gate"})
+        self.assertIn("遠端門衛", json.load(err.exception)["error"])
         with self.assertRaises(urllib.error.HTTPError) as err:
             self.api(f"projects/{host}/send", {"mode": "worktree", "agents": ["claude", "codex"], "text": "old gate"})
         self.assertIn("遠端門衛", json.load(err.exception)["error"])
@@ -622,6 +645,26 @@ else:
         self.api(base + "send", {"agent": "claude", "text": "RELAY_TEST"})
         self.assertTrue(self.wait_done(pid)["limit_reached"])
 
+    def test_every_advertised_worktree_combination(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        base = f"projects/{pid}/"
+        self.api(base + "repository", {})
+        editors = self.api(f"agents/refresh?pid={pid}", {})["operations"]["worktree"]
+        self.assertCountEqual(editors, ["claude", "codex", "gemini", "hermes"])
+        for count in range(2, len(editors) + 1):
+            for group in combinations(editors, count):
+                with self.subTest(group=group):
+                    sent = self.api(base + "send", {"mode": "worktree", "agents": group, "text": "WORKTREE_TEST"})
+                    ids = sent["message"]["worktrees"]
+                    self.assertCountEqual(ids, group)
+                    self.wait_done(pid)
+                    reviews = {a: self.api(base + "reviews/" + rid) for a, rid in ids.items()}
+                    self.assertEqual(len({r["base"] for r in reviews.values()}), 1)
+                    for a, review in reviews.items():
+                        self.assertEqual(review["files"], [{"status": "A", "path": a + ".txt"}])
+                        self.assertFalse((self.project / (a + ".txt")).exists())
+                        self.api(base + "reviews/" + ids[a], {"action": "discard", "commit": review["commit"]})
+
     def test_worktree_routing_and_persistent_reviews(self):
         self.install_test_gate(self.api("host/setup/key", {})["public_key"])
         self.api("host/setup/connect", {"target": "test@mini.example"})
@@ -634,7 +677,7 @@ else:
                 self.assertFalse(self.api(base + "repository")["committed"])
                 self.assertTrue(self.api(base + "repository", {})["committed"])
                 initial = subprocess.check_output(["git", "-C", str(folder), "rev-parse", "HEAD"], text=True).strip()
-                sent = self.api(base + "send", {"mode": "worktree", "agents": ["claude", "codex"], "text": "WORKTREE_TEST"})
+                sent = self.api(base + "send", {"mode": "worktree", "agents": ["claude", "hermes", "gemini", "codex"], "text": "WORKTREE_TEST"})
                 ids = sent["message"]["worktrees"]
                 self.wait_done(pid)
                 self.assertFalse((folder / "claude.txt").exists())
@@ -761,6 +804,9 @@ for line in sys.stdin:
     elif msg['id'] == 2:
         prompt = msg['params']['text']
         answer = ('resumed' if resume else 'new') + '/' + key
+        if os.environ.get('HERMES_WRITE_SAFE_ROOT'):
+            assert 'WORKTREE_TEST' in prompt and not resume and Path(os.environ['HERMES_WRITE_SAFE_ROOT']) == Path.cwd()
+            Path('hermes.txt').write_text(key)
         if resume:
             assert 'other runtime message' in prompt and 'first runtime message' not in prompt
         for kind, data in [('message.delta', {'text': answer}), ('message.complete', {'text': answer})]:
@@ -776,6 +822,18 @@ for line in sys.stdin:
             rows = self.api("agents/refresh?pid=" + pid, {})["hermes_instances"]
             self.assertTrue({"alpha", "beta"}.issubset({r["id"] for r in rows if r["state"] == "ok"}))
         check_catalog()
+        catalog = self.api("agents?pid=" + pid)
+        self.assertIn("hermes:beta", catalog["operations"]["worktree"])
+        self.api("agents/hermes/nickname", {"key": "instance:beta", "nickname": "小紫"})
+        self.api(f"projects/{pid}/repository", {})
+        group_request = {"mode": "worktree", "agents": ["gemini", "hermes:beta"], "mention": "小紫", "text": "WORKTREE_TEST"}
+        sent = self.api(f"projects/{pid}/send", group_request)["message"]
+        self.wait_done(pid)
+        rid = sent["worktrees"]["hermes"]
+        patch = self.api(f"projects/{pid}/reviews/{rid}?path=hermes.txt")["diff"]
+        self.assertIn("+beta", patch)
+        self.assertEqual(sent["participant_names"]["hermes"], "小紫")
+        self.assertFalse((self.project / "hermes.txt").exists())
         for instance, prompt, expected in (("alpha", "first runtime message", "new/alpha"),
                                            ("beta", "other runtime message", "new/beta"),
                                            ("alpha", "resume please", "resumed/alpha")):
@@ -787,7 +845,7 @@ for line in sys.stdin:
             answer = self.wait_done(pid)
             self.assertEqual(answer["text"], expected, answer.get("error"))
             self.assertEqual(answer["instance"], instance)
-            self.assertIn(instance, answer["instance_name"])
+            self.assertIn("小紫" if instance == "beta" else instance, answer["instance_name"])
         with self.assertRaises(urllib.error.HTTPError):
             self.api(f"projects/{pid}/send", {"agent": "hermes", "instance": "unknown", "text": "hello"})
 

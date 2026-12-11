@@ -15,7 +15,7 @@ and only these are allowed:
                            {"agent","cwd","session","profile","model","provider","run_id"}
   analyze <b64 json>       one read-only Claude, Codex or Antigravity turn
   worktree-review <b64>    prepare worktrees, inspect snapshots or apply a review decision
-  worktree-run <b64 json>  run Claude or Codex in its assigned worktree
+  worktree-run <b64 json>  run an eligible agent in its assigned worktree
   direct-edit <b64 json>   run the selected writer in the project folder
   stop-analysis <run_id>   cancel an individual parallel turn, including during SSH startup
   chat <b64 json>          the same for Hermes only (what older AgentRoom versions send)
@@ -65,6 +65,7 @@ import claude_cli
 import codex_cli
 import handoff
 import hermes_model
+import hermes_worktree
 from project_folders import SYNC_ROOT, browse, browsable, inside, project_dir, short, why_not
 from syncstate import fingerprint  # noqa: E402
 import attachments as att  # noqa: E402
@@ -293,8 +294,10 @@ def agent_status():
     if "model_list" in agy:
         agy["models"] = agy.pop("model_list")
     out["gemini"] = agy
+    out["hermes"] = {"state": "ok" if os.access(HERMES, os.X_OK) else "missing"}
     for agent, status in out.items():
         status.update({GATE_FLAGS[op]: True for op in AGENTS[agent]["capabilities"]})
+    out["hermes"][GATE_FLAGS["worktree"]] = hermes_worktree.available()
     return out
 
 
@@ -529,7 +532,7 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False):
     if effort not in allowed_efforts:
         fail("bad effort")
     cwd = req.get("cwd") or ""
-    if agent == "hermes" and cwd.startswith("scratch:"):
+    if agent == "hermes" and not workspace and cwd.startswith("scratch:"):
         key = check(cwd[8:], r"[a-f0-9]{6,40}", "scratch id")
         cwd = os.path.join(SCRATCH, key)
         os.makedirs(cwd, exist_ok=True)
@@ -554,6 +557,8 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False):
         if session:
             argv += ["--resume", session]
         env = dict(os.environ, HERMES_YOLO_MODE="1")  # skip Hermes' dangerous-command approvals
+        if workspace:
+            argv = [sys.executable, "-I", "-B", os.path.join(BASE, "hermes_worktree.py"), cwd, HERMES_HOME, *argv]
     elif agent == "codex":
         binary = codex_cli.executable()
         if not binary:
@@ -578,8 +583,7 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False):
         if len(prompt) > MAX_PROMPT:
             fail("prompt too long")
         argv = [AGY, "--output-format", "stream-json"]
-        argv += (antigravity_cli.analysis_flags() if analysis else ["--mode", "accept-edits",
-                 "--dangerously-skip-permissions", "--settings", json.dumps({"permissions": {"allow": GEMINI_ALLOW}})])
+        argv += antigravity_cli.permission_flags(analysis, bool(workspace), GEMINI_ALLOW)
         if model:
             argv += ["--model", model]
         if not re.search(r"-(low|medium|high|xhigh|max)$", model):
