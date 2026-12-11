@@ -13,7 +13,7 @@ and only these are allowed:
   fingerprint <b64 json>   folder fingerprint, to wait for Resilio Sync         {"path"}
   run <b64 json>           one agent turn, prompt on stdin
                            {"agent","cwd","session","profile","model","provider","run_id"}
-  analyze <b64 json>       one read-only Claude, Codex or Antigravity turn
+  analyze <b64 json>       one read-only built-in agent turn
   worktree-review <b64>    prepare worktrees, inspect snapshots or apply a review decision
   worktree-run <b64 json>  run an eligible agent in its assigned worktree
   direct-edit <b64 json>   run the selected writer in the project folder
@@ -297,7 +297,8 @@ def agent_status():
     out["hermes"] = {"state": "ok" if os.access(HERMES, os.X_OK) else "missing"}
     for agent, status in out.items():
         status.update({GATE_FLAGS[op]: True for op in AGENTS[agent]["capabilities"]})
-    out["hermes"][GATE_FLAGS["worktree"]] = hermes_worktree.available()
+    for op in AGENTS["hermes"]["capabilities"]:
+        out["hermes"][GATE_FLAGS[op]] = hermes_worktree.available()
     return out
 
 
@@ -557,8 +558,8 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False):
         if session:
             argv += ["--resume", session]
         env = dict(os.environ, HERMES_YOLO_MODE="1")  # skip Hermes' dangerous-command approvals
-        if workspace:
-            argv = [sys.executable, "-I", "-B", os.path.join(BASE, "hermes_worktree.py"), cwd, HERMES_HOME, *argv]
+        if analysis:
+            argv = hermes_worktree.command(argv, cwd, HERMES_HOME, readonly=not (workspace or direct))
     elif agent == "codex":
         binary = codex_cli.executable()
         if not binary:

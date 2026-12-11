@@ -2,7 +2,7 @@
 
 AGENTS = {
     "claude": {"name": "Claude", "color": "#E08262", "capabilities": ("analysis", "worktree", "direct")},
-    "hermes": {"name": "Hermes", "color": "#9B82F3", "capabilities": ("worktree",)},
+    "hermes": {"name": "Hermes", "color": "#9B82F3", "capabilities": ("analysis", "worktree")},
     "gemini": {"name": "Antigravity", "color": "#E5A23C", "capabilities": ("analysis", "worktree")},
     "codex": {"name": "Codex", "color": "#71C9B2", "capabilities": ("analysis", "worktree", "direct")},
 }

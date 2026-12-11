@@ -1,4 +1,4 @@
-"""Give a Hermes worktree process write access to its checkout and runtime state.
+"""Confine native Hermes to runtime state and, for editing, its assigned checkout.
 
 This launcher confines the native CLI or Python gateway.
 The caller supplies only server-resolved paths, never a command from the client.
@@ -58,20 +58,44 @@ def available():
     return False
 
 
-def launch(cwd, state, argv):
+def state_home(state):
+    return Path(state or os.environ.get("HERMES_HOME") or "~/.hermes").expanduser().resolve()
+
+
+def readonly_error(cwd, state):
+    root, home = Path(cwd).resolve(), state_home(state)
+    if (home.is_relative_to(root) or (home / "tmp").resolve().is_relative_to(root)
+            or (sys.platform == "linux" and root.is_relative_to(home))):
+        return "Hermes 的執行資料與專案目錄重疊，無法保證專案唯讀。"
+    return None
+
+
+def command(argv, cwd, state="", *, readonly=False):
+    mode = "--readonly" if readonly else "--worktree"
+    return [sys.executable, "-I", "-B", __file__, mode, cwd, state, *argv]
+
+
+def launch(cwd, state, argv, *, readonly):
     root = Path(cwd).resolve()
-    home = Path(state or os.environ.get("HERMES_HOME") or "~/.hermes").expanduser().resolve()
+    home = state_home(state)
+    error = readonly_error(cwd, state) if readonly else None
+    if error:
+        raise ValueError(error)
     os.environ.pop("HERMES_YOLO_MODE", None)
-    os.environ.update(TERMINAL_CWD=str(root), HERMES_WRITE_SAFE_ROOT=str(root), PYTHONDONTWRITEBYTECODE="1")
+    os.environ.update(TERMINAL_CWD=str(root), HERMES_WRITE_SAFE_ROOT=os.devnull if readonly else str(root), PYTHONDONTWRITEBYTECODE="1")
     # The private temporary directory is inside Hermes state, outside the reviewed files.
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     temp = home / "tmp"
     temp.mkdir(mode=0o700, exist_ok=True)
     os.environ["TMPDIR"] = str(temp)
-    paths = [root, home, Path("/dev/null")]
+    paths = [home, Path(os.devnull)]
+    if not readonly:
+        paths.append(root)
     if sys.platform == "darwin":
         locations = " ".join("(subpath " + json.dumps(str(p), ensure_ascii=False) + ")" for p in paths)
         profile = "(version 1)(allow default)(deny file-write*)(allow file-write* " + locations + ")"
+        if readonly:
+            profile += "(deny file-write* (subpath " + json.dumps(str(root), ensure_ascii=False) + "))"
         argv = ["/usr/bin/sandbox-exec", "-p", profile, *argv]
     elif sys.platform == "linux":
         linux_rules(paths)
@@ -83,5 +107,7 @@ def launch(cwd, state, argv):
 if __name__ == "__main__":
     if sys.argv[1:] == ["--probe"]:
         linux_rules([])
+    elif sys.argv[1] in ("--readonly", "--worktree"):
+        launch(sys.argv[2], sys.argv[3], sys.argv[4:], readonly=sys.argv[1] == "--readonly")
     else:
-        launch(sys.argv[1], sys.argv[2], sys.argv[3:])
+        sys.exit("unknown Hermes isolation mode")

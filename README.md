@@ -24,7 +24,7 @@ The thread shows Claude’s assignment, Codex’s result, and Claude’s review 
 
 ## Compare replies and review changes
 
-Choose **多人唯讀分析** to ask Claude and Codex the same question. Each reply streams independently, has its own Stop button, and reconnects after a refresh. Antigravity can also join the analysis.
+Choose **多人唯讀分析** to ask any two to four of Claude, Codex, Antigravity and Hermes the same question. Each reply streams independently, has its own Stop button, and reconnects after a refresh.
 
 Choose **獨立改檔** and select two to four of Claude, Codex, Antigravity and Hermes. Each starts in a separate Git worktree at the same commit. Open a file in a review card to see its diff, then merge that version or discard it with a recoverable backup. If a merge conflicts, you can ask an available agent to prepare a resolution for review in a fresh worktree. The project stays at its current version until you approve a merge.
 

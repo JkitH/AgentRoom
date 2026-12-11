@@ -46,7 +46,10 @@ def exchange(proc, req):
         if msg.get("id") == 3 and req.get("verify_file_tools"):
             sections = msg.get("result", {}).get("sections", [])
             names = {t["name"] for section in sections for t in section.get("tools", [])}
-            if not {"read_file", "write_file"} <= names <= {"read_file", "search_files", "write_file", "patch"}:
+            if req["verify_file_tools"] == "analysis":
+                if names != {"read_file", "search_files"}:
+                    raise ValueError("Hermes 容器未確認只啟用讀檔和搜尋，已停止唯讀分析。")
+            elif not {"read_file", "write_file"} <= names <= {"read_file", "search_files", "write_file", "patch"}:
                 raise ValueError("Hermes 容器未提供受限的檔案工具，已停止獨立改檔。")
             send(2, "prompt.submit", {"session_id": sid, "text": req["prompt"]})
             continue
@@ -104,7 +107,7 @@ def main():
             try:
                 # docker exec exits after the in-container TUI handles EOF. Killing
                 # only its client would let the checkout be reviewed while still live.
-                proc.wait(timeout=None if req.get("verify_file_tools") else 1)
+                proc.wait(timeout=None if req.get("verify_file_tools") and not req.get("cleanup") else 1)
             except subprocess.TimeoutExpired:
                 proc.terminate()
                 try:

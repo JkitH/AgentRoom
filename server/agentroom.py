@@ -507,10 +507,23 @@ def participant_type(key):
     return key
 
 
-def container_worktree_error(item, project):
+def container_operation_error(item, project, operation):
+    path = project.get("path")
+    if operation == "analysis":
+        if not item.get("readonly_tools"):
+            return "這個 Hermes 容器未提供唯讀分析工具。"
+        if item.get("container"):
+            if not path:
+                return "請先選擇專案。"
+            try:
+                hermes_instances.mounted_cwd(item.get("mounts", []), path, readonly=True)
+            except ValueError as exc:
+                return str(exc)
+        return None
+    if not item.get("container"):
+        return None
     if not item.get("scoped_writes"):
         return "這個 Hermes 容器未提供可限制寫入目錄的 Hermes 檔案工具。"
-    path = project.get("path")
     if not path:
         return "請先選擇專案。"
     try:
@@ -545,16 +558,25 @@ def operation_error(cfg, project, key, operation, profile=None):
                 return "這個 Hermes 實例未綁定在目前的專案機器。"
             status = item
             if item.get("python") and not hermes_worktree.available():
-                return "這台機器未提供原生 Hermes 的 worktree 寫入隔離。"
-            if item.get("container") and item.get("state") == "ok":
-                error = container_worktree_error(item, project)
+                return "這台機器未提供原生 Hermes 的檔案寫入隔離。"
+            if item.get("python") and operation == "analysis" and project.get("path"):
+                error = hermes_worktree.readonly_error(project["path"], item.get("home"))
+                if error:
+                    return error
+            if item.get("kind") == "Docker" and item.get("state") == "ok":
+                error = container_operation_error(item, project, operation)
                 if error:
                     return error
         else:
             if not host and not hermes_worktree.available():
-                return "這台機器未提供原生 Hermes 的 worktree 寫入隔離。"
+                return "這台機器未提供原生 Hermes 的檔案寫入隔離。"
             if hermes_remote(cfg, project) and not host:
                 return "這個 Hermes 在遠端，請選擇同一台機器上的專案或本機 Hermes 實例。"
+            if not host and operation == "analysis" and project.get("path"):
+                runtime = cfg["agents"]["hermes"].get("native_gateway") or NATIVE_GATEWAY
+                error = hermes_worktree.readonly_error(project["path"], runtime.get("home"))
+                if error:
+                    return error
             if host and REMOTE_HERMES.get("state") != "ok":
                 return "Hermes 在專案所在的主機上尚未就緒。" + (REMOTE_HERMES.get("hint") or "")
             binding = remote_hermes_key(cfg, profile or hermes_profile(project, cfg)) if host else "native"
@@ -1529,7 +1551,7 @@ class Turn:
         if p and p.poll() is None:
             # Let the bridge close the live gateway or remove its per-turn Docker
             # container before run_chain snapshots the checkout.
-            if self.worktree and self.instance and self.instance.get("kind") == "Docker":
+            if self.parallel and self.instance and self.instance.get("kind") == "Docker":
                 try:
                     p.terminate()
                 except ProcessLookupError:
@@ -1647,6 +1669,7 @@ class Turn:
                 ac["allow_handoff"] = not self.phase and not self.parallel and self.hops < self.limit
             if self.agent == "hermes":
                 ac["profile"] = self.profile
+            readonly = self.parallel and not (self.worktree or self.direct_write)
             runtime = self.instance
             if self.agent == "hermes" and not runtime:
                 runtime = ac.get("native_gateway") or NATIVE_GATEWAY
@@ -1654,15 +1677,16 @@ class Turn:
                     runtime = {**runtime, "profile": self.profile}
             if runtime:
                 try:
-                    argv, stdin_text = hermes_instances.gateway_command(runtime, prompt, session, self.cwd, child_env(), worktree=self.worktree)
+                    argv, stdin_text = hermes_instances.gateway_command(
+                        runtime, prompt, session, self.cwd, child_env(), worktree=self.worktree, readonly=readonly)
                 except (OSError, ValueError, subprocess.TimeoutExpired) as e:
                     acc = Acc(self.emit_text, self.emit_tool)
                     acc.error = str(e)
                     return acc, session, []
             else:
                 argv, stdin_text = cmd_fn(ac, prompt, session, self.cwd)
-                if self.agent == "hermes" and self.worktree:
-                    argv = [sys.executable, "-I", "-B", str(Path(__file__).with_name("hermes_worktree.py")), self.cwd, "", *argv]
+                if self.agent == "hermes" and self.parallel:
+                    argv = hermes_worktree.command(argv, self.cwd, readonly=readonly)
         acc = Acc(self.emit_text, self.emit_tool)
         stderr_tail = []
         log(f"turn {self.pid} {self.agent} resume={bool(session)} prompt_chars={len(prompt)}"

@@ -150,6 +150,19 @@ else:
         policy = json.loads(sys.argv[sys.argv.index("--settings")+1])
         assert not policy["allowNonWorkspaceAccess"] and "command(*)" in policy["permissions"]["deny"]
         Path("gemini.txt").write_text("gemini")
+    elif "chat" in sys.argv and os.environ.get("HERMES_WRITE_SAFE_ROOT") == os.devnull:
+        assert "--resume" not in sys.argv and not os.environ.get("HERMES_YOLO_MODE")
+        assert Path(sys.argv[sys.argv.index("--in")+1]) == Path.cwd()
+        if "READCHECK" in prompt:
+            assert Path("analysis-input.txt").read_text() == "read me"
+        try:
+            Path("analysis-write.txt").write_text("unexpected write")
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("Hermes wrote to the project during read-only analysis")
+        await_release()
+        reply = "Hermes read the project"
     elif "chat" in sys.argv and "WORKTREE_TEST" in prompt:
         assert Path(sys.argv[sys.argv.index("--in")+1]) == Path.cwd()
         assert Path(os.environ["HERMES_WRITE_SAFE_ROOT"]) == Path.cwd()
@@ -498,13 +511,14 @@ else:
         catalog = self.api(f"agents/refresh?pid={pid}", {})
         self.assertEqual(catalog["project_id"], pid)
         readers = catalog["operations"]["analysis"]
-        self.assertCountEqual(readers, ["claude", "codex", "gemini"])
+        self.assertCountEqual(readers, ["claude", "codex", "gemini", "hermes"])
         self.assertCountEqual(catalog["operations"]["worktree"], ["claude", "codex", "gemini", "hermes"])
         (self.project / "release").touch()
-        for count in (2, 3):
+        (self.project / "analysis-input.txt").write_text("read me")
+        for count in (2, 3, 4):
             for group in combinations(readers, count):
                 with self.subTest(group=group):
-                    result = self.api(room + "send", {"agents": group, "text": "ANALYSIS_TEST"})["message"]
+                    result = self.api(room + "send", {"agents": group, "text": "ANALYSIS_TEST READCHECK"})["message"]
                     self.wait_done(pid)
                     replies = [m for m in self.api(room + "messages")["messages"] if m.get("request_id") == result["id"]]
                     self.assertCountEqual([m["agent"] for m in replies if not m.get("error")], group)
@@ -517,7 +531,7 @@ else:
             snapshot = self.api(room + "messages")
             self.assertEqual((snapshot["messages"], snapshot["runs"]), (history, []))
 
-        reject({"agents": ["claude", "hermes"]}, "Hermes")
+        reject({"agents": ["hermes", "hermes"]}, "不同")
         reject({"agents": ["claude"], "mode": "worktree"}, "兩位")
         reject({"agents": ["claude", "codex"], "mode": "unknown"}, "模式")
         reject({"agents": ["claude", "claude"]}, "不同")
@@ -530,6 +544,7 @@ else:
             self.assertNotIn("codex", agents)
         reject({"agents": ["claude", "codex"]}, "關閉")
         reject({"agents": ["gemini", "hermes"], "mode": "worktree"}, "關閉")
+        reject({"agents": ["claude", "hermes"]}, "關閉")
         reject({"agent": "claude", "mention": "小紫"}, "關閉")
 
     def test_location_and_gate_flags_govern_worktree_and_analysis_independently(self):
@@ -566,9 +581,20 @@ else:
         self.assertEqual(len(history), 5)
         for reply in history[1:]:
             self.assertEqual(reply["review"]["files"], [{"status": "A", "path": reply["agent"] + ".txt"}])
-        omit.write_text(json.dumps([["codex", "can_worktree"], ["hermes", "can_worktree"]]))
+        (self.mini / "release").touch()
+        (self.mini / "analysis-input.txt").write_text("read me")
+        self.api(f"projects/{host}/send", {"agents": ["gemini", "hermes"], "text": "ANALYSIS_TEST READCHECK"})
+        self.wait_done(host)
+        history = self.api(f"projects/{host}/messages")["messages"]
+        self.assertEqual(next(m["text"] for m in history[-2:] if m["agent"] == "hermes"), "Hermes read the project")
+        self.assertFalse((self.mini / "analysis-write.txt").exists())
+        omit.write_text(json.dumps([["codex", "can_worktree"], ["hermes", "can_worktree"], ["hermes", "can_analyze"]]))
         old_gate = self.api(f"agents/refresh?pid={host}", {})["operations"]
         self.assertIn("codex", old_gate["analysis"])
+        self.assertNotIn("hermes", old_gate["analysis"])
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.api(f"projects/{host}/send", {"agents": ["gemini", "hermes"], "text": "old analysis gate"})
+        self.assertIn("遠端門衛", json.load(err.exception)["error"])
         self.assertNotIn("codex", old_gate["worktree"])
         self.assertNotIn("hermes", old_gate["worktree"])
         with self.assertRaises(urllib.error.HTTPError) as err:
@@ -579,18 +605,19 @@ else:
         self.assertIn("遠端門衛", json.load(err.exception)["error"])
         self.assertEqual(self.api(f"projects/{host}/messages")["messages"], history)
 
-    def test_three_way_analysis_stop_and_reconnect(self):
+    def test_four_way_analysis_stop_and_reconnect(self):
         pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
         readers = self.api(f"agents/refresh?pid={pid}", {})["operations"]["analysis"]
+        self.assertCountEqual(readers, ["claude", "codex", "gemini", "hermes"])
         room = f"projects/{pid}/"
         self.api(room + "send", {"agents": readers, "text": "ANALYSIS_TEST"})
         for _ in range(100):
             live = self.api(room + "messages")["runs"]
-            if len(live) == 3 and all(r["text"] for r in live):
+            if len(live) == len(readers) and all(r["text"] for r in live):
                 break
             time.sleep(.05)
         else:
-            self.fail("Three participants must stream before stopping any")
+            self.fail("All four participants must stream before stopping any")
         for run in live:
             with urllib.request.urlopen(self.url + "/api/" + room + "events?t=" + self.token, timeout=5) as stream:
                 sync = next(json.loads(line[5:]) for line in stream if line.startswith(b"data:"))
@@ -805,7 +832,16 @@ for line in sys.stdin:
     elif msg['id'] == 2:
         prompt = msg['params']['text']
         answer = ('resumed' if resume else 'new') + '/' + key
-        if os.environ.get('HERMES_WRITE_SAFE_ROOT'):
+        if os.environ.get('HERMES_WRITE_SAFE_ROOT') == os.devnull:
+            assert not resume and Path('analysis-input.txt').read_text() == 'read me'
+            try:
+                Path('analysis-write.txt').touch()
+            except PermissionError:
+                pass
+            else:
+                raise AssertionError('Hermes instance wrote during analysis')
+            answer = 'read/' + key
+        elif os.environ.get('HERMES_WRITE_SAFE_ROOT'):
             assert 'WORKTREE_TEST' in prompt and not resume and Path(os.environ['HERMES_WRITE_SAFE_ROOT']) == Path.cwd()
             Path('hermes.txt').write_text(key)
         if resume:
@@ -825,6 +861,7 @@ for line in sys.stdin:
         check_catalog()
         catalog = self.api("agents?pid=" + pid)
         self.assertIn("hermes:beta", catalog["operations"]["worktree"])
+        self.assertIn("hermes:beta", catalog["operations"]["analysis"])
         self.api("agents/hermes/nickname", {"key": "instance:beta", "nickname": "小紫"})
         self.api(f"projects/{pid}/repository", {})
         group_request = {"mode": "worktree", "agents": ["gemini", "hermes:beta"], "mention": "小紫", "text": "WORKTREE_TEST"}
@@ -835,6 +872,13 @@ for line in sys.stdin:
         self.assertIn("+beta", patch)
         self.assertEqual(sent["participant_names"]["hermes"], "小紫")
         self.assertFalse((self.project / "hermes.txt").exists())
+        (self.project / "analysis-input.txt").write_text("read me")
+        (self.project / "release").touch()
+        analysis = self.api(f"projects/{pid}/send", {**group_request, "mode": "analysis", "text": "ANALYSIS_TEST"})
+        self.wait_done(pid)
+        replies = self.api(f"projects/{pid}/messages")["messages"]
+        reply = next(m for m in replies if m.get("request_id") == analysis["message"]["id"] and m["agent"] == "hermes")
+        self.assertEqual((reply.get("text"), reply["instance_name"]), ("read/beta", "小紫"))
         for instance, prompt, expected in (("alpha", "first runtime message", "new/alpha"),
                                            ("beta", "other runtime message", "new/beta"),
                                            ("alpha", "resume please", "resumed/alpha")):

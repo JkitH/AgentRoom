@@ -97,7 +97,14 @@ let directWriter = "";
 let participants = [];
 const eligible = operation => operations[operation] || [];
 const participantType = a => a.startsWith("hermes:") ? "hermes" : a;
-const hasWorktreeGroup = () => new Set(eligible("worktree").map(participantType)).size >= 2;
+const hasGroup = mode => new Set(eligible(mode).map(participantType)).size >= 2;
+function initialParticipants(mode) {
+  const available = eligible(mode);
+  const previous = participants.filter(a => available.includes(a));
+  if (previous.length >= 2) return previous;
+  const preferred = [selected, ...(mode === "worktree" ? eligible("direct") : []), ...available].filter(a => available.includes(a));
+  return preferred.filter((a, i) => preferred.findIndex(other => participantType(a) === participantType(other)) === i).slice(0, 2);
+}
 function validGroup(mode, agents, writer) {
   if (agents.length < 2 || new Set(agents.map(participantType)).size !== agents.length) return false;
   if (mode === "direct" && !agents.includes(writer)) return false;
@@ -273,12 +280,8 @@ function agentMsgHTML(m) {
 async function selectWorktrees(initialize = false) {
   if (!initialize && ["worktree", "direct", "nogit"].includes(paired)) { paired = false; renderComposer(); return; }
   const id = cur?.id;
-  if (!id || !hasWorktreeGroup()) return;
-  const editors = eligible("worktree");
-  const previous = participants.filter(a => editors.includes(a));
-  const preferred = [selected, ...eligible("direct"), ...editors].filter(a => editors.includes(a));
-  participants = previous.length >= 2 ? previous : preferred.filter((a, i) =>
-    preferred.findIndex(other => participantType(a) === participantType(other)) === i).slice(0, 2);
+  if (!id || !hasGroup("worktree")) return;
+  participants = initialParticipants("worktree");
   paired = "checking"; repoHint = "檢查 Git 專案中…"; renderComposer();
   try {
     const repo = await api(`/projects/${id}/repository`, initialize ? {method: "POST"} : {});
@@ -473,15 +476,15 @@ function renderSwitch() {
     const disabled = paired && !eligible(paired === "analysis" ? "analysis" : "worktree").includes(a);
     return `<button type="button" class="pill${on ? " on" : ""}${note ? " warn" : ""}" aria-pressed="${on}" ${disabled ? "disabled" : ""} data-a="${a}" style="--c:${color(a)}" title="${esc(tip)}"><i></i>${esc(aname(a))}${note}</button>`;
   }).join("");
-  if (eligible("analysis").length >= 2 || paired === "analysis") {
-    sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill pair-toggle" aria-pressed="${paired === "analysis"}" title="選取兩位以上，各自串流回覆">多人唯讀分析</button>`);
+  if (hasGroup("analysis") || paired === "analysis") {
+    sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill pair-toggle" aria-pressed="${paired === "analysis"}" title="選取兩到四位，各自串流回覆">多人唯讀分析</button>`);
     sw.querySelector(".pair-toggle").onclick = () => {
       paired = paired === "analysis" ? false : "analysis";
-      if (paired) { participants = eligible("analysis").slice(0, 2); selected = participants[0]; }
+      if (paired) { participants = initialParticipants("analysis"); selected = participants[0]; }
       renderComposer(); $("#input").focus(); closeSlash();
     };
   }
-  if (hasWorktreeGroup() || (paired && paired !== "analysis")) {
+  if (hasGroup("worktree") || (paired && paired !== "analysis")) {
     sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill worktree-toggle" aria-pressed="${!!paired && paired !== "analysis"}">獨立改檔</button>`);
     sw.querySelector(".worktree-toggle").onclick = () => selectWorktrees();
   }
@@ -494,7 +497,7 @@ function renderSwitch() {
   });
   $("#composer").style.setProperty("--c", color(selected));
   $("#input").placeholder = runs.length ? `${runs.map(speaker).join("、")} 正在工作…`
-    : paired === "worktree" ? "選取兩到四位，各自在獨立 worktree 改檔…" : paired === "analysis" ? "選取至少兩位，分析同一個問題…" : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
+    : paired === "worktree" ? "選取兩到四位，各自在獨立 worktree 改檔…" : paired === "analysis" ? "選取兩到四位，分析同一個問題…" : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
 }
 
 function renderComposer() {
@@ -2219,9 +2222,9 @@ function addressedDraft(text) {
   }
   if (handles.length > 1) {
     const hermes = handles.find(h => participantType(h.agent) === "hermes");
-    if (hermes?.agent === "hermes" && !hermes.nickname && paired === "worktree") {
-      const available = eligible("worktree").filter(a => participantType(a) === "hermes");
-      const chosen = participants.find(a => available.includes(a));
+    if (hermes?.agent === "hermes" && !hermes.nickname) {
+      const available = eligible(paired === "worktree" ? "worktree" : "analysis").filter(a => participantType(a) === "hermes");
+      const chosen = paired ? participants.find(a => available.includes(a)) : available.includes(selected) && selected;
       hermes.agent = chosen || (available.length === 1 ? available[0] : "hermes");
     }
     return {mode: paired || "analysis", agents: handles.map(h => h.agent), mention: hermes?.nickname, text: rest};

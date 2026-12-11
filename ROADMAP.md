@@ -39,7 +39,7 @@
 
 ### A2. 多 agent 交叉對話
 
-- [x] 同一則問題可選 Claude、Codex、Antigravity 中的兩位或三位做唯讀分析，也可在開頭輸入 `@claude @antigravity`。回覆各自串流、各自停止，重新整理可接回。
+- [x] 同一則問題可選 Claude、Codex、Antigravity、Hermes 中的兩到四位做唯讀分析，也可在開頭輸入 `@claude @antigravity`。回覆各自串流、各自停止，重新整理可接回。
 - [x] 獨立改檔時，從 Claude、Codex、Antigravity、Hermes 選兩到四位，各從目前分支的同一個提交建立獨立 Git worktree。單選維持在專案內工作。
 - [x] 每份結果各有檔案清單與逐檔 diff。使用者可逐份合併或放棄。遇到衝突會列出檔案，可指定目前可用的 agent 在新 worktree 提出修正版。
 - [x] 合併或放棄後清理該份 worktree 和臨時分支。放棄前保存 Git 備份參照，審查卡顯示找回版本的指令。
