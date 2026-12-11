@@ -19,6 +19,7 @@ let AG = {
 };
 let allAgents = AG;
 let agentOrder = ORDER;
+let operations = {};
 let localHermes = [];
 let unboundHermes = {};
 let unavailableHermes = new Set();
@@ -38,6 +39,12 @@ function selectAgentStatuses() {
   }
   const hermesEnabled = allAgents.hermes?.enabled !== false;
   ORDER = agentOrder.filter(a => allAgents[a]?.enabled !== false);
+  if (onHost()) {
+    AG = { ...AG };
+    for (const a of agentOrder.filter(a => a !== "hermes")) {
+      AG[a] = { ...AG[a], state: "checking", hint: "", ...allAgents[a].host };
+    }
+  }
   if (hermesEnabled && localHermes.length && !onHost()) {
     AG = { ...AG };
     if (cur?.host === "local" || !HOST_SSH) AG.hermes = { ...AG.hermes, name: "Hermes · 原生" };
@@ -78,14 +85,7 @@ function selectAgentStatuses() {
   } else if (!ORDER.length) {
     selected = "";
   }
-  if (paired === "analysis") readers = readers.filter(a => ORDER.includes(a));
-  else if (!analysisAgents.every(a => ORDER.includes(a))) paired = false;
-  if (onHost()) {
-    AG = { ...AG };
-    for (const a of ["claude", "codex"]) {
-      if (allAgents[a]?.host) AG[a] = { ...allAgents[a], ...allAgents[a].host };
-    }
-  }
+  if (["analysis", "worktree"].includes(paired)) participants = participants.filter(a => eligible(paired).includes(a));
 }
 let projects = [];
 let cur = null;        // current project
@@ -94,9 +94,22 @@ let runs = [];         // each live reply has a stable run_id
 let paired = false;  // false, "analysis", or "worktree"
 let repoHint = "";
 let directWriter = "";
-let readers = ["claude", "codex"];
-const readCapable = ["claude", "codex", "gemini"];
-const analysisAgents = ["claude", "codex"];
+let participants = [];
+const eligible = operation => operations[operation] || [];
+const participantType = a => a.startsWith("hermes:") ? "hermes" : a;
+const hasGroup = mode => new Set(eligible(mode).map(participantType)).size >= 2;
+function initialParticipants(mode) {
+  const available = eligible(mode);
+  const previous = participants.filter(a => available.includes(a));
+  if (previous.length >= 2) return previous;
+  const preferred = [selected, ...(mode === "worktree" ? eligible("direct") : []), ...available].filter(a => available.includes(a));
+  return preferred.filter((a, i) => preferred.findIndex(other => participantType(a) === participantType(other)) === i).slice(0, 2);
+}
+function validGroup(mode, agents, writer) {
+  if (agents.length < 2 || new Set(agents.map(participantType)).size !== agents.length) return false;
+  if (mode === "direct" && !agents.includes(writer)) return false;
+  return agents.every(a => eligible(mode === "direct" && a !== writer ? "analysis" : mode).includes(a));
+}
 let es = null;
 let hermesFiles = true;  // false: Hermes runs on the host and this folder isn't synced there
 let hermesProfile = "";  // the Hermes profile (agent with its own memories) this project uses; "" = the host's default
@@ -104,15 +117,16 @@ let HN = "主機", LN = "筆電";  // what the user calls the host and the lapto
 let HOST_SSH = "";           // ssh target of the host ("" = no host connection set up)
 const onHost = () => !!(cur && cur.host === "host");
 const hostOffline = (p) => p?.host === "host" && (!HOST_SSH || (p.ssh_target && p.ssh_target !== HOST_SSH));
-// in a project on the host, Claude and Antigravity run on the host's own logins
-const stateOf = (a) => (onHost() && a !== "hermes" ? ((AG[a] || {}).host || {}).state || "checking" : (AG[a] || {}).state);
+const stateOf = a => AG[a]?.state;
 const tilde = (p) => String(p || "").replace(/^\/Users\/[^/]+/, "~");
 let selected = store.get("agent", "claude");
 let pending = [];      // files attached to the message being written
 const MAX_FILE = 40 * 1024 * 1024;
 
-async function api(path, opts = {}) {
-  const r = await fetch("/api" + path, {
+async function api(path, opts = {}, pid = cur?.id) {
+  const url = new URL("/api" + path, location.origin);
+  if (pid && /^\/(agents\b|settings\b|host\/setup\/disconnect$)/.test(path)) url.searchParams.set("pid", pid);
+  const r = await fetch(url, {
     method: opts.method || "GET",
     headers: { "X-AgentRoom-Token": TOKEN, "Content-Type": "application/json" },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
@@ -266,18 +280,19 @@ function agentMsgHTML(m) {
 async function selectWorktrees(initialize = false) {
   if (!initialize && ["worktree", "direct", "nogit"].includes(paired)) { paired = false; renderComposer(); return; }
   const id = cur?.id;
-  if (!id) return;
+  if (!id || !hasGroup("worktree")) return;
+  participants = initialParticipants("worktree");
   paired = "checking"; repoHint = "檢查 Git 專案中…"; renderComposer();
   try {
     const repo = await api(`/projects/${id}/repository`, initialize ? {method: "POST"} : {});
     if (cur?.id !== id || paired !== "checking") return;
     if (!repo.committed) {
-      paired = "nogit"; repoHint = "尚無 Git 起始版本。可建立本機起始提交，或指定一位直接改檔、另一位唯讀。";
+      paired = "nogit"; repoHint = "尚無 Git 起始版本。可建立本機起始提交，或指定一位直接改檔、其餘參與者唯讀。";
       renderComposer(); return;
     }
     if (!repo.target) throw new Error("請先切到要合併的 Git 分支。");
-    repoHint = `兩個 worktree 從 ${repo.target} 已提交的版本開始。${repo.dirty ? "目前未提交的變更會留在原專案。" : ""}`;
-    paired = "worktree"; selected = "claude"; renderComposer(); $("#input").focus(); closeSlash();
+    repoHint = `各自的 worktree 從 ${repo.target} 已提交的版本開始。${repo.dirty ? "目前未提交的變更會留在原專案。" : ""}`;
+    paired = "worktree"; selected = participants[0]; renderComposer(); $("#input").focus(); closeSlash();
   } catch (e) { if (cur?.id === id) { paired = false; renderComposer(); toast(e.message); } }
 }
 
@@ -292,15 +307,17 @@ function reviewHTML(id, agent, saved, error) {
     <span>${esc(cache?.error || error || "正在讀取變更…")}</span>
     ${cache?.error ? '<button data-decision="refresh">重新讀取</button>' : ""}</section>`;
   const pending = r.status === "ready" || r.status === "conflict";
-  const button = (act, label) => `<button type="button" data-decision="${act}" ${cache?.busy ? "disabled" : ""}>${esc(label)}</button>`;
+  const disabled = !cache?.review || cache.busy ? "disabled" : "";
+  const button = (act, label) => `<button type="button" data-decision="${act}" ${disabled}>${esc(label)}</button>`;
   return `<section class="review" data-review="${esc(id)}">
     <header><b>${esc(heading)}</b><span>${esc(decisionText[r.status] || r.status)} · ${esc(r.target)}</span></header>
     ${r.conflicts?.length ? `<p class="review-error">衝突檔案 · ${r.conflicts.map(esc).join("、")}</p>` : ""}
-    <div class="review-files">${r.files?.map(f => `<button type="button" data-file="${esc(f.path)}" aria-expanded="${cache?.path === f.path}"><b>${esc(f.status)}</b><span class="no-i18n">${esc(f.path)}</span></button>`).join("") || "<span>沒有檔案變更</span>"}</div>
+    <div class="review-files">${r.files?.map(f => `<button type="button" data-file="${esc(f.path)}" ${disabled} aria-expanded="${cache?.path === f.path}"><b>${esc(f.status)}</b><span class="no-i18n">${esc(f.path)}</span></button>`).join("") || "<span>沒有檔案變更</span>"}</div>
     ${cache?.path ? `<pre tabindex="0" class="review-patch">${(cache.diff ?? "讀取差異中…").split("\n").map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
     ${r.backup ? `<p>找回這個版本</p><code>git branch recovered-${esc(id)} ${esc(r.backup)}</code>` : ""}
     ${cache?.error || r.cleanup_error ? `<p class="review-error">${esc(cache?.error || r.cleanup_error)}</p>` : ""}
-    <footer>${pending ? button("merge", "合併到 " + r.target) + button("discard", "放棄並備份") + (r.status === "conflict" ? button("resolve-claude", "請 Claude 處理衝突") + button("resolve-codex", "請 Codex 處理衝突") : "")
+    ${cache?.error && !cache.review ? '<button data-decision="refresh">重新讀取</button>' : ""}
+    <footer>${pending ? button("merge", "合併到 " + r.target) + button("discard", "放棄並備份") + (r.status === "conflict" ? eligible("worktree").map(a => button("resolve-" + a, "請 " + aname(a) + " 處理衝突")).join("") : "")
         : r.cleaned ? "<span>工作目錄已清理</span>" : button(r.status === "merged" ? "merge" : "discard", "重新清理")}</footer>
   </section>`;
 }
@@ -359,7 +376,7 @@ function render() {
   for (const m of msgs) {
     if (m.role === "user") {
       // one relay marker per hand-over: the message that brings in another agent (or another Hermes agent) says so
-      const who = m.agents ? m.agents.map(aname).join(" + ") + (m.worktrees ? " · 獨立改檔" : m.direct_writer ? " · " + aname(m.direct_writer) + " 改檔" : " · 唯讀分析") : speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
+      const who = m.agents ? m.agents.map(a => m.participant_names?.[a] || aname(a)).join(" + ") + (m.worktrees ? " · 獨立改檔" : m.direct_writer ? " · " + aname(m.direct_writer) + " 改檔" : " · 唯讀分析") : speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
       const to = m.agents ? (m.worktrees ? "worktrees" : "analysis") : m.agent + "|" + (m.instance || "") + "|" + (m.profile || "");
       const label = m.agents ? esc(who) : lastTo === null ? `→ ${esc(who)}` : lastTo !== to ? `改由 <b>${esc(who)}</b> 接手` : "";
       lastTo = to;
@@ -455,29 +472,32 @@ function renderSwitch() {
     }
     if (AG[a].instance) tip = [AG[a].where, tip].filter(Boolean).join(" · ");
     if (i < 9) tip = (tip ? tip + "\n" : "") + `⌘${i + 1}`;
-    const on = paired === "analysis" ? readers.includes(a) : paired ? analysisAgents.includes(a) : a === selected;
-    return `<button type="button" class="pill${on ? " on" : ""}${note ? " warn" : ""}" aria-pressed="${on}" data-a="${a}" style="--c:${color(a)}" title="${esc(tip)}"><i></i>${esc(aname(a))}${note}</button>`;
+    const on = paired ? participants.includes(a) : a === selected;
+    const disabled = paired && !eligible(paired === "analysis" ? "analysis" : "worktree").includes(a);
+    return `<button type="button" class="pill${on ? " on" : ""}${note ? " warn" : ""}" aria-pressed="${on}" ${disabled ? "disabled" : ""} data-a="${a}" style="--c:${color(a)}" title="${esc(tip)}"><i></i>${esc(aname(a))}${note}</button>`;
   }).join("");
-  if (readCapable.filter(a => ORDER.includes(a)).length >= 2) {
-    sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill pair-toggle" aria-pressed="${paired === "analysis"}" title="選取兩位以上，各自串流回覆">多人唯讀分析</button>
-      ${analysisAgents.every(a => ORDER.includes(a)) ? `<button type="button" class="pill worktree-toggle" aria-pressed="${paired === "worktree"}">雙選改檔</button>` : ""}`);
+  if (hasGroup("analysis") || paired === "analysis") {
+    sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill pair-toggle" aria-pressed="${paired === "analysis"}" title="選取兩到四位，各自串流回覆">多人唯讀分析</button>`);
     sw.querySelector(".pair-toggle").onclick = () => {
       paired = paired === "analysis" ? false : "analysis";
-      if (paired) { readers = readCapable.filter(a => ORDER.includes(a)).slice(0, 2); selected = readers[0]; }
+      if (paired) { participants = initialParticipants("analysis"); selected = participants[0]; }
       renderComposer(); $("#input").focus(); closeSlash();
     };
   }
-  const edit = sw.querySelector(".worktree-toggle");
-  if (edit) edit.onclick = () => selectWorktrees();
+  if (hasGroup("worktree") || (paired && paired !== "analysis")) {
+    sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill worktree-toggle" aria-pressed="${!!paired && paired !== "analysis"}">獨立改檔</button>`);
+    sw.querySelector(".worktree-toggle").onclick = () => selectWorktrees();
+  }
   sw.querySelectorAll("[data-a]").forEach(b => b.onclick = () => {
     const a = b.dataset.a;
-    if (paired !== "analysis" || !readCapable.includes(a)) return pick(a);
-    readers = readers.includes(a) ? readers.filter(k => k !== a) : [...readers, a];
+    if (!paired) return pick(a);
+    if (!["analysis", "worktree", "nogit"].includes(paired)) return;
+    participants = participants.includes(a) ? participants.filter(k => k !== a) : [...participants.filter(k => participantType(k) !== participantType(a)), a];
     renderComposer(); $("#input").focus();
   });
   $("#composer").style.setProperty("--c", color(selected));
   $("#input").placeholder = runs.length ? `${runs.map(speaker).join("、")} 正在工作…`
-    : paired === "worktree" ? "請 Claude 和 Codex 各自改檔…" : paired === "analysis" ? "選取至少兩位，分析同一個問題…" : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
+    : paired === "worktree" ? "選取兩到四位，各自在獨立 worktree 改檔…" : paired === "analysis" ? "選取兩到四位，分析同一個問題…" : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
 }
 
 function renderComposer() {
@@ -488,8 +508,8 @@ function renderComposer() {
   if (paired === "nogit") {
     const choices = [["初始化 Git 並提交", () => {
       if (confirm("將目前所有未忽略的專案檔案建立為本機起始提交？")) selectWorktrees(true);
-    }], ...analysisAgents.map(a => [aname(a) + " 直接改檔", () => {
-      paired = "direct"; directWriter = a; repoHint = aname(a) + " 直接改原專案，另一位唯讀。"; renderComposer();
+    }], ...participants.filter(a => validGroup("direct", participants, a)).map(a => [aname(a) + " 直接改檔", () => {
+      paired = "direct"; directWriter = a; repoHint = aname(a) + " 直接改原專案，其餘參與者唯讀。"; renderComposer();
     }])];
     for (const [label, click] of choices) {
       const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.onclick = click; hint.append(b);
@@ -500,7 +520,13 @@ function renderComposer() {
   if (running?.analysis) {
     btn.textContent = runs.some(r => r.worktree || r.direct_writer) ? "改檔中" : "分析中"; btn.classList.remove("stop"); btn.disabled = true;
   } else if (running) { btn.textContent = running.hops ? "停止整條交接" : "停止 " + speaker(running); btn.classList.add("stop"); btn.disabled = false; btn.style.setProperty("--c", color(running.agent)); }
-  else { btn.textContent = "送出"; btn.classList.remove("stop"); btn.style.removeProperty("--c"); btn.disabled = ["checking", "nogit"].includes(paired) || (paired === "analysis" && readers.length < 2) || !selected || hostOffline(cur) || (!$("#input").value.trim() && !pending.some((p) => p.status === "ok")); }
+  else {
+    const draft = addressedDraft($("#input").value.trim());
+    const invalid = draft.mode && !validGroup(draft.mode, draft.agents, directWriter);
+    btn.textContent = "送出"; btn.classList.remove("stop"); btn.style.removeProperty("--c");
+    btn.disabled = invalid || !selected || hostOffline(cur) || (!draft.text && !pending.some(p => p.status === "ok"));
+    btn.title = invalid ? "請選擇目前專案中可執行這項操作的參與者。" : "Enter 送出，Shift+Enter 換行";
+  }
 }
 
 /* ------------------------------------------------------------ attachments */
@@ -1411,7 +1437,10 @@ function applyNames() {
 /* ------------------------------------------------------------ actions */
 let agentStatusRevision = 0;
 function showAgentStatus(j) {
+  if (j.project_id !== (cur?.id || null)) return;
   agentStatusRevision++;
+  const previousEditors = eligible("worktree").join();
+  operations = j.operations;
   agentOrder = j.order; allAgents = j.agents; localHermes = j.hermes_instances || [];
   unboundHermes = j.unbound_hermes || {};
   unavailableHermes = new Set([...Object.keys(unboundHermes), ...(j.deleted_hermes || [])]);
@@ -1419,13 +1448,14 @@ function showAgentStatus(j) {
   if (j.names) { HN = j.names.host || HN; LN = j.names.laptop || LN; applyNames(); }
   renderAgentStatus();
   if (!$("#settingsPage").hidden && settingsData) renderSettingsPage();
-  if (cur) renderComposer();
+  if (cur && previousEditors !== eligible("worktree").join() && $("#msgs .review")) render();
+  else if (cur) renderComposer();
 }
 
 async function loadAgents(refresh) {
   const revision = agentStatusRevision;
   try {
-    const j = refresh ? await api("/agents/refresh?pid=" + encodeURIComponent(cur?.id || ""), { method: "POST" }) : await api("/agents");
+    const j = refresh ? await api("/agents/refresh", { method: "POST" }) : await api("/agents");
     if (refresh || revision === agentStatusRevision) showAgentStatus(j);
     return true;
   } catch (e) { return false; }
@@ -1436,7 +1466,7 @@ function refreshHermes() {
   if (document.hidden || !$("#modelMenu").hidden || !$("#agentPopover").hidden) return;
   if (!hermesRefresh) {
     const revision = agentStatusRevision;
-    hermesRefresh = api("/agents/hermes/refresh?pid=" + encodeURIComponent(cur?.id || ""), { method: "POST" })
+    hermesRefresh = api("/agents/hermes/refresh", { method: "POST" })
       .then(j => revision === agentStatusRevision ? showAgentStatus(j) : loadAgents(false))
       .catch(() => {}).finally(() => { hermesRefresh = null; });
   }
@@ -2097,15 +2127,15 @@ async function openProject(id) {
   document.body.classList.remove("drawer");
   if (!cur || cur.id !== id) { clearPending(); paired = false; }
   if (es) { es.close(); es = null; }
-  let j;
-  try { j = await api(`/projects/${id}/messages`); } catch (e) { toast(e.message); return; }
+  let j, catalog;
+  try { [j, catalog] = await Promise.all([api(`/projects/${id}/messages`), api("/agents", {}, id)]); }
+  catch (e) { toast(e.message); return; }
   if (request !== projectRequest) return;
   reviewCache.clear();
   cur = j.project; msgs = j.messages; runs = j.runs; hermesFiles = j.hermes_files !== false;
   hermesProfile = j.hermes_profile || "";
   sk.places = null;
-  selectAgentStatuses();
-  renderAgentStatus();  // the agent picker under Hermes is per project
+  showAgentStatus(catalog);
   store.set("project", id);
   if (NATIVE) bridge.postMessage({ action: "viewing", pid: id });  // no notification for the project on screen
   $("#msgs").hidden = false; $("#empty").hidden = true; $("#composer").hidden = false; $("#resetBtn").hidden = false;
@@ -2169,6 +2199,40 @@ $("#msgs").addEventListener("click", e => {
   if (button) stopRun(button.dataset.stop);
 });
 
+function addressedDraft(text) {
+  const handles = [];
+  let rest = text;
+  if (rest.startsWith("@")) {
+    const aliases = agentOrder.flatMap(agent => [agent, allAgents[agent].name].map(name => ({name, agent})));
+    for (const agent of ORDER) {
+      const name = AG[agent].nickname;
+      if (name) aliases.push({name, agent, nickname: name});
+    }
+    for (const profile of AG.hermes.profiles || []) {
+      if (profile.nickname) aliases.push({name: profile.nickname, agent: "hermes", nickname: profile.nickname});
+    }
+    aliases.sort((a, b) => b.name.length - a.name.length);
+    while (rest.startsWith("@")) {
+      const handle = aliases.find(({name}) => rest.slice(1, 1 + name.length).toLowerCase() === name.toLowerCase()
+        && (!rest[1 + name.length] || /[\s,:：，]/.test(rest[1 + name.length])));
+      if (!handle) break;
+      handles.push(handle);
+      rest = rest.slice(1 + handle.name.length).replace(/^[\s,:：，]+/, "");
+    }
+  }
+  if (handles.length > 1) {
+    const hermes = handles.find(h => participantType(h.agent) === "hermes");
+    if (hermes?.agent === "hermes" && !hermes.nickname) {
+      const available = eligible(paired === "worktree" ? "worktree" : "analysis").filter(a => participantType(a) === "hermes");
+      const chosen = paired ? participants.find(a => available.includes(a)) : available.includes(selected) && selected;
+      hermes.agent = chosen || (available.length === 1 ? available[0] : "hermes");
+    }
+    return {mode: paired || "analysis", agents: handles.map(h => h.agent), mention: hermes?.nickname, text: rest};
+  }
+  if (paired) return {mode: paired, agents: participants, text};
+  return {handle: handles[0], text: rest};
+}
+
 async function send() {
   if (!cur) return;
   if (runs.length) {
@@ -2185,45 +2249,34 @@ async function send() {
   if (!text && !files.length) return;
   if (hostOffline(cur)) { toast("請先重新配對這個專案的遠端主機。"); return; }
   if (["checking", "nogit"].includes(paired)) return;
-  if (!paired) {
-    const multi = text.match(/^((?:@(?:claude|codex|antigravity|gemini)\s+){2,})([\s\S]+)/i);
-    if (multi) {
-      const targets = [...new Set(multi[1].trim().toLowerCase().split(/\s+/).map(a => a === "@antigravity" ? "gemini" : a.slice(1)))];
-      if (targets.length < 2 || targets.some(a => !ORDER.includes(a))) return toast("請選擇已啟用的分析對象。");
-      paired = "analysis"; readers = targets; text = multi[2].trim();
+  const draft = addressedDraft(text);
+  let target;
+  if (draft.mode) {
+    if (!validGroup(draft.mode, draft.agents, directWriter)) return toast("請選擇目前專案中可執行這項操作的參與者。");
+    target = { agents: draft.agents, mode: draft.mode, writer: directWriter, mention: draft.mention };
+    text = draft.text;
+  } else {
+    const handle = draft.handle;
+    if (handle) {
+      let agent = handle.agent;
+      if (agent === "hermes" && !handle.nickname) {
+        if (AG[selected]?.instance) agent = selected;
+        else if (!ORDER.includes("hermes")) {
+          const available = ORDER.filter(a => AG[a]?.instance && AG[a].state === "ok");
+          if (available.length !== 1) return toast("請選擇要呼叫的 Hermes，或使用它的暱稱。");
+          agent = available[0];
+        }
+      }
+      if (!ORDER.includes(agent)) return toast("這個 agent 在目前的專案中無法使用。");
+      pick(agent);
+      text = draft.text;
     }
+    target = { agent: AG[selected]?.instance ? "hermes" : selected, instance: AG[selected]?.instance, mention: handle?.nickname };
   }
-  if (paired === "analysis" && readers.length < 2) return toast("請選擇至少兩位分析對象。");
-  const aliases = ORDER.filter(a => AG[a].nickname).map(a => [AG[a].nickname, a]);
-  for (const p of AG.hermes.profiles || []) if (p.nickname) aliases.push([p.nickname, "hermes"]);
-  let mention;
-  if (!paired && text.startsWith("@")) {
-    const match = aliases.sort((a, b) => b[0].length - a[0].length).find(([name]) =>
-      text.slice(1, 1 + name.length).toLowerCase() === name.toLowerCase() &&
-      (!text[1 + name.length] || /[\s,:：，]/.test(text[1 + name.length])));
-    if (match) {
-      mention = match[0]; pick(match[1]);
-      text = text.slice(1 + mention.length).replace(/^[\s,:：，]+/, "");
-      if (!text && !files.length) return;
-    }
-  }
-  const m = text.match(/^@(claude|hermes|antigravity|gemini|codex)\b[\s,:：，]*/i);
-  if (!paired && !mention && m) {
-    const handle = m[1].toLowerCase();
-    const target = handle === "antigravity" ? "gemini" : handle;
-    if (target === "hermes" && !AG[selected]?.instance && !ORDER.includes("hermes")) {
-      const available = ORDER.filter(a => AG[a]?.instance && AG[a].state === "ok");
-      if (available.length !== 1) return toast("請選擇要呼叫的 Hermes，或使用它的暱稱。");
-      pick(available[0]);
-    } else if (target !== "hermes" || !AG[selected]?.instance) pick(target);
-    text = text.slice(m[0].length).trim();
-    if (!text && !files.length) return;
-  }
+  if (!text && !files.length) return;
   const raw = input.value;
   input.value = ""; autosize();
   try {
-    const target = paired ? { agents: paired === "analysis" ? readers : analysisAgents, mode: paired, writer: directWriter } :
-      { agent: AG[selected]?.instance ? "hermes" : selected, instance: AG[selected]?.instance, mention };
     await api(`/projects/${cur.id}/send`, { method: "POST", body: { ...target, text, files } });
     clearPending(); renderComposer();
   } catch (e) {

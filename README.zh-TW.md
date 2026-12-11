@@ -24,9 +24,9 @@ AgentRoom 讓 Claude Code、Codex、Antigravity 和 Hermes 在同一個專案裡
 
 ## 比較回覆與審查改檔
 
-選「多人唯讀分析」讓 Claude 和 Codex 回答同一個問題，也可以加入 Antigravity。每張回覆卡獨立串流、可個別停止，重新整理後會接回進度。
+選「多人唯讀分析」，從 Claude、Codex、Antigravity、Hermes 任選兩到四位回答同一個問題。每張回覆卡獨立串流、可個別停止，重新整理後會接回進度。
 
-選「雙選改檔」讓 Claude 和 Codex 從目前提交各開一個 Git worktree。在各自的審查卡點檔名看 diff，再選擇合併或「放棄並備份」。兩份變更若有衝突，可請任一位在新 worktree 提出修正版，由你確認後合併。審查卡也會保留放棄版本的找回指令。
+選「獨立改檔」，從 Claude、Codex、Antigravity、Hermes 選兩到四位，各自從同一個提交開一個 Git worktree。在各自的審查卡點檔名看 diff，再選擇合併或「放棄並備份」。合併若有衝突，可請一位可用的 agent在新 worktree 提出修正版，由你確認後合併。審查卡也會保留放棄版本的找回指令。
 
 Claude、Codex、Antigravity 和已綁定的 Hermes 都能接手工作。每則使用者訊息預設最多交接三次，交回驗收也計一次。可在設定調整，或按「停止整條交接」結束後續步驟。
 

@@ -32,7 +32,19 @@ def status(binary, env):
     return {"state": "ok", "model_list": models[:40]}
 
 
-def analysis_flags():
-    denied = ["write_file(*)", "command(*)", "mcp(*)", "download_url(*)", "execute_url(*)"]
-    return ["--mode", "plan", "--disable-slash-commands", "--settings",
-            json.dumps({"permissions": {"allow": ["read_file(*)"], "deny": denied}})]
+def permission_flags(analysis, worktree, allow):
+    if not analysis and not worktree:
+        flags = ["--mode", "accept-edits", "--dangerously-skip-permissions"]
+        if allow:
+            flags += ["--settings", json.dumps({"permissions": {"allow": allow}})]
+        return flags
+
+    denied = ["command(*)", "mcp(*)", "download_url(*)", "execute_url(*)"]
+    if worktree:
+        # accept-edits grants edits only in the active workspace.
+        settings = {"allowNonWorkspaceAccess": False, "permissions": {"allow": [], "deny": denied}}
+        flags = ["--mode", "accept-edits", "--sandbox"]
+    else:
+        settings = {"permissions": {"allow": ["read_file(*)"], "deny": ["write_file(*)", *denied]}}
+        flags = ["--mode", "plan"]
+    return [*flags, "--disable-slash-commands", "--settings", json.dumps(settings)]

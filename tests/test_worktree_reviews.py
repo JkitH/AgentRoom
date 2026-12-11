@@ -80,8 +80,10 @@ class Worktrees(unittest.TestCase):
         self.assertEqual(fresh["status"], "conflict")
         self.assertEqual(fresh["conflicts"], ["shared.txt"])
         new = "c" * 16
-        wt.prepare(self.store, self.repo, {"claude": new}, {"rid": self.ids["codex"], "commit": fresh["commit"]})
-        with wt.writer(self.store, self.repo, new, "claude") as (cwd, _):
+        wt.prepare(self.store, self.repo, {"hermes": new}, {"rid": self.ids["codex"], "commit": fresh["commit"]},
+                   container_hermes=True)
+        with wt.writer(self.store, self.repo, new, "hermes") as (cwd, _):
+            self.assertTrue(Path(cwd).is_relative_to(self.repo / ".git" / "agentroom-checkouts"))
             path = Path(cwd) / "shared.txt"
             self.assertIn("<<<<<<<", path.read_text())
             path.write_text("combined\n")

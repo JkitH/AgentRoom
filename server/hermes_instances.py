@@ -14,7 +14,9 @@ import sys
 import uuid
 
 import hermes_model
+import hermes_worktree
 
+CONTAINER_SCOPE = Path(__file__).with_name("hermes_container_scope.py")
 IMAGE = "nousresearch/hermes-agent:latest"
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,90}\Z")
 
@@ -94,11 +96,25 @@ def discover(settings, env):
         for item in found.values():
             if item.get("kind") == "Docker":
                 item["docker_bin"] = docker
+            if item.get("container") and item.get("state") == "ok":
+                name = item["container"]
+                mounts = docker_output(docker, ["inspect", "--format", "{{json .Mounts}}", name], env)
+                item["mounts"] = json.loads(mounts or "[]")
+                modes = docker_output(docker, [
+                    "exec", "--user", item.get("user") or "hermes", name, "python", "-I", "-B", "-c",
+                    CONTAINER_SCOPE.read_text(), "--probe"], env).splitlines()
+                item.update(scoped_writes="worktree" in modes, readonly_tools="analysis" in modes)
             if not item.get("volume"):
                 continue
             exists = docker_output(docker, ["volume", "inspect", "--format", "{{.Name}}", item["volume"]], env)
             image = docker_output(docker, ["image", "inspect", "--format", "{{.Id}}", item["image"]], env)
             ready = bool(exists and image and exists not in used_volumes)
+            if ready:
+                modes = docker_output(docker, [
+                    "run", "--rm", "--pull=never", "--network", "none", "--read-only", "--tmpfs", "/tmp",
+                    "--label", "io.agentroom.turn=true", "--user", item.get("user") or "hermes",
+                    "--entrypoint", "python", item["image"], "-I", "-B", "-c", CONTAINER_SCOPE.read_text(), "--probe"], env)
+                item["readonly_tools"] = "analysis" in modes.splitlines()
             item.update(state="ok" if ready else "off",
                         hint="" if ready else "資料卷已有容器使用，或本機缺少指定的資料卷或映像")
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -142,7 +158,7 @@ def mount_arg(*fields):
     return buf.getvalue().rstrip("\n")
 
 
-def mounted_cwd(mounts, cwd):
+def mounted_cwd(mounts, cwd, *, readonly=False):
     project = Path(cwd).resolve()
     for m in sorted(mounts, key=lambda m: len(m.get("Source", "")), reverse=True):
         if m.get("Type") != "bind":
@@ -151,13 +167,13 @@ def mounted_cwd(mounts, cwd):
             rel = project.relative_to(Path(m["Source"]).resolve())
         except ValueError:
             continue
-        if not m.get("RW"):
+        if not readonly and not m.get("RW"):
             raise ValueError("這個專案掛載為唯讀，請在 Docker 改成可寫入。")
         return str(PurePosixPath(m["Destination"], *rel.parts))
     raise ValueError("這個容器看不到專案。請在 Docker 將專案資料夾掛載到容器，再送一次。")
 
 
-def gateway_command(item, prompt, session, cwd, env):
+def gateway_command(item, prompt, session, cwd, env, *, worktree=False, readonly=False):
     work = cwd
     home = item.get("home") or ""
     cleanup = []
@@ -173,8 +189,16 @@ def gateway_command(item, prompt, session, cwd, env):
             raw = docker_output(docker, ["inspect", "--format", "{{json .Mounts}}", name], env)
             if not raw:
                 raise ValueError("讀不到 Hermes 容器，請確認 Docker 與容器已啟動。")
-            work = mounted_cwd(json.loads(raw), cwd)
-            cmd = [docker, "exec", "-i", "--user", user, "--workdir", work, name]
+            work = mounted_cwd(json.loads(raw), cwd, readonly=readonly)
+            cmd = [docker, "exec", "-i", "--user", user, "--workdir", work]
+            if readonly:
+                cmd += ["--env", "TERMINAL_CWD=" + work]
+            elif worktree:
+                if not item.get("scoped_writes") or ":" in work:
+                    raise ValueError("這個容器不支援指定的 worktree 寫入範圍。")
+                cmd += ["--env", "HERMES_TUI_TOOLSETS=file", "--env", "HERMES_WRITE_SAFE_ROOT=" + work,
+                        "--env", "TERMINAL_CWD=" + work]
+            cmd.append(name)
         else:
             volume = item["volume"]
             if (docker_output(docker, ["volume", "inspect", "--format", "{{.Name}}", volume], env) != volume
@@ -183,15 +207,29 @@ def gateway_command(item, prompt, session, cwd, env):
                                  '{{.ID}} {{.Label "io.agentroom.turn"}}'], env).splitlines())):
                 raise ValueError("Hermes 資料卷不存在或已連接其他容器。請重新檢查。")
             name = "agentroom-turn-" + uuid.uuid4().hex
+            project_mount = ["type=bind", "source=" + cwd, "target=" + work]
+            if readonly:
+                project_mount.append("readonly")
             cmd = [docker, "run", "--rm", "--pull=never", "-i", "--name", name,
                    "--label", "io.agentroom.turn=true", "--user", user, "--workdir", work,
                    "--mount", mount_arg("type=volume", "source=" + volume, "target=/opt/data"),
-                   "--mount", mount_arg("type=bind", "source=" + cwd, "target=" + work),
+                   "--mount", mount_arg(*project_mount),
                    "--entrypoint", "python", item["image"]]
             cleanup = [docker, "rm", "-f", name]
         if item.get("container"):
             cmd.append("python")
-    cmd += ["-I", "-m", "tui_gateway.entry"]
+    if readonly and not item.get("python"):
+        if not item.get("readonly_tools"):
+            raise ValueError("這個 Hermes 容器未提供唯讀分析工具。")
+        cmd += ["-I", "-B", "-c", CONTAINER_SCOPE.read_text()]
+    else:
+        cmd += ["-I", "-m", "tui_gateway.entry"]
+        if item.get("python") and (worktree or readonly):
+            cmd = hermes_worktree.command(cmd, work, home, readonly=readonly)
     request = {"argv": cmd, "cleanup": cleanup, "cwd": work, "project": cwd, "prompt": prompt.replace(cwd, work),
                "session": session, "profile": item.get("profile", ""), "home": os.path.expanduser(home) if item.get("python") else ""}
+    if readonly and not item.get("python"):
+        request["verify_file_tools"] = "analysis"
+    elif worktree and item.get("container"):
+        request["verify_file_tools"] = "worktree"
     return [sys.executable, "-I", "-B", str(Path(__file__).with_name("hermes_gateway.py"))], json.dumps(request)
