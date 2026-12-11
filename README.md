@@ -22,6 +22,14 @@ With Claude Code and Codex both signed in on the Mac that holds the project, sel
 
 The thread shows Claude’s assignment, Codex’s result, and Claude’s review in order. You can close the browser tab while the app keeps running. **Stop** cancels the remaining handoff steps. To choose the next agent yourself, use the buttons below the message box.
 
+## Compare replies and review changes
+
+Choose **多人唯讀分析** to ask Claude and Codex the same question. Each reply streams independently, has its own Stop button, and reconnects after a refresh. Antigravity can also join the analysis.
+
+Choose **雙選改檔** to give Claude and Codex separate Git worktrees starting at the current commit. Open a file in either review card to see its diff, then merge that version or discard it with a recoverable backup. If the two versions conflict, you can ask either agent to prepare a resolution for review in a fresh worktree. The project stays at its current version until you approve a merge.
+
+An agent can hand work to Claude, Codex, Antigravity or a bound Hermes instance. Each user message allows three handoffs by default, including returns for review. Adjust the limit in Settings or stop the entire chain from the conversation.
+
 ## Work on a Mac mini over SSH
 
 | Where | First-time setup |

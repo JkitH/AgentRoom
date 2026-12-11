@@ -40,13 +40,14 @@
       <div id="pending" hidden></div>
       <div class="box">
         <div id="slashMenu" role="listbox" aria-label="skills" hidden></div>
+        <div id="worktreeHint" hidden></div>
         <textarea id="input" rows="1" aria-label="訊息"></textarea>
         <div class="bar">
           <button id="attachBtn" class="clip" title="附加圖片或檔案（也可以直接貼上，或拖進視窗）" aria-label="附加檔案">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11.5 12.6 19.4a5 5 0 0 1-7.1-7.1l8.3-8.3a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg>
           </button>
           <input type="file" id="fileInput" multiple hidden>
-          <div id="switch" role="radiogroup" aria-label="誰來回答"></div>
+          <div id="switch" role="group" aria-label="誰來回答"></div>
           <span class="bar-gap"></span>
           <button id="sendBtn" title="Enter 送出，Shift+Enter 換行">送出</button>
         </div>

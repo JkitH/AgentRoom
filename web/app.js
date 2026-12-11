@@ -78,6 +78,8 @@ function selectAgentStatuses() {
   } else if (!ORDER.length) {
     selected = "";
   }
+  if (paired === "analysis") readers = readers.filter(a => ORDER.includes(a));
+  else if (!analysisAgents.every(a => ORDER.includes(a))) paired = false;
   if (onHost()) {
     AG = { ...AG };
     for (const a of ["claude", "codex"]) {
@@ -88,7 +90,13 @@ function selectAgentStatuses() {
 let projects = [];
 let cur = null;        // current project
 let msgs = [];
-let running = null;    // live turn {agent, text, tools, started}
+let runs = [];         // each live reply has a stable run_id
+let paired = false;  // false, "analysis", or "worktree"
+let repoHint = "";
+let directWriter = "";
+let readers = ["claude", "codex"];
+const readCapable = ["claude", "codex", "gemini"];
+const analysisAgents = ["claude", "codex"];
 let es = null;
 let hermesFiles = true;  // false: Hermes runs on the host and this folder isn't synced there
 let hermesProfile = "";  // the Hermes profile (agent with its own memories) this project uses; "" = the host's default
@@ -250,31 +258,130 @@ function agentMsgHTML(m) {
     ${m.assignment ? `<details class="assignment"><summary>委派內容</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
     <div class="body">${md(m.text)}</div>
     ${m.error ? `<div class="err-box">${esc(m.error)}</div>` : ""}
+    ${m.limit_reached ? `<div class="stopped">已達本則訊息的交接上限（${esc(m.limit)} 次）</div>` : ""}
     ${m.stopped ? `<div class="stopped">已中止</div>` : ""}
   </div>`;
 }
+
+async function selectWorktrees(initialize = false) {
+  if (!initialize && ["worktree", "direct", "nogit"].includes(paired)) { paired = false; renderComposer(); return; }
+  const id = cur?.id;
+  if (!id) return;
+  paired = "checking"; repoHint = "檢查 Git 專案中…"; renderComposer();
+  try {
+    const repo = await api(`/projects/${id}/repository`, initialize ? {method: "POST"} : {});
+    if (cur?.id !== id || paired !== "checking") return;
+    if (!repo.committed) {
+      paired = "nogit"; repoHint = "尚無 Git 起始版本。可建立本機起始提交，或指定一位直接改檔、另一位唯讀。";
+      renderComposer(); return;
+    }
+    if (!repo.target) throw new Error("請先切到要合併的 Git 分支。");
+    repoHint = `兩個 worktree 從 ${repo.target} 已提交的版本開始。${repo.dirty ? "目前未提交的變更會留在原專案。" : ""}`;
+    paired = "worktree"; selected = "claude"; renderComposer(); $("#input").focus(); closeSlash();
+  } catch (e) { if (cur?.id === id) { paired = false; renderComposer(); toast(e.message); } }
+}
+
+const reviewCache = new Map();
+const decisionText = {ready: "等待審查", conflict: "合併衝突", merged: "已合併", discarded: "已放棄"};
+
+function reviewHTML(id, agent, saved, error) {
+  const cache = reviewCache.get(id);
+  const r = cache?.review || saved;
+  const heading = `${aname(agent)} 的變更`;
+  if (!r) return `<section class="review" data-review="${esc(id)}"><b>${esc(heading)}</b>
+    <span>${esc(cache?.error || error || "正在讀取變更…")}</span>
+    ${cache?.error ? '<button data-decision="refresh">重新讀取</button>' : ""}</section>`;
+  const pending = r.status === "ready" || r.status === "conflict";
+  const button = (act, label) => `<button type="button" data-decision="${act}" ${cache?.busy ? "disabled" : ""}>${esc(label)}</button>`;
+  return `<section class="review" data-review="${esc(id)}">
+    <header><b>${esc(heading)}</b><span>${esc(decisionText[r.status] || r.status)} · ${esc(r.target)}</span></header>
+    ${r.conflicts?.length ? `<p class="review-error">衝突檔案 · ${r.conflicts.map(esc).join("、")}</p>` : ""}
+    <div class="review-files">${r.files?.map(f => `<button type="button" data-file="${esc(f.path)}" aria-expanded="${cache?.path === f.path}"><b>${esc(f.status)}</b><span class="no-i18n">${esc(f.path)}</span></button>`).join("") || "<span>沒有檔案變更</span>"}</div>
+    ${cache?.path ? `<pre tabindex="0" class="review-patch">${(cache.diff ?? "讀取差異中…").split("\n").map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
+    ${r.backup ? `<p>找回這個版本</p><code>git branch recovered-${esc(id)} ${esc(r.backup)}</code>` : ""}
+    ${cache?.error || r.cleanup_error ? `<p class="review-error">${esc(cache?.error || r.cleanup_error)}</p>` : ""}
+    <footer>${pending ? button("merge", "合併到 " + r.target) + button("discard", "放棄並備份") + (r.status === "conflict" ? button("resolve-claude", "請 Claude 處理衝突") + button("resolve-codex", "請 Codex 處理衝突") : "")
+        : r.cleaned ? "<span>工作目錄已清理</span>" : button(r.status === "merged" ? "merge" : "discard", "重新清理")}</footer>
+  </section>`;
+}
+
+function loadVisibleReviews() {
+  const pid = cur?.id;
+  for (const el of document.querySelectorAll("[data-review]")) {
+    const id = el.dataset.review;
+    if (reviewCache.has(id)) continue;
+    const cache = {};
+    reviewCache.set(id, cache);
+    api(`/projects/${pid}/reviews/${id}`).then(review => { cache.review = review; })
+      .catch(e => { cache.error = e.message; })
+      .finally(() => { if (cur?.id === pid && reviewCache.get(id) === cache) render(); });
+  }
+}
+
+$("#msgs").addEventListener("click", async e => {
+  const btn = e.target.closest("[data-decision], [data-file]");
+  if (!btn) return;
+  const id = btn.closest("[data-review]").dataset.review, pid = cur.id;
+  const cache = reviewCache.get(id), action = btn.dataset.decision;
+  if (action === "refresh") { reviewCache.delete(id); render(); return; }
+  if (!cache?.review || cache.busy) return;
+  const route = `/projects/${pid}/reviews/${id}`;
+  try {
+    cache.error = "";
+    if (btn.hasAttribute("data-file")) {
+      const path = btn.dataset.file;
+      if (cache.path === path) { cache.path = null; render(); return; }
+      cache.path = path; cache.diff = null; render();
+      const result = await api(route + "?path=" + encodeURIComponent(path));
+      if (cache.path === path) cache.diff = result.diff;
+    } else if (action.startsWith("resolve-")) {
+      cache.busy = true; render();
+      await api(route, {method: "POST", body: {action: "resolve", agent: action.slice(8), commit: cache.review.commit}});
+    } else {
+      cache.busy = true; render();
+      const result = await api(route, {method: "POST", body: {action, commit: cache.review.commit}});
+      reviewCache.set(id, {review: result});
+    }
+  } catch (err) { cache.error = err.message; }
+  finally { cache.busy = false; if (cur?.id === pid) render(); }
+});
 
 function render() {
   const box = $("#msgs");
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
   let h = "";
   let lastTo = null;
+  const pairedReplies = new Map();
+  const pairs = new Set(msgs.filter(m => m.agents).map(m => m.id));
+  for (const m of msgs) {
+    if (pairs.has(m.request_id)) pairedReplies.set(m.request_id + m.agent, m);
+  }
   for (const m of msgs) {
     if (m.role === "user") {
       // one relay marker per hand-over: the message that brings in another agent (or another Hermes agent) says so
-      const who = speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
-      const to = m.agent + "|" + (m.instance || "") + "|" + (m.profile || "");
-      const label = lastTo === null ? `→ ${esc(who)}` : lastTo !== to ? `改由 <b>${esc(who)}</b> 接手` : "";
+      const who = m.agents ? m.agents.map(aname).join(" + ") + (m.worktrees ? " · 獨立改檔" : m.direct_writer ? " · " + aname(m.direct_writer) + " 改檔" : " · 唯讀分析") : speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
+      const to = m.agents ? (m.worktrees ? "worktrees" : "analysis") : m.agent + "|" + (m.instance || "") + "|" + (m.profile || "");
+      const label = m.agents ? esc(who) : lastTo === null ? `→ ${esc(who)}` : lastTo !== to ? `改由 <b>${esc(who)}</b> 接手` : "";
       lastTo = to;
       h += `<div class="m user${label ? " turn" : ""}" style="--c:${color(m.agent)}">${label ? `<div class="to">${label}</div>` : ""}${filesHTML(m.files)}${m.text ? `<div class="bubble">${bubbleText(m.text)}</div>` : ""}</div>`;
-    } else {
+      if (m.agents) {
+        for (const a of m.agents) {
+          const done = pairedReplies.get(m.id + a);
+          const live = runs.find(r => r.user_id === m.id && r.agent === a);
+          h += done ? agentMsgHTML(done) : live ? liveHTML(live) : "";
+          if (m.worktrees?.[a] && !live && !done?.prepare_failed)
+            h += reviewHTML(m.worktrees[a], a, done?.review, done?.review_error);
+        }
+      }
+    } else if (!pairs.has(m.request_id)) {
       h += agentMsgHTML(m);
     }
   }
-  if (running) h += `<div id="live"></div>`;
+  for (const r of runs) if (!r.analysis) h += liveHTML(r);
   box.innerHTML = h;
-  if (running) renderLive();
-  if (nearBottom || running) box.scrollTop = box.scrollHeight;
+  loadVisibleReviews();
+  renderLive();
+  if (nearBottom) box.scrollTop = box.scrollHeight;
   renderComposer();
 }
 
@@ -284,17 +391,31 @@ function bubbleText(t) {
   return m ? `<span class="slash">/${esc(m[1])}</span>${esc(t.slice(m[0].length))}` : esc(t);
 }
 
+function liveHTML(r) {
+  return `<div class="m agent live" id="live-${esc(r.run_id)}" style="--c:${color(r.agent)}">
+    <div class="who"><i></i><b>${esc(speaker(r))}</b><span class="elapsed"></span>
+    ${r.analysis ? `<button type="button" class="stop-reply" data-stop="${esc(r.run_id)}">停止 ${esc(speaker(r))}</button>` : ""}</div>
+    <div class="live-tools"></div><div class="body"></div>
+  </div>`;
+}
+
 function renderLive() {
-  const el = document.getElementById("live");
-  if (!el || !running) return;
   const box = $("#msgs");
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
-  const secs = Math.max(0, Math.round((Date.now() - running.started) / 1000));
-  el.innerHTML = `<div class="m agent live" style="--c:${color(running.agent)}">
-    <div class="who"><i></i><b>${esc(speaker(running))}</b><span>${running.profile ? esc(profileName(running.profile)) + " · " : ""}${handoffPhase[running.phase] || "工作中"} ${secs} 秒</span></div>
-    ${toolsHTML(running.tools, true)}
-    <div class="body">${md(running.text)}<span class="cursor"></span></div>
-  </div>`;
+  for (const r of runs) {
+    const el = document.getElementById("live-" + r.run_id);
+    if (!el) continue;
+    const secs = Math.max(0, Math.round((Date.now() - r.started) / 1000));
+    el.querySelector(".elapsed").textContent = [r.profile && profileName(r.profile), handoffPhase[r.phase] || "工作中", secs + " 秒"].filter(Boolean).join(" · ");
+    if (el.toolCount !== r.tools.length) {
+      el.querySelector(".live-tools").innerHTML = toolsHTML(r.tools, true);
+      el.toolCount = r.tools.length;
+    }
+    if (el.liveText !== r.text) {
+      el.querySelector(".body").innerHTML = md(r.text) + '<span class="cursor"></span>';
+      el.liveText = r.text;
+    }
+  }
   if (nearBottom) box.scrollTop = box.scrollHeight;
 }
 let liveQueued = false;
@@ -303,7 +424,7 @@ function queueLive() {
   liveQueued = true;
   requestAnimationFrame(() => { liveQueued = false; renderLive(); });
 }
-setInterval(() => running && renderLive(), 1000);
+setInterval(() => runs.length && renderLive(), 1000);
 
 function renderSwitch() {
   const sw = $("#switch");
@@ -316,7 +437,7 @@ function renderSwitch() {
   if (!ORDER.length) {
     sw.innerHTML = '<span class="sw-empty">所有 agent 已停用</span>';
     $("#composer").style.setProperty("--c", "#888");
-    $("#input").placeholder = running ? `${speaker(running)} 正在工作…` : "請先到設定開啟至少一個 agent";
+    $("#input").placeholder = runs.length ? `${runs.map(speaker).join("、")} 正在工作…` : "請先到設定開啟至少一個 agent";
     return;
   }
   sw.innerHTML = ORDER.map((a, i) => {
@@ -334,20 +455,52 @@ function renderSwitch() {
     }
     if (AG[a].instance) tip = [AG[a].where, tip].filter(Boolean).join(" · ");
     if (i < 9) tip = (tip ? tip + "\n" : "") + `⌘${i + 1}`;
-    const on = a === selected;
-    return `<button type="button" class="pill${on ? " on" : ""}${note ? " warn" : ""}" role="radio" aria-checked="${on}" data-a="${a}" style="--c:${color(a)}" title="${esc(tip)}"><i></i>${esc(aname(a))}${note}</button>`;
+    const on = paired === "analysis" ? readers.includes(a) : paired ? analysisAgents.includes(a) : a === selected;
+    return `<button type="button" class="pill${on ? " on" : ""}${note ? " warn" : ""}" aria-pressed="${on}" data-a="${a}" style="--c:${color(a)}" title="${esc(tip)}"><i></i>${esc(aname(a))}${note}</button>`;
   }).join("");
-  sw.querySelectorAll(".pill").forEach((b) => (b.onclick = () => pick(b.dataset.a)));
+  if (readCapable.filter(a => ORDER.includes(a)).length >= 2) {
+    sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill pair-toggle" aria-pressed="${paired === "analysis"}" title="選取兩位以上，各自串流回覆">多人唯讀分析</button>
+      ${analysisAgents.every(a => ORDER.includes(a)) ? `<button type="button" class="pill worktree-toggle" aria-pressed="${paired === "worktree"}">雙選改檔</button>` : ""}`);
+    sw.querySelector(".pair-toggle").onclick = () => {
+      paired = paired === "analysis" ? false : "analysis";
+      if (paired) { readers = readCapable.filter(a => ORDER.includes(a)).slice(0, 2); selected = readers[0]; }
+      renderComposer(); $("#input").focus(); closeSlash();
+    };
+  }
+  const edit = sw.querySelector(".worktree-toggle");
+  if (edit) edit.onclick = () => selectWorktrees();
+  sw.querySelectorAll("[data-a]").forEach(b => b.onclick = () => {
+    const a = b.dataset.a;
+    if (paired !== "analysis" || !readCapable.includes(a)) return pick(a);
+    readers = readers.includes(a) ? readers.filter(k => k !== a) : [...readers, a];
+    renderComposer(); $("#input").focus();
+  });
   $("#composer").style.setProperty("--c", color(selected));
-  $("#input").placeholder = running ? `${speaker(running)} 正在工作…`
-    : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
+  $("#input").placeholder = runs.length ? `${runs.map(speaker).join("、")} 正在工作…`
+    : paired === "worktree" ? "請 Claude 和 Codex 各自改檔…" : paired === "analysis" ? "選取至少兩位，分析同一個問題…" : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
 }
 
 function renderComposer() {
   renderSwitch();
+  const hint = $("#worktreeHint");
+  hint.hidden = !paired || paired === "analysis";
+  hint.textContent = repoHint;
+  if (paired === "nogit") {
+    const choices = [["初始化 Git 並提交", () => {
+      if (confirm("將目前所有未忽略的專案檔案建立為本機起始提交？")) selectWorktrees(true);
+    }], ...analysisAgents.map(a => [aname(a) + " 直接改檔", () => {
+      paired = "direct"; directWriter = a; repoHint = aname(a) + " 直接改原專案，另一位唯讀。"; renderComposer();
+    }])];
+    for (const [label, click] of choices) {
+      const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.onclick = click; hint.append(b);
+    }
+  }
   const btn = $("#sendBtn");
-  if (running) { btn.innerHTML = `停止<span class="who"> ${esc(speaker(running))}</span>`; btn.classList.add("stop"); btn.disabled = false; btn.style.setProperty("--c", color(running.agent)); }
-  else { btn.textContent = "送出"; btn.classList.remove("stop"); btn.style.removeProperty("--c"); btn.disabled = !selected || hostOffline(cur) || (!$("#input").value.trim() && !pending.some((p) => p.status === "ok")); }
+  const running = runs[0];
+  if (running?.analysis) {
+    btn.textContent = runs.some(r => r.worktree || r.direct_writer) ? "改檔中" : "分析中"; btn.classList.remove("stop"); btn.disabled = true;
+  } else if (running) { btn.textContent = running.hops ? "停止整條交接" : "停止 " + speaker(running); btn.classList.add("stop"); btn.disabled = false; btn.style.setProperty("--c", color(running.agent)); }
+  else { btn.textContent = "送出"; btn.classList.remove("stop"); btn.style.removeProperty("--c"); btn.disabled = ["checking", "nogit"].includes(paired) || (paired === "analysis" && readers.length < 2) || !selected || hostOffline(cur) || (!$("#input").value.trim() && !pending.some((p) => p.status === "ok")); }
 }
 
 /* ------------------------------------------------------------ attachments */
@@ -409,6 +562,7 @@ function zoom(src) {
 
 function pick(a) {
   if (!ORDER.includes(a)) return;
+  paired = false;
   selected = a;
   store.set("agent", a);
   if (AG[a].instance) store.set("hermesName", AG[a].name);
@@ -1035,6 +1189,10 @@ function renderSettingsPage() {
 
   const behaviorHTML = `<div class="sp-card">
     <div class="sp-subrow">
+      <div class="sp-info"><b>每則訊息最多自動交接次數</b><p class="sp-desc">派工和交回驗收各算一次。設為 0 會關閉自動交接。</p></div>
+      <div class="sp-ctrl"><input type="number" class="sp-in num" id="spHandoffLimit" min="0" max="20" value="${gen.handoff_limit}"></div>
+    </div>
+    <div class="sp-subrow">
       <div class="sp-info"><b>久無輸出自動逾時（秒）</b><p class="sp-desc">Agent 啟動後若超過這段時間完全沒有任何輸出，會自動停止並提示重試，避免卡住。</p></div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spFirstOut" min="10" max="3600" value="${gen.first_output_seconds}"></div>
     </div>
@@ -1201,6 +1359,7 @@ function renderSettingsPage() {
   body.querySelector("#spSaveBehavior").onclick = () => {
     patchSettings({
       general: {
+        handoff_limit: Number(body.querySelector("#spHandoffLimit").value),
         first_output_seconds: Number(body.querySelector("#spFirstOut").value),
         sync_wait_seconds: Number(body.querySelector("#spSyncWait").value),
         context_chars: Number(body.querySelector("#spCtxChars").value),
@@ -1814,7 +1973,7 @@ function slashQuery() {
 
 async function updateSlash() {
   const q = slashQuery();
-  if (q === null || running || !cur) { sl.dismissed = null; return closeSlash(); }
+  if (q === null || paired || runs.length || !cur) { sl.dismissed = null; return closeSlash(); }
   if (sl.dismissed === $("#input").value) return;
   sl.dismissed = null;
   const seq = ++sl.seq;
@@ -1936,12 +2095,13 @@ let projectRequest = 0;
 async function openProject(id) {
   const request = ++projectRequest;
   document.body.classList.remove("drawer");
-  if (!cur || cur.id !== id) clearPending();
+  if (!cur || cur.id !== id) { clearPending(); paired = false; }
   if (es) { es.close(); es = null; }
   let j;
   try { j = await api(`/projects/${id}/messages`); } catch (e) { toast(e.message); return; }
   if (request !== projectRequest) return;
-  cur = j.project; msgs = j.messages; running = j.running; hermesFiles = j.hermes_files !== false;
+  reviewCache.clear();
+  cur = j.project; msgs = j.messages; runs = j.runs; hermesFiles = j.hermes_files !== false;
   hermesProfile = j.hermes_profile || "";
   sk.places = null;
   selectAgentStatuses();
@@ -1967,17 +2127,24 @@ function connect(id) {
     if (!cur || cur.id !== id) return;
     const ev = JSON.parse(e.data);
     if (ev.type === "sync") {
-      msgs = ev.messages; running = ev.running; render();
+      reviewCache.clear();
+      msgs = ev.messages; runs = ev.runs; render();
+    } else if (ev.type === "review") {
+      reviewCache.set(ev.review.id, {review: ev.review});
+      render();
     } else if (ev.type === "turn_start") {
       if (!msgs.find((m) => m.id === ev.message.id)) msgs.push(ev.message);
-      running = { agent: ev.agent, instance_name: ev.message.instance_name, profile: ev.message.profile || "", text: "", tools: [], started: ev.started };
+      runs = ev.runs;
       render(); loadProjects();
-    } else if (ev.type === "delta" && running) {
-      running.text += ev.text; queueLive();
-    } else if (ev.type === "tool" && running) {
-      running.tools.push(ev.tool); queueLive();
+    } else if (ev.type === "delta" || ev.type === "tool") {
+      const r = runs.find(r => r.run_id === ev.run_id);
+      if (!r) return;
+      if (ev.type === "delta") r.text += ev.text;
+      else r.tools.push(ev.tool);
+      queueLive();
     } else if (ev.type === "turn_end") {
-      running = ev.next || null;
+      runs = runs.filter(r => r.run_id !== ev.run_id);
+      if (ev.next) runs.push(ev.next);
       if (!msgs.find((m) => m.id === ev.message.id)) msgs.push(ev.message);
       render(); loadProjects();
       if (ev.message.error && /登入/.test(ev.message.error)) loadAgents(true);
@@ -1986,16 +2153,29 @@ function connect(id) {
         if (pvEl(".pv-auto").checked) reloadPreview();
       }
     } else if (ev.type === "reset") {
-      msgs = []; running = null; render();
+      msgs = []; runs = []; render();
     }
   };
   // EventSource reconnects automatically. Each subscription starts with a fresh sync.
 }
 
+async function stopRun(runId) {
+  try { await api(`/projects/${cur.id}/stop`, { method: "POST", body: { run_id: runId } }); }
+  catch (e) { toast(e.message); }
+}
+
+$("#msgs").addEventListener("click", e => {
+  const button = e.target.closest("[data-stop]");
+  if (button) stopRun(button.dataset.stop);
+});
+
 async function send() {
   if (!cur) return;
-  if (running) {
-    try { await api(`/projects/${cur.id}/stop`, { method: "POST" }); } catch (e) { toast(e.message); }
+  if (runs.length) {
+    if (!runs[0].analysis) {
+      try { await api(`/projects/${cur.id}/stop`, {method: "POST", body: {request_id: runs[0].request_id}}); }
+      catch (e) { toast(e.message); }
+    }
     return;
   }
   const input = $("#input");
@@ -2004,10 +2184,20 @@ async function send() {
   const files = pending.filter((p) => p.status === "ok").map((p) => ({ name: p.name, path: p.path }));
   if (!text && !files.length) return;
   if (hostOffline(cur)) { toast("請先重新配對這個專案的遠端主機。"); return; }
+  if (["checking", "nogit"].includes(paired)) return;
+  if (!paired) {
+    const multi = text.match(/^((?:@(?:claude|codex|antigravity|gemini)\s+){2,})([\s\S]+)/i);
+    if (multi) {
+      const targets = [...new Set(multi[1].trim().toLowerCase().split(/\s+/).map(a => a === "@antigravity" ? "gemini" : a.slice(1)))];
+      if (targets.length < 2 || targets.some(a => !ORDER.includes(a))) return toast("請選擇已啟用的分析對象。");
+      paired = "analysis"; readers = targets; text = multi[2].trim();
+    }
+  }
+  if (paired === "analysis" && readers.length < 2) return toast("請選擇至少兩位分析對象。");
   const aliases = ORDER.filter(a => AG[a].nickname).map(a => [AG[a].nickname, a]);
   for (const p of AG.hermes.profiles || []) if (p.nickname) aliases.push([p.nickname, "hermes"]);
   let mention;
-  if (text.startsWith("@")) {
+  if (!paired && text.startsWith("@")) {
     const match = aliases.sort((a, b) => b[0].length - a[0].length).find(([name]) =>
       text.slice(1, 1 + name.length).toLowerCase() === name.toLowerCase() &&
       (!text[1 + name.length] || /[\s,:：，]/.test(text[1 + name.length])));
@@ -2018,7 +2208,7 @@ async function send() {
     }
   }
   const m = text.match(/^@(claude|hermes|antigravity|gemini|codex)\b[\s,:：，]*/i);
-  if (!mention && m) {
+  if (!paired && !mention && m) {
     const handle = m[1].toLowerCase();
     const target = handle === "antigravity" ? "gemini" : handle;
     if (target === "hermes" && !AG[selected]?.instance && !ORDER.includes("hermes")) {
@@ -2032,7 +2222,9 @@ async function send() {
   const raw = input.value;
   input.value = ""; autosize();
   try {
-    await api(`/projects/${cur.id}/send`, { method: "POST", body: { agent: AG[selected]?.instance ? "hermes" : selected, instance: AG[selected]?.instance, mention, text, files } });
+    const target = paired ? { agents: paired === "analysis" ? readers : analysisAgents, mode: paired, writer: directWriter } :
+      { agent: AG[selected]?.instance ? "hermes" : selected, instance: AG[selected]?.instance, mention };
+    await api(`/projects/${cur.id}/send`, { method: "POST", body: { ...target, text, files } });
     clearPending(); renderComposer();
   } catch (e) {
     toast(e.message); input.value = raw; autosize();
@@ -2040,7 +2232,7 @@ async function send() {
 }
 
 async function resetChat() {
-  if (!cur || running) return;
+  if (!cur || runs.length) return;
   if (!confirm("開始新對話？\n目前的對話會封存起來，所有 agent 都從頭開始。")) return;
   try { await api(`/projects/${cur.id}/reset`, { method: "POST" }); msgs = []; render(); } catch (e) { toast(e.message); }
 }

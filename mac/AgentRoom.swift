@@ -243,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func updateStatusIcon() {
-        let running = Set(projectsSnapshot.compactMap { $0["running"] as? String })
+        let running = Set(projectsSnapshot.flatMap { $0["running_agents"] as? [String] ?? [] })
         pulse.toggle()
         let lit = pulse
         let img = NSImage(size: NSSize(width: CGFloat(agentOrder.count * 7 + 3), height: 16), flipped: false) { rect in
@@ -284,7 +284,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             var title = p["name"] as? String ?? ""
             let running = p["running"] as? String
             if let a = running {
-                title += "　\(agentNames[a] ?? a) 工作中"
+                let names = (p["running_agents"] as? [String] ?? [a]).map { agentNames[$0] ?? $0 }
+                title += "　\(names.joined(separator: "、")) 工作中"
                 if let started = (p["started"] as? NSNumber)?.doubleValue {
                     let secs = Int(Date().timeIntervalSince1970 - started / 1000)
                     title += secs < 60 ? " \(secs) 秒" : " \(secs / 60) 分"

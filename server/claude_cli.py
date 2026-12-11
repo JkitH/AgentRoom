@@ -2,6 +2,19 @@
 import json
 import re
 import subprocess
+import sys
+from pathlib import Path
+
+
+def analysis_flags(worktree=None):
+    servers = {}
+    allow = "Read,Glob,Grep"
+    if worktree:
+        servers["worktree"] = {"command": sys.executable, "args": ["-IB", str(Path(__file__).with_name("worktree_editor.py")), worktree]}
+        allow += ",mcp__worktree__edit_file"
+    return ["--tools", "Read,Glob,Grep", "--allowedTools", allow, "--permission-mode", "dontAsk",
+            "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": servers}), "--disable-slash-commands",
+            "--setting-sources", "", "--settings", '{"disableAllHooks":true}', "--no-session-persistence"]
 
 
 def catalog(binary, env):
