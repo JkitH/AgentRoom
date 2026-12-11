@@ -51,6 +51,41 @@
   - Skills 安装窗口仍只装到默认 profile（`~/.hermes/skills`）
 - agent 启动后 2 分钟都没有任何输出，会自动停掉并在对话里说明（`config.json` 的 `first_output_seconds`）
 
+### 在本机聊天室使用自定义 CLI
+
+在 AgentRoom 源码目录执行 `pwd`，用结果替换下列两处 `/absolute/path`。将 `custom_agents` 合并到 `~/Library/Application Support/AgentRoom/config.json` 的最外层，保留原有设置。
+
+```json
+{
+  "custom_agents": [
+    {
+      "id": "demo-text",
+      "name": "Python 纯文本",
+      "command": "python3",
+      "args": ["-u", "/absolute/path/examples/custom_agents/demo_text.py"],
+      "output": "text"
+    },
+    {
+      "id": "demo-events",
+      "name": "Python 事件流",
+      "command": "python3",
+      "args": ["-u", "/absolute/path/examples/custom_agents/demo_events.py"],
+      "output": "jsonl"
+    }
+  ]
+}
+```
+
+按 ⌘Q 退出 AgentRoom，再打开 App。进入以「这台 Mac」加入的项目，在输入框下选择「Python 纯文本」或「Python 事件流」并发送消息。两个脚本都会先显示工作目录与第一段，两秒后显示第二段与收到的消息。要练习停止，可在脚本路径后加上一个参数 `"10"`，重启后就有十秒可按停止。
+
+新增 CLI 时，复制一个条目并换成自己的名称、命令、参数与输出格式。每个 `id` 以英文字母或数字开头，可包含英文字母、数字、点、下划线与连字符，忽略大小写后须唯一。内置 ID 为 `claude`、`hermes`、`gemini`、`codex`。侧栏会指出无效条目的索引、ID 与原因。
+
+每条消息会在当前项目目录启动选定的 CLI 一次。文本消息原样以 UTF-8 写入 stdin，写完即关闭，有附件时会附上附件说明。每个参数直接传递，含空格的路径也只需一个字符串。输出第一段后请 flush，让聊天室立即显示。
+
+- `text` 将 stdout 逐段追加到回答，退出码 0 表示成功。
+- `jsonl` 的每行都是一个 JSON 对象。`{"type":"delta","text":"第一段"}` 追加文本，最后发送 `{"type":"done"}` 并以 0 退出。要报告失败，发送 `{"type":"error","message":"原因"}`。诊断写入 stderr，执行失败时可在错误区看到。
+- 自定义 CLI 供本机单独对话。聊天室保留已完成或已中止的回复，消息里的 `@` 会作为普通文本处理。
+
 ### 多个 Hermes
 
 「这台 Mac」项目会在侧栏和输入框下方列出各个 Hermes。选取名称即可送出消息，各实例分开保存 Hermes session，同一个项目仍共用 AgentRoom 聊天纪录。

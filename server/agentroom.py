@@ -41,6 +41,7 @@ from agent_capabilities import GATE_FLAGS, supports
 import attachments as att  # noqa: E402
 import antigravity_cli
 import claude_cli
+import custom_agents
 import worktree_reviews as wt
 import codex_cli
 import hermes_instances
@@ -67,6 +68,7 @@ DEFAULT_CONFIG = {
         "gemini": {"enabled": True, "bin": "agy", "model": ""},
         "codex": {"enabled": True, "bin": "codex", "model": ""},
     },
+    "custom_agents": [],
     # [local prefix, remote prefix] pairs for folders that Resilio keeps identical on both machines
     "path_map": [],
     "sync_wait_seconds": 90,
@@ -82,6 +84,9 @@ DEFAULT_CONFIG = {
 
 EXTRA_PATH = [str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin",
               "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+
+CUSTOM_AGENTS = {}  # loaded once at service startup
+CUSTOM_AGENT_ERRORS = []
 
 LOCK = threading.RLock()
 
@@ -622,7 +627,11 @@ def agents_payload(project=None) -> dict:
                           else REMOTE_HERMES.get("default_model", "")) if h else local["model"])
     candidates = [*ORDER, *("hermes:" + key for key in LOCAL_HERMES)]
     operations = {op: [a for a in candidates if not operation_error(cfg, project or {}, a, op)] for op in GATE_FLAGS}
-    return {"order": ORDER, "agents": out, "operations": operations, "project_id": (project or {}).get("id"),
+    if is_local(project):
+        for key, item in CUSTOM_AGENTS.items():
+            out[key] = {"name": item["name"], "custom": True, "color": "#709DCF", "capabilities": []}
+    return {"order": list(out), "agents": out, "custom_agent_errors": CUSTOM_AGENT_ERRORS,
+            "operations": operations, "project_id": (project or {}).get("id"),
             "hermes_instances": [{**item, **identity("instance:" + item["id"]),
             "model": LOCAL_ROUTES.get("instance:" + item["id"], {}).get("model", "")} for item in hermes_instances.public(LOCAL_HERMES)
             if "instance:" + item["id"] not in removed],
@@ -1397,6 +1406,7 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
 # ------------------------------------------------------------------ turns
 
 RUNNING: dict = {}  # run_id -> Turn
+STOP_GRACE_SECONDS = 3
 
 
 def project_turns(pid):
@@ -1423,7 +1433,6 @@ def child_env() -> dict:
     env.setdefault("LANG", "en_US.UTF-8")
     env["NO_COLOR"] = "1"
     env["TERM"] = "dumb"
-    env["HERMES_YOLO_MODE"] = "1"  # the user wants nothing blocked: Hermes skips its dangerous-command approvals
     return env
 
 
@@ -1436,18 +1445,23 @@ class Turn:
         self.lease_fd = None
         self.pid = project["id"]
         self.agent = agent
+        self.custom = CUSTOM_AGENTS.get(agent)
         self.instance = instance
         self.key = "hermes:" + instance["id"] if instance else agent
         self.identity = {}
         if instance:
             self.identity = {"instance": instance["id"], "instance_name": "Hermes · " + (instance.get("name") or instance["id"])}
+        if self.custom:
+            self.identity = {"instance_name": self.custom["name"]}
         self.text = text
         self.files = files or []
         self.phase = phase
         self.assignment = assignment
         self.started = now_ms()
         self.proc = None
+        self.stop_worker = None
         self.stopped = False
+        self.finished = threading.Event()
         self.live_text = ""
         self.tools = []
         self.user_msg = None
@@ -1548,7 +1562,7 @@ class Turn:
             threading.Thread(target=lambda: subprocess.run(
                 ssh_base(cfg, DATA) + [verb + self.run_id], capture_output=True, timeout=30,
                 env=child_env(), stdin=subprocess.DEVNULL), daemon=True).start()
-        if p and p.poll() is None:
+        if p and self.stop_worker is None and (self.custom or p.poll() is None):
             # Let the bridge close the live gateway or remove its per-turn Docker
             # container before run_chain snapshots the checkout.
             if self.parallel and self.instance and self.instance.get("kind") == "Docker":
@@ -1559,24 +1573,46 @@ class Turn:
                 return
             try:
                 os.killpg(p.pid, signal.SIGKILL if self.parallel else signal.SIGTERM)
-            except Exception:
-                pass
-            def hard_kill():
-                time.sleep(3)
-                if p.poll() is None:
-                    try:
-                        os.killpg(p.pid, signal.SIGKILL)
-                    except Exception:
-                        pass
-            threading.Thread(target=hard_kill, daemon=True).start()
+            except ProcessLookupError:
+                return
+            if not self.parallel:
+                self.stop_worker = threading.Thread(target=self.finish_stop, args=(p,), daemon=True)
+                self.stop_worker.start()
+
+    def finish_stop(self, proc):
+        deadline = time.monotonic() + STOP_GRACE_SECONDS
+        try:
+            while True:
+                if proc.poll() is not None and not self.custom:
+                    return
+                # A custom CLI can exit before its children finish cleaning up.
+                os.killpg(proc.pid, 0)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    return
+                time.sleep(min(0.05, remaining))
+        except ProcessLookupError:
+            return
 
     def run_once(self, cfg: dict, fresh: bool):
+        env = child_env()
+        user_text = self.text or "（使用者沒有寫字，只附了檔案，請看附件。）"
+        if self.text and not self.custom and not self.phase and not self.instance and not self.parallel:
+            user_text = skill_directive(self.agent, self.project, self.text)
+        if self.files:
+            visible = not (self.remote and not self.remote_path)
+            user_text += "\n\n" + att.prompt_note(self.files, self.project["path"], self.agent, visible)
+        if self.custom:
+            argv = [self.custom["command"], *self.custom["args"]]
+            return self.run_process(argv, user_text, user_text, None, env)
+
         msgs = self.shared_history if self.parallel else messages(self.pid)
         st = state(self.pid)
         session = None if fresh else st["sessions"].get(self.key)
         if self.agent == "hermes":
             if self.remote:
-                remote = hermes_models(cfg["agents"]["hermes"], child_env())
+                remote = hermes_models(cfg["agents"]["hermes"], env)
                 prof = self.profile or remote.get("active_profile")
                 record = next((p for p in remote.get("profiles", []) if p["name"] == prof), None)
                 self.configured = ({"model": record["model"], "provider": record.get("provider", "")} if record and record.get("model")
@@ -1606,17 +1642,10 @@ class Turn:
             previous = st.get("codex_overrides") or {}
             if any(previous.get(key) and not ac.get(key) for key in ("model", "effort")):
                 session = None
-        cmd_fn, parse_fn, raw_fn = ADAPTERS[self.agent]
         if self.phase and not cfg["agents"][self.agent].get("enabled", True):
             acc = Acc(self.emit_text, self.emit_tool)
             acc.error = f"{AGENTS[self.agent]['name']} 已在設定中關閉，自動交接已停止。"
             return acc, session, []
-        user_text = self.text or "（使用者沒有寫字，只附了檔案，請看附件。）"
-        if self.text and not self.phase and not self.instance and not self.parallel:
-            user_text = skill_directive(self.agent, self.project, self.text)
-        if self.files:
-            visible = not (self.remote and not self.remote_path)
-            user_text += "\n\n" + att.prompt_note(self.files, self.project["path"], self.agent, visible)
         if not self.parallel and self.hops < self.limit:
             handles = ["@" + AGENTS[a]["name"] for a in ORDER if a != self.agent and cfg["agents"][a].get("enabled", True)]
             handles += ["@" + name for name, (key, _, _) in self.calls.items() if key != self.nickname_key]
@@ -1678,17 +1707,25 @@ class Turn:
             if runtime:
                 try:
                     argv, stdin_text = hermes_instances.gateway_command(
-                        runtime, prompt, session, self.cwd, child_env(), worktree=self.worktree, readonly=readonly)
+                        runtime, prompt, session, self.cwd, env, worktree=self.worktree, readonly=readonly)
                 except (OSError, ValueError, subprocess.TimeoutExpired) as e:
                     acc = Acc(self.emit_text, self.emit_tool)
                     acc.error = str(e)
                     return acc, session, []
             else:
-                argv, stdin_text = cmd_fn(ac, prompt, session, self.cwd)
-                if self.agent == "hermes" and self.parallel:
-                    argv = hermes_worktree.command(argv, self.cwd, readonly=readonly)
+                argv, stdin_text = ADAPTERS[self.agent][0](ac, prompt, session, self.cwd)
+                if self.agent == "hermes":
+                    if self.parallel:
+                        argv = hermes_worktree.command(argv, self.cwd, readonly=readonly)
+                    else:
+                        env["HERMES_YOLO_MODE"] = "1"  # Local, single-turn legacy Hermes CLI.
+        return self.run_process(argv, prompt, stdin_text, session, env)
+
+    def run_process(self, argv, prompt, stdin_text, session, env):
+        cfg = self.cfg
         acc = Acc(self.emit_text, self.emit_tool)
         stderr_tail = []
+        name = self.custom["name"] if self.custom else AGENTS[self.agent]["name"]
         log(f"turn {self.pid} {self.agent} resume={bool(session)} prompt_chars={len(prompt)}"
             + (f" profile={self.profile}" if self.profile else ""))
         try:
@@ -1696,43 +1733,45 @@ class Turn:
                 if self.stopped:
                     return acc, session, stderr_tail
                 self.proc = subprocess.Popen(
-                    argv, cwd=str(Path.home()) if self.host else self.cwd, env=child_env(),
+                    argv, cwd=str(Path.home()) if self.host else self.cwd, env=env,
                     pass_fds=(self.lease_fd,) if self.lease_fd is not None else (),
                     stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     text=True, encoding="utf-8", errors="replace", bufsize=1, start_new_session=True)
         except FileNotFoundError:
             acc.error = (antigravity_cli.unavailable()["hint"] if self.agent == "gemini" and not self.host
-                         else f"找不到 {argv[0]} 這個指令，{AGENTS[self.agent]['name']} 可能沒安裝。")
+                         else f"找不到 {argv[0]} 這個指令，{name} 可能沒安裝。")
+            return acc, session, stderr_tail
+        except OSError as exc:
+            acc.error = f"{name} 啟動失敗：{exc}"
             return acc, session, stderr_tail
 
-        if self.stopped:  # stop may arrive while Popen is starting the process
-            self.stop()
+        proc = self.proc
 
         def feed():
             try:
                 if stdin_text is not None:
-                    self.proc.stdin.write(stdin_text)
-                    self.proc.stdin.close()
+                    proc.stdin.write(stdin_text)
+                    proc.stdin.close()
             except Exception:
                 pass
 
         def drain_err():
-            for line in self.proc.stderr:
+            for line in proc.stderr:
                 stderr_tail.append(line.rstrip())
                 del stderr_tail[:-40]
-                raw_fn(line, acc)
-                if acc.fatal:
-                    self.stop()
+                if not self.custom:
+                    ADAPTERS[self.agent][2](line, acc)
+                    if acc.fatal:
+                        self.stop()
 
         threading.Thread(target=feed, daemon=True).start()
         got_output = threading.Event()
-        proc = self.proc
 
         def first_output_guard():
             limit = int(cfg.get("first_output_seconds", 120))
             if not got_output.wait(limit) and proc.poll() is None and not self.stopped:
-                acc.error = (f"{AGENTS[self.agent]['name']} 啟動後 {limit} 秒都沒有任何反應，已停止。"
+                acc.error = (f"{name} 啟動後 {limit} 秒都沒有任何反應，已停止。"
                              "通常再送一次就好；一直這樣請看 ~/Library/Logs/AgentRoom/service.log。")
                 log(f"turn {self.pid} {self.agent}: no output in {limit}s, killing")
                 try:
@@ -1749,6 +1788,59 @@ class Turn:
             d.mkdir(parents=True, exist_ok=True)
             raw_log = open(d / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.agent}.log", "w", encoding="utf-8")
             raw_log.write("ARGV " + json.dumps(argv[:-1] if stdin_text is None else argv, ensure_ascii=False) + "\n")
+        if self.custom:
+            try:
+                custom_agents.read_stdout(proc.stdout.buffer, self.custom["output"], acc, got_output, raw_log)
+            except (ValueError, RecursionError) as exc:
+                acc.error = str(exc)
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        else:
+            self.read_builtin_stdout(acc, got_output, raw_log)
+        proc.wait()
+        handoff_attempted = acc.delegation or acc.handoff_requests or acc.handoff_rejected
+        if (self.phase or handoff_attempted) and not self.stopped and not acc.error:
+            if self.proc.returncode or not acc.completed:
+                acc.error = f"{AGENTS[self.agent]['name']} 未正常完成，自動交接已停止。"
+            elif handoff_attempted and not acc.delegation:
+                acc.error = "Claude 的委派工具沒有回報成功，自動交接已停止。"
+        if self.parallel and not self.stopped and not acc.error and (self.proc.returncode or not acc.completed):
+            operation = "改檔" if self.worktree or self.direct_write else "分析"
+            acc.error = f"{AGENTS[self.agent]['name']} 的{operation}提早結束。" + " ".join(stderr_tail[-2:])[-300:]
+        got_output.set()  # let the guard thread finish
+        te.join(timeout=2)
+        if raw_log:
+            raw_log.write("STDERR " + "\n".join(stderr_tail) + "\n")
+            raw_log.close()
+        if self.custom:
+            with LOCK:
+                self.proc = None
+                stop_worker = self.stop_worker
+            if stop_worker:
+                stop_worker.join()
+            if not self.stopped:
+                if not acc.error and proc.returncode:
+                    acc.error = f"{name} 結束碼 {proc.returncode}"
+                if not acc.error and self.custom["output"] == "jsonl" and not acc.completed:
+                    acc.error = "JSONL 結束時缺少 done 事件"
+                tail = "\n".join(stderr_tail).strip()[-600:]
+                if acc.error and tail:
+                    acc.error += "\nstderr: " + tail
+            return acc, None, stderr_tail
+        if acc.final is None and not acc.error:
+            if acc.text:
+                acc.final = acc.text
+            elif acc.raw:
+                acc.final = "\n".join(acc.raw)
+            elif self.proc.returncode not in (0, None) and not self.stopped:
+                tail = "\n".join(l for l in stderr_tail if l.strip())[-600:]
+                acc.error = f"{AGENTS[self.agent]['name']} 結束碼 {self.proc.returncode}" + (f"：{tail}" if tail else "")
+        return acc, session, stderr_tail
+
+    def read_builtin_stdout(self, acc, got_output, raw_log):
+        _, parse_fn, raw_fn = ADAPTERS[self.agent]
         for line in self.proc.stdout:
             got_output.set()
             s = line.strip()
@@ -1772,30 +1864,6 @@ class Turn:
                     parse_fn(ev, acc)
                 except Exception as e:  # never let one odd event kill the turn
                     log("parse error", self.agent, e)
-        self.proc.wait()
-        handoff_attempted = acc.delegation or acc.handoff_requests or acc.handoff_rejected
-        if (self.phase or handoff_attempted) and not self.stopped and not acc.error:
-            if self.proc.returncode or not acc.completed:
-                acc.error = f"{AGENTS[self.agent]['name']} 未正常完成，自動交接已停止。"
-            elif handoff_attempted and not acc.delegation:
-                acc.error = "Claude 的委派工具沒有回報成功，自動交接已停止。"
-        if self.parallel and not self.stopped and not acc.error and (self.proc.returncode or not acc.completed):
-            operation = "改檔" if self.worktree or self.direct_write else "分析"
-            acc.error = f"{AGENTS[self.agent]['name']} 的{operation}提早結束。" + " ".join(stderr_tail[-2:])[-300:]
-        got_output.set()  # let the guard thread finish
-        te.join(timeout=2)
-        if raw_log:
-            raw_log.write("STDERR " + "\n".join(stderr_tail) + "\n")
-            raw_log.close()
-        if acc.final is None and not acc.error:
-            if acc.text:
-                acc.final = acc.text
-            elif acc.raw:
-                acc.final = "\n".join(acc.raw)
-            elif self.proc.returncode not in (0, None) and not self.stopped:
-                tail = "\n".join(l for l in stderr_tail if l.strip())[-600:]
-                acc.error = f"{AGENTS[self.agent]['name']} 結束碼 {self.proc.returncode}" + (f"：{tail}" if tail else "")
-        return acc, session, stderr_tail
 
     def run(self):
         cfg = self.cfg
@@ -1832,7 +1900,7 @@ class Turn:
         if self.remote and not self.host and text:
             text = to_local(text, cfg)
         msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": self.agent,
-               "text": (text or "").strip(), "tools": self.tools, "ms": now_ms() - self.started}
+               "text": text if self.custom else (text or "").strip(), "tools": self.tools, "ms": now_ms() - self.started}
         chosen = self.configured.get("model", "") if self.agent == "hermes" else cfg["agents"].get(self.agent, {}).get("model") or ""
         if self.agent == "gemini" and not acc.model and not self.host:
             acc.model = gemini_model_from_log(self.started / 1000)
@@ -1848,7 +1916,7 @@ class Turn:
         return msg, acc
 
     def followup(self, msg, assignment, completed):
-        if self.parallel or self.stopped or msg.get("error"):
+        if self.custom or self.parallel or self.stopped or msg.get("error"):
             return None
         if not completed:
             return None
@@ -1951,10 +2019,15 @@ class Turn:
             else:
                 record_activity(self.pid, msg)
             publish(self.pid, {"type": "turn_end", "run_id": self.run_id, "message": msg, "next": following.snapshot() if following else None})
+            self.finished.set()
         return following
 
 
 def single_turn(project, agent, text, files, instance_id, mention, cfg):
+    if agent in CUSTOM_AGENTS:
+        if not is_local(project) or instance_id or mention:
+            return None, "自訂 CLI 僅能在本機專案單獨選取。"
+        return Turn(project, agent, text, files), None
     target_profile = None
     aliases = hermes_names(cfg, project)
     if mention:
@@ -2039,7 +2112,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             turn, err = single_turn(project, agent, text, files, instance_id, mention, cfg)
             if err:
                 return None, err
-            if not cfg["agents"][turn.agent].get("enabled", True):
+            if not turn.custom and not cfg["agents"][turn.agent].get("enabled", True):
                 return None, f"{AGENTS[turn.agent]['name']} 已在設定中關閉，請先到設定開啟。"
             turns = [turn]
 
@@ -2644,7 +2717,9 @@ class Handler(BaseHTTPRequestHandler):
             if rest == ["send"] and method == "POST":
                 b = self.body_json()
                 agent = b.get("agent")
-                text = (b.get("text") or "").strip()
+                text = b.get("text") or ""
+                if not isinstance(text, str):
+                    return self.send_json({"error": "訊息必須是文字"}, 400)
                 files = att.valid(pr["path"], b.get("files"), local=not is_host(pr))
                 analysis = "agents" in b
                 mode = b.get("mode", "analysis" if analysis else None)
@@ -2656,7 +2731,9 @@ class Handler(BaseHTTPRequestHandler):
                             or any(not isinstance(a, str) or participant_type(a) not in AGENTS for a in participants)
                             or len({participant_type(a) for a in participants}) != len(participants)):
                         return self.send_json({"error": "請選取至少兩位不同的內建 agent。"}, 400)
-                elif not isinstance(agent, str) or agent not in AGENTS:
+                    if isinstance(agent, str) and agent in CUSTOM_AGENTS:
+                        return self.send_json({"error": "自訂 CLI 僅能單獨選取。"}, 400)
+                elif not isinstance(agent, str) or (agent not in AGENTS and agent not in CUSTOM_AGENTS):
                     return self.send_json({"error": "不認識這個 agent"}, 400)
                 worktree = mode == "worktree"
                 direct = b.get("writer") if mode == "direct" else None
@@ -2668,7 +2745,9 @@ class Handler(BaseHTTPRequestHandler):
                             return self.send_json({"error": "這是 Git 專案，請使用獨立 worktree。"}, 409)
                     except (OSError, wt.ReviewError) as exc:
                         return self.send_json({"error": str(exc)}, 409)
-                if not text and not files:
+                if analysis or agent not in CUSTOM_AGENTS:
+                    text = text.strip()
+                if not text.strip() and not files:
                     return self.send_json({"error": "訊息是空的"}, 400)
                 if not is_host(pr) and not os.path.isdir(pr["path"]):
                     return self.send_json({"error": "專案資料夾不見了"}, 400)
@@ -3019,15 +3098,25 @@ def shutdown(signum, frame):
         turns = list(RUNNING.values())
         for t in turns:
             t.stop()
-    if turns:
+    deadline = time.monotonic() + STOP_GRACE_SECONDS + 1
+    if any(not t.custom for t in turns):
         time.sleep(2)
+    for t in turns:
+        if t.custom:
+            # Leave time after escalation for the runner to reap the CLI and save its stopped reply.
+            t.finished.wait(max(0, deadline - time.monotonic()))
+            if t.stop_worker:
+                t.stop_worker.join()
     log("shutting down")
     os._exit(0)
 
 
 def main():
+    global CUSTOM_AGENTS, CUSTOM_AGENT_ERRORS
     DATA.mkdir(parents=True, exist_ok=True)
-    load_config()
+    CUSTOM_AGENTS, CUSTOM_AGENT_ERRORS = custom_agents.registry(load_config()["custom_agents"])
+    for error in CUSTOM_AGENT_ERRORS:
+        log(error)
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     threading.Thread(target=status_loop, daemon=True).start()
