@@ -18,7 +18,53 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI = '''#!/usr/bin/env python3
 import json, os, subprocess, sys, time
 from pathlib import Path
-if sys.argv[1:] in (["auth", "status", "--json"], ["auth", "status"]):
+def emit(event):
+    print(json.dumps(event), flush=True)
+
+def await_release():
+    for _ in range(200):
+        if (Path.cwd() / "release").exists():
+            return
+        time.sleep(.05)
+    sys.exit("timed out waiting for release")
+
+if sys.argv[1:] == ["app-server"]:
+    thread = "fixture-analysis"
+    for line in sys.stdin:
+        req = json.loads(line)
+        method, params = req["method"], req.get("params", {})
+        if method == "initialized":
+            continue
+        if method == "initialize":
+            result = {}
+        elif method == "config/read":
+            result = {"config":{"mcp_servers":{"demo":{"command":"test"}}}}
+        elif method == "thread/start":
+            assert params["approvalPolicy"] == "never" and params["ephemeral"] and params["sandbox"] == "read-only"
+            assert not params["config"]["mcp_servers"]["demo"]["enabled"]
+            result = {"thread":{"id":thread}, "sandbox":{"type":"readOnly"}, "approvalPolicy":"never"}
+        elif method == "turn/start":
+            assert "ANALYSIS_TEST" in params["input"][0]["text"]
+            delta = {"threadId":thread, "itemId":"item"}
+            emit({"method":"item/agentMessage/delta", "params":dict(delta, delta="Codex started")})
+            await_release()
+            emit({"method":"item/agentMessage/delta", "params":dict(delta, delta=" and finished")})
+            emit({"method":"turn/completed","params":{"threadId":thread,"turn":{"status":"completed"}}})
+            break
+        else:
+            raise AssertionError(method)
+        emit({"id":req["id"], "result":result})
+elif "--tools" in sys.argv:
+    assert "ANALYSIS_TEST" in sys.stdin.read() and "--resume" not in sys.argv
+    assert sys.argv[sys.argv.index("--tools")+1] == "Read,Glob,Grep"
+    assert "--strict-mcp-config" in sys.argv and "bypassPermissions" not in sys.argv
+    def delta(text):
+        emit({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":text}}})
+    delta("Claude started")
+    await_release()
+    delta(" and finished")
+    emit({"type":"result","result":"Claude started and finished"})
+elif sys.argv[1:] in (["auth", "status", "--json"], ["auth", "status"]):
     fixture = Path(__file__).with_suffix(".auth-status")
     print(fixture.read_text() if fixture.exists() else '{"loggedIn":true}')
     sys.exit(1 if fixture.exists() else 0)
@@ -317,6 +363,56 @@ os.execv(sys.executable, [sys.executable, {str(gate)!r}])
         self.stop_service()
         self.start_service()
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], log)
+
+    def test_parallel_analysis_reconnect_and_stop(self):
+        self.install_test_gate(self.api("host/setup/key", {})["public_key"])
+        self.api("host/setup/connect", {"target": "test@mini.example"})
+        for host, folder in [("local", self.project), ("host", self.mini)]:
+            pid = self.api("projects", {"host": host, "path": str(folder)})["project"]["id"]
+            base = f"projects/{pid}/"
+            for target, survivor in [("claude", "codex"), ("codex", "claude")]:
+                with self.subTest(host=host, target=target):
+                    sent = self.api(base + "send", {"agents": ["claude", "codex"], "text": "ANALYSIS_TEST"})
+                    request_id = sent["message"]["id"]
+                    for _ in range(150):
+                        live = self.api(base + "messages")["runs"]
+                        if len(live) == 2 and all(r["text"] for r in live):
+                            break
+                        time.sleep(.05)
+                    else:
+                        self.fail("Both agents must stream text before either completes")
+
+                    # A new EventSource after reloading receives a single atomic snapshot.
+                    stream_url = self.url + "/api/" + base + "events?t=" + self.token
+                    with urllib.request.urlopen(stream_url, timeout=8) as stream:
+                        events = (json.loads(line[5:]) for line in stream if line.startswith(b"data:"))
+                        snapshot = next(events)
+                        self.assertEqual(snapshot["type"], "sync")
+                        self.assertEqual(snapshot["runs"], live)
+                        ids = {r["agent"]: r["run_id"] for r in live}
+                        self.assertEqual(len(set(ids.values())), 2)
+                        with self.assertRaises(urllib.error.HTTPError) as err:
+                            self.api(base + "stop", {})
+                        self.assertEqual(err.exception.code, 409)
+                        self.assertTrue(self.api(base + "stop", {"run_id": ids[target]})["was_running"])
+                        end = next(e for e in events if e["type"] == "turn_end")
+                        self.assertEqual(end["run_id"], ids[target])
+                        self.assertTrue(end["message"]["stopped"])
+                        self.assertEqual(end["message"]["text"].lower(), target + " started")
+                        self.assertFalse(self.api(base + "stop", {"run_id": ids[target]})["was_running"])
+                        (folder / "release").touch()
+                        delta = next(e for e in events if e["type"] == "delta")
+                        self.assertEqual((delta["run_id"], delta["text"]), (ids[survivor], " and finished"))
+                        end = next(e for e in events if e["type"] == "turn_end")
+                        self.assertEqual(end["run_id"], ids[survivor])
+                        self.assertNotIn("error", end["message"])
+                        self.assertNotIn("stopped", end["message"])
+                    (folder / "release").unlink()
+                    room = self.api(base + "messages")
+                    self.assertEqual(room["runs"], [])
+                    self.assertEqual(sum(m["id"] == request_id for m in room["messages"]), 1)
+                    replies = [m for m in room["messages"] if m.get("request_id") == request_id]
+                    self.assertEqual({m["run_id"] for m in replies}, set(ids.values()))
 
     def test_stop_or_failed_codex_ends_the_handoff(self):
         pid = self.api("projects", {"host":"local", "path":str(self.project)})["project"]["id"]

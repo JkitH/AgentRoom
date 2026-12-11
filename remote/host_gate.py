@@ -13,6 +13,8 @@ and only these are allowed:
   fingerprint <b64 json>   folder fingerprint, to wait for Resilio Sync         {"path"}
   run <b64 json>           one agent turn, prompt on stdin
                            {"agent","cwd","session","profile","model","provider","run_id"}
+  analyze <b64 json>       one read-only Claude or Codex turn
+  stop-analysis <run_id>   cancel a read-only turn, including during SSH startup
   chat <b64 json>          the same for Hermes only (what older AgentRoom versions send)
   put <b64 json>           save an attachment into a project, file on stdin     {"cwd","name"}
   get <b64 json>           send back an image inside a project                  {"cwd","path"}
@@ -286,6 +288,8 @@ def agent_status():
     if "model_list" in agy:
         agy["models"] = agy.pop("model_list")
     out["gemini"] = agy
+    for agent in ("claude", "codex"):
+        out[agent]["can_analyze"] = True
     return out
 
 
@@ -501,7 +505,7 @@ WORK_STANDARD = ("你在 AgentRoom 裡替使用者做正式工作，不是快問
                  "不要因為在背景（非互動）模式就縮短思考或省略步驟。")
 
 
-def run_turn(req, agent):
+def run_turn(req, agent, analysis=False):
     run_id = check(req.get("run_id"), r"[a-f0-9]{8,40}", "run id")
     session = check(req.get("session"), r"[A-Za-z0-9_.:-]{0,200}", "session")
     model_pattern = r"[A-Za-z0-9._:/@-]{0,120}" + (r"(?:\[1m\])?" if agent == "claude" else "")
@@ -542,13 +546,15 @@ def run_turn(req, agent):
         binary = codex_cli.executable()
         if not binary:
             fail("Codex CLI is not installed")
-        argv = codex_cli.command(binary, session, model, effort)
+        argv = codex_cli.command(binary, session, model, effort, analysis)
         env = agent_env("codex")
     elif agent == "claude":
-        # The user wants nothing blocked (2026-12-05): full access, no approval prompts.
-        argv = [CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                "--permission-mode", "bypassPermissions"]
-        argv += handoff.flags(WORK_STANDARD, req.get("allow_handoff") is True)
+        argv = [CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+        if analysis:
+            argv += claude_cli.analysis_flags()
+        else:
+            argv += ["--permission-mode", "bypassPermissions"]
+            argv += handoff.flags(WORK_STANDARD, req.get("allow_handoff") is True)
         argv += claude_cli.reasoning_flags(effort, req.get("ultracode"))
         if model:
             argv += ["--model", model]
@@ -575,6 +581,10 @@ def run_turn(req, agent):
     os.makedirs(RUNS, exist_ok=True)
     log(f"run {agent} run={run_id} cwd={cwd} resume={bool(session)} model={model or '-'}"
         + (f" profile={req.get('profile')}" if agent == "hermes" and req.get("profile") else ""))
+    cancelled = os.path.join(RUNS, run_id + ".cancel")
+    if analysis and os.path.exists(cancelled):
+        os.unlink(cancelled)
+        sys.exit(0)
     started = time.time()
     try:
         proc = subprocess.Popen(argv, cwd=cwd, start_new_session=True, env=env, stdin=stdin)  # stdout passes through
@@ -585,10 +595,14 @@ def run_turn(req, agent):
     with open(pidfile, "w") as f:
         f.write(str(proc.pid))
     try:
+        if analysis and os.path.exists(cancelled):
+            os.killpg(proc.pid, signal.SIGKILL)
         code = proc.wait()
     finally:
         try:
             os.remove(pidfile)
+            if analysis and os.path.exists(cancelled):
+                os.remove(cancelled)
         except OSError:
             pass
     if agent == "gemini":
@@ -711,11 +725,25 @@ def main():
             sys.stdout.buffer.write(f.read())
         return
 
-    if cmd == "stop":
+    if cmd in ("stop", "stop-analysis"):
         run_id = check(arg, r"[a-f0-9]{8,40}", "run id")
         pidfile = os.path.join(RUNS, run_id + ".pid")
+        if cmd == "stop-analysis":
+            # The cancel SSH connection can arrive before the run connection publishes its PID.
+            os.makedirs(RUNS, exist_ok=True)
+            for entry in os.scandir(RUNS):
+                if entry.name.endswith(".cancel"):
+                    try:
+                        if entry.stat().st_mtime < time.time() - 86400:
+                            os.unlink(entry.path)
+                    except FileNotFoundError:
+                        pass
+            open(os.path.join(RUNS, run_id + ".cancel"), "a").close()
         try:
             pgid = int(open(pidfile).read().strip())
+            if cmd == "stop-analysis":
+                os.killpg(pgid, signal.SIGKILL)
+                return
             os.killpg(pgid, signal.SIGTERM)
             time.sleep(3)
             try:
@@ -773,6 +801,10 @@ def main():
         res = {k: short(v) if isinstance(v, str) else v for k, v in res.items()}
         print(json.dumps(res, ensure_ascii=False))
         return
+
+    if cmd == "analyze":
+        req = decode(arg)
+        run_turn(req, check(req.get("agent"), r"claude|codex", "agent"), analysis=True)
 
     if cmd == "run":
         req = decode(arg)

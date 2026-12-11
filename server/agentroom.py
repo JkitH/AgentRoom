@@ -775,6 +775,8 @@ def host_status(force: bool = False) -> dict:
         if a == "codex" and j and a not in j:
             v = {"state": "error", "hint": "請在遠端資料夾選擇器按「重新配對」更新門衛"}
         out[a] = {"state": v.get("state", "error"), "hint": v.get("hint", "")}
+        if a in ("claude", "codex"):
+            out[a]["can_analyze"] = v.get("can_analyze") is True
         if a == "claude":
             out[a]["can_delegate"] = v.get("can_delegate") is True
         if a in ("claude", "codex"):
@@ -1218,6 +1220,8 @@ def unsubscribe(pid: str, q):
 
 def who(m: dict) -> str:
     if m.get("role") == "user":
+        if m.get("agents"):
+            return "使用者（對 Claude 和 Codex 說）"
         tgt = m.get("instance_name") or AGENTS.get(m.get("agent"), {}).get("name")
         return f"使用者（對 {tgt} 說）" if tgt else "使用者"
     return m.get("instance_name") or AGENTS.get(m.get("agent"), {}).get("name", m.get("agent", "agent"))
@@ -1244,7 +1248,7 @@ def render_history(msgs: list, budget: int, per_msg: int, root: str = "") -> str
 
 
 def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str, cfg: dict, fresh: bool,
-                 folder_note: str | None = None, automatic: bool = False, instance_key="", instance_name="") -> str:
+                 folder_note: str | None = None, automatic: bool = False, instance_key="", instance_name="", analysis=False) -> str:
     name = instance_name or AGENTS[agent]["name"]
     others = "、".join(AGENTS[a]["name"] for a in ORDER if a != agent)
     if agent == "hermes" and instance_name:
@@ -1252,6 +1256,11 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
     # The last message is the current request, or the previous agent's output which
     # is supplied explicitly in the work order/review prompt.
     prior = msgs[:-1]
+    if analysis:
+        history = render_history(prior, cfg["context_chars"], cfg["per_message_chars"], project["path"])
+        return (f"你是 {name}，請在專案資料夾唯讀分析，獨立用使用者的語言回覆。\n"
+                + (f"【之前的對話紀錄】\n{history}\n\n" if history else "")
+                + "【本次問題】\n" + user_text)
     parts = []
     if fresh:
         folder = folder_note or (
@@ -1284,7 +1293,23 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
 
 # ------------------------------------------------------------------ turns
 
-RUNNING: dict = {}  # pid -> Turn
+RUNNING: dict = {}  # run_id -> Turn
+
+
+def project_turns(pid):
+    with LOCK:
+        return [turn for turn in RUNNING.values() if turn.pid == pid]
+
+
+def live_state(pid):
+    runs = [turn.snapshot() for turn in project_turns(pid)]
+    return {"runs": runs, "running": runs[0] if runs else None}
+
+
+def activity_state(pid):
+    turns = project_turns(pid)
+    return {"running": turns[0].agent if turns else None, "started": turns[0].started if turns else None,
+            "running_agents": [t.agent for t in turns]}
 
 
 def child_env() -> dict:
@@ -1320,6 +1345,7 @@ class Turn:
         self.tools = []
         self.user_msg = None
         self.run_id = uuid.uuid4().hex[:16]
+        self.analysis_history = None  # shared send-time snapshot for a pair of independent, fresh sessions
         self.folder_missing = False  # the project folder never showed up on the host
         self.cfg = load_config()
         self.host = is_host(project)  # the folder is on the host: every agent runs there
@@ -1350,21 +1376,25 @@ class Turn:
         else:
             self.remote_path = map_path(project["path"], self.cfg) if self.remote else None
 
+    @property
+    def analysis(self):
+        return self.analysis_history is not None
+
     def snapshot(self):
-        return {**self.identity, "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
+        return {**self.identity, "run_id": self.run_id, "analysis": self.analysis, "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
 
     def emit_text(self, s):
         with LOCK:
             self.live_text += s
-            publish(self.pid, {"type": "delta", "text": s})
+            publish(self.pid, {"type": "delta", "run_id": self.run_id, "text": s})
 
     def emit_tool(self, t):
         if self.remote and not self.host and t.get("detail"):
             t = {**t, "detail": to_local(t["detail"], self.cfg)}
         with LOCK:
             self.tools.append(t)
-            publish(self.pid, {"type": "tool", "tool": t})
+            publish(self.pid, {"type": "tool", "run_id": self.run_id, "tool": t})
 
     def wait_sync(self, toward: str):
         """Wait until Resilio has made the laptop's and the host's copies of the project identical."""
@@ -1402,15 +1432,16 @@ class Turn:
 
     def stop(self):
         self.stopped = True
-        if self.remote:
-            cfg = self.remote
-            threading.Thread(target=lambda: subprocess.run(
-                ssh_base(cfg, DATA) + ["stop " + self.run_id], capture_output=True, timeout=30,
-                env=child_env(), stdin=subprocess.DEVNULL), daemon=True).start()
         p = self.proc
+        if self.remote and (not self.analysis or p is not None):
+            cfg = self.remote
+            verb = "stop-analysis " if self.analysis else "stop "
+            threading.Thread(target=lambda: subprocess.run(
+                ssh_base(cfg, DATA) + [verb + self.run_id], capture_output=True, timeout=30,
+                env=child_env(), stdin=subprocess.DEVNULL), daemon=True).start()
         if p and p.poll() is None:
             try:
-                os.killpg(p.pid, signal.SIGTERM)
+                os.killpg(p.pid, signal.SIGKILL if self.analysis else signal.SIGTERM)
             except Exception:
                 pass
             def hard_kill():
@@ -1423,7 +1454,7 @@ class Turn:
             threading.Thread(target=hard_kill, daemon=True).start()
 
     def run_once(self, cfg: dict, fresh: bool):
-        msgs = messages(self.pid)
+        msgs = self.analysis_history if self.analysis else messages(self.pid)
         st = state(self.pid)
         session = None if fresh else st["sessions"].get(self.key)
         if self.agent == "hermes":
@@ -1464,12 +1495,12 @@ class Turn:
             acc.error = f"{AGENTS[self.agent]['name']} 已在設定中關閉，自動交接已停止。"
             return acc, session, []
         user_text = self.text or "（使用者沒有寫字，只附了檔案，請看附件。）"
-        if self.text and not self.phase and not self.instance:
+        if self.text and not self.phase and not self.instance and not self.analysis:
             user_text = skill_directive(self.agent, self.project, self.text)
         if self.files:
             visible = not (self.remote and not self.remote_path)
             user_text += "\n\n" + att.prompt_note(self.files, self.project["path"], self.agent, visible)
-        if not self.phase:
+        if not self.analysis and not self.phase:
             handles = ["@" + name for name, (key, _, _) in self.calls.items() if key != self.nickname_key]
             if handles:
                 user_text += ("\n\n【AgentRoom 點名】這個專案可以呼叫：" + "、".join(handles) +
@@ -1487,18 +1518,23 @@ class Turn:
                                  f"{HN()} 上沒有安裝 {AGENTS[self.agent]['name']}。" if ns == "missing" else
                                  f"查不到 {HN()} 上 {AGENTS[self.agent]['name']} 的狀態（請確認連線或重新配對），等一下再試。")
                     return acc, session, []
-            prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None, automatic=bool(self.phase))
+            if self.analysis and not host_status().get(self.agent, {}).get("can_analyze"):
+                acc.error = "請在遠端資料夾選擇器重新配對，更新門衛後再執行雙選唯讀分析。"
+                return acc, session, []
+            prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None,
+                                  automatic=bool(self.phase), analysis=self.analysis)
             ac = cfg["agents"].get(self.agent, {})
             model = ac.get("model") or ""
             req = {"agent": self.agent, "cwd": self.project["path"], "session": session or "",
                    "run_id": self.run_id, "model": model, "effort": ac.get("effort") or ""}
             if self.agent == "claude":
-                req["allow_handoff"] = not self.phase
+                req["allow_handoff"] = not self.phase and not self.analysis
             if self.agent == "claude" and isinstance(ac.get("ultracode"), bool):
                 req["ultracode"] = ac["ultracode"]
             if self.agent == "hermes":
                 req.update(profile=self.profile, model="", provider="")
-            argv, stdin_text = ssh_base(self.remote, DATA) + ["run " + b64(req)], prompt
+            verb = "analyze" if self.analysis else "run"  # older gates reject the new verb
+            argv, stdin_text = ssh_base(self.remote, DATA) + [verb + " " + b64(req)], prompt
         elif self.remote:
             note = None
             if not self.remote_path:
@@ -1512,10 +1548,10 @@ class Turn:
         else:
             prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None,
                                   automatic=bool(self.phase), instance_key=self.key,
-                                  instance_name=self.identity.get("instance_name", ""))
-            ac = dict(cfg["agents"].get(self.agent, {}))
+                                  instance_name=self.identity.get("instance_name", ""), analysis=self.analysis)
+            ac = dict(cfg["agents"].get(self.agent, {}), analysis=self.analysis)
             if self.agent == "claude":
-                ac["allow_handoff"] = not self.phase
+                ac["allow_handoff"] = not self.phase and not self.analysis
             if self.agent == "hermes":
                 ac["profile"] = self.profile
             runtime = self.instance
@@ -1623,6 +1659,8 @@ class Turn:
                 acc.error = f"{AGENTS[self.agent]['name']} 未正常完成，自動交接已停止。"
             elif handoff_attempted and not acc.delegation:
                 acc.error = "Claude 的委派工具沒有回報成功，自動交接已停止。"
+        if self.analysis and not self.stopped and not acc.error and (self.proc.returncode or not acc.completed):
+            acc.error = f"{AGENTS[self.agent]['name']} 的分析提早結束。" + " ".join(stderr_tail[-2:])[-300:]
         got_output.set()  # let the guard thread finish
         te.join(timeout=2)
         if raw_log:
@@ -1647,7 +1685,7 @@ class Turn:
             acc.error = (f"這個資料夾還沒同步到 {HN()}，Hermes 看不到它。通常是剛建立的新資料夾，"
                          "Resilio 還沒建過去：等一下再叫 Hermes，或看看 Resilio 有沒有在同步 GitHub 資料夾。")
         else:
-            acc, session, _ = self.run_once(cfg, fresh=False)
+            acc, session, _ = self.run_once(cfg, fresh=self.analysis)
         # A saved session that the agent no longer knows: start over with the full hand-over.
         if (session and acc.error and not acc.activity and not self.stopped
                 and RESUME_ERROR.search(str(acc.error))):
@@ -1689,7 +1727,7 @@ class Turn:
         return msg, acc
 
     def followup(self, msg, assignment, completed):
-        if self.stopped or msg.get("error"):
+        if self.analysis or self.stopped or msg.get("error"):
             return None
         if self.phase == "nickname_work" and self.caller:
             if not completed:
@@ -1744,12 +1782,13 @@ class Turn:
                 msg["phase"] = self.phase
             msg.update(self.identity)
             following = self.followup(msg, acc.delegation, acc.completed and self.proc and self.proc.returncode == 0)
-            if msg.get("phase"):
+            msg["run_id"] = self.run_id
+            if self.analysis or msg.get("phase"):
                 msg["request_id"] = self.user_msg["id"]
             append_message(self.pid, msg)
             st = state(self.pid)
             # Only keep the session / count the hand-over as delivered if the agent actually got to work.
-            worked = not (acc.error and not acc.activity)
+            worked = not self.analysis and not (acc.error and not acc.activity)
             if acc.session_id and worked:
                 st["sessions"][self.key] = acc.session_id
                 if self.agent == "hermes" and self.configured:
@@ -1761,84 +1800,107 @@ class Turn:
                 st["seen"][self.key] = len(messages(self.pid))
             save_state(self.pid, st)
             touch_project(self.pid)
+            RUNNING.pop(self.run_id, None)
             if following:
-                RUNNING[self.pid] = following
+                RUNNING[following.run_id] = following
             else:
-                RUNNING.pop(self.pid, None)
                 record_activity(self.pid, msg)
-            publish(self.pid, {"type": "turn_end", "message": msg, "next": following.snapshot() if following else None})
+            publish(self.pid, {"type": "turn_end", "run_id": self.run_id, "message": msg, "next": following.snapshot() if following else None})
         return following
 
 
-def start_turn(project: dict, agent: str, text: str, files: list | None = None, instance_id="", mention=""):
+def single_turn(project, agent, text, files, instance_id, mention, cfg):
+    target_profile = None
+    aliases = hermes_names(cfg, project)
+    if mention:
+        target = next((v for n, v in aliases.items() if isinstance(mention, str) and n.casefold() == mention.casefold()), None)
+        if not target:
+            return None, "這個暱稱已變更或不在目前專案，請重新選擇。"
+    else:
+        target, text = addressed(text, aliases)
+        if not target:
+            all_names = cfg["agents"]["hermes"].get("nicknames", {})
+            unavailable, _ = addressed(text, {name: key for key, name in all_names.items()})
+            if unavailable:
+                return None, "這個 Hermes 尚未綁定，或屬於另一台機器。"
+    if target:
+        _, item, target_profile = target
+        instance_id, agent = item["id"] if item else "", "hermes"
+        if not text and not files:
+            return None, "請在暱稱後面輸入訊息。"
+    instance = None
+    if instance_id:
+        if agent != "hermes" or is_host(project) or not isinstance(instance_id, str):
+            return None, "請在這台 Mac 的專案中選取本機 Hermes。"
+        instance = LOCAL_HERMES.get(instance_id)
+        if not instance or instance.get("state") != "ok":
+            return None, "這個 Hermes 目前無法使用，請重新檢查。"
+    t = Turn(project, agent, text, files, instance=instance, target_profile=target_profile)
+    if agent == "hermes" and t.nickname_key not in hermes_targets(cfg, project):
+        return None, "這個 Hermes 尚未綁定，請重新綁定或選擇其他 agent。"
+    return t, None
+
+
+def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False):
     with LOCK:
-        if project["id"] in RUNNING:
+        pid = project["id"]
+        if project_turns(pid):
             return None, "這個專案裡還有 agent 在工作，等它做完或按停止。"
-        target_profile = None
-        project = find_project(project["id"]) or project
+        project = find_project(pid) or project
         cfg = load_config()
-        if not cfg["agents"].get(agent, {}).get("enabled", True):
-            return None, f"{AGENTS[agent]['name']} 已在設定中關閉，請先到設定開啟。"
+        agents = ["claude", "codex"] if analysis else [agent]
+        for name in agents:
+            if not cfg["agents"].get(name, {}).get("enabled", True):
+                return None, f"{AGENTS[name]['name']} 已在設定中關閉，請先到設定開啟。"
         if is_host(project) and not hermes_remote(cfg, project):
             return None, "請先重新配對這個專案的遠端主機。"
-        aliases = hermes_names(cfg, project)
-        if mention:
-            target = next((v for n, v in aliases.items() if isinstance(mention, str) and n.casefold() == mention.casefold()), None)
-            if not target:
-                return None, "這個暱稱已變更或不在目前專案，請重新選擇。"
+        if analysis:
+            turns = [Turn(project, name, text, files) for name in agents]
         else:
-            target, text = addressed(text, aliases)
-            if not target:
-                all_names = cfg["agents"]["hermes"].get("nicknames", {})
-                unavailable, _ = addressed(text, {name: key for key, name in all_names.items()})
-                if unavailable:
-                    return None, "這個 Hermes 尚未綁定，或屬於另一台機器。"
-        if target:
-            _, item, target_profile = target
-            instance_id, agent = item["id"] if item else "", "hermes"
-            if not text and not files:
-                return None, "請在暱稱後面輸入訊息。"
-        instance = None
-        if instance_id:
-            if agent != "hermes" or is_host(project) or not isinstance(instance_id, str):
-                return None, "請在這台 Mac 的專案中選取本機 Hermes。"
-            instance = LOCAL_HERMES.get(instance_id)
-            if not instance or instance.get("state") != "ok":
-                return None, "這個 Hermes 目前無法使用，請重新檢查。"
-        t = Turn(project, agent, text, files, instance=instance, target_profile=target_profile)
-        if agent == "hermes" and t.nickname_key not in hermes_targets(cfg, project):
-            return None, "這個 Hermes 尚未綁定，請重新綁定或選擇其他 agent。"
-        user_msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "user", "agent": agent, "text": text}
-        user_msg.update(t.identity)
-        if t.profile:
-            user_msg["profile"] = t.profile
+            turn, err = single_turn(project, agent, text, files, instance_id, mention, cfg)
+            if err:
+                return None, err
+            turns = [turn]
+
+        first = turns[0]
+        user_msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "user",
+                    "agent": first.agent, "text": first.text, **first.identity}
+        if first.profile:
+            user_msg["profile"] = first.profile
         if files:
             user_msg["files"] = files
-        append_message(project["id"], user_msg)
-        t.user_msg = user_msg
-        RUNNING[project["id"]] = t
-    publish(project["id"], {"type": "turn_start", "agent": agent, "message": user_msg, "started": t.started})
+        if analysis:
+            user_msg["agents"] = agents
+        append_message(pid, user_msg)
+        history = messages(pid) if analysis else None
+        for turn in turns:
+            turn.user_msg = user_msg
+            turn.analysis_history = history
+            RUNNING[turn.run_id] = turn
+        publish(pid, {"type": "turn_start", "message": user_msg, "agent": first.agent,
+                      "started": first.started, "runs": [turn.snapshot() for turn in turns]})
 
-    def runner():
-        turn = t
-        try:
-            while turn:
-                try:
-                    msg, acc = turn.run()
-                except Exception as e:
-                    log("turn crashed", e)
-                    acc = Acc(turn.emit_text, turn.emit_tool)
-                    acc.error = str(e)
-                    msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": turn.agent,
-                           "text": turn.live_text.strip(), "tools": turn.tools, "error": f"AgentRoom 內部錯誤：{e}"}
-                turn = turn.finish(msg, acc)
-        finally:
-            with LOCK:
-                if turn and RUNNING.get(t.pid) is turn:
-                    RUNNING.pop(t.pid)
-
-    threading.Thread(target=runner, daemon=True).start()
+    for turn in turns:
+        threading.Thread(target=run_chain, args=(turn,), daemon=True).start()
     return user_msg, None
+
+
+def run_chain(turn):
+    try:
+        while turn:
+            try:
+                msg, acc = turn.run()
+            except Exception as e:
+                log("turn crashed", e)
+                acc = Acc(turn.emit_text, turn.emit_tool)
+                acc.error = str(e)
+                msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": turn.agent,
+                       "text": turn.live_text.strip(), "tools": turn.tools, "error": f"AgentRoom 內部錯誤：{e}"}
+            turn = turn.finish(msg, acc)
+    finally:
+        with LOCK:
+            if turn and RUNNING.get(turn.run_id) is turn:
+                RUNNING.pop(turn.run_id)
 
 
 # ------------------------------------------------------------------ agent status
@@ -2184,9 +2246,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({
                 "boot": BOOT, "seq": ACTIVITY_SEQ,
                 "events": [e for e in ACTIVITY if e["seq"] > since],
-                "projects": [{"id": x["id"], "name": x["name"],
-                              "running": RUNNING[x["id"]].agent if x["id"] in RUNNING else None,
-                              "started": RUNNING[x["id"]].started if x["id"] in RUNNING else None}
+                "projects": [{"id": x["id"], "name": x["name"], **activity_state(x["id"])}
                              for x in ps],
                 "agents": {a: AGENTS[a] for a in ORDER}})
         if p == ["host", "setup", "pair"] and method == "GET":
@@ -2256,7 +2316,7 @@ class Handler(BaseHTTPRequestHandler):
             ps = sorted(projects(), key=lambda x: -(x.get("updated") or x.get("created") or 0))
             cfg = load_config()
             for x in ps:
-                x["running"] = RUNNING[x["id"]].agent if x["id"] in RUNNING else None
+                x.update(activity_state(x["id"]))
                 if is_host(x):
                     x["exists"] = True  # checked on the host when an agent starts
                     x["local"] = host_local(x, cfg)
@@ -2318,35 +2378,39 @@ class Handler(BaseHTTPRequestHandler):
             rest = p[2:]
             if not rest and method == "DELETE":
                 with LOCK:
-                    if pid in RUNNING:
+                    if project_turns(pid):
                         return self.send_json({"error": "有 agent 正在工作"}, 409)
                     save_projects([x for x in projects() if x["id"] != pid])
                 return self.send_json({"ok": True})
             if rest == ["messages"] and method == "GET":
                 st = state(pid)
-                t = RUNNING.get(pid)
+                with LOCK:
+                    snapshot = {"messages": messages(pid), **live_state(pid)}
                 cfg = load_config()
                 if is_host(pr):
                     pr = {**pr, "local": host_local(pr, cfg)}
-                return self.send_json({"project": pr, "messages": messages(pid),
+                return self.send_json({"project": pr, **snapshot,
                                        "hermes_profile": hermes_profile(pr, cfg),
                                        "sessions": {a: bool(st["sessions"].get(a)) for a in [*ORDER, *("hermes:" + k for k in LOCAL_HERMES)]},
                                        # False = Hermes runs on the host but this folder isn't synced there
                                        "hermes_files": True if is_host(pr) else
-                                       (map_path(pr["path"], cfg) is not None) if hermes_remote(cfg, pr) else True,
-                                       "running": t.snapshot() if t else None})
+                                       (map_path(pr["path"], cfg) is not None) if hermes_remote(cfg, pr) else True})
             if rest == ["send"] and method == "POST":
                 b = self.body_json()
                 agent = b.get("agent")
                 text = (b.get("text") or "").strip()
                 files = att.valid(pr["path"], b.get("files"), local=not is_host(pr))
-                if agent not in AGENTS:
+                analysis = "agents" in b
+                if analysis:
+                    if b["agents"] not in (["claude", "codex"], ["codex", "claude"]):
+                        return self.send_json({"error": "並行分析請選 Claude 和 Codex。"}, 400)
+                elif not isinstance(agent, str) or agent not in AGENTS:
                     return self.send_json({"error": "不認識這個 agent"}, 400)
                 if not text and not files:
                     return self.send_json({"error": "訊息是空的"}, 400)
                 if not is_host(pr) and not os.path.isdir(pr["path"]):
                     return self.send_json({"error": "專案資料夾不見了"}, 400)
-                msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""))
+                msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), analysis)
                 if err:
                     return self.send_json({"error": err}, 409)
                 return self.send_json({"message": msg})
@@ -2421,13 +2485,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"hermes_profile": want})
             if rest == ["stop"] and method == "POST":
                 with LOCK:
-                    t = RUNNING.get(pid)
+                    body = self.body_json()
+                    turns = project_turns(pid)
+                    if "run_id" in body:
+                        t = next((t for t in turns if t.run_id == body["run_id"]), None)
+                    elif any(t.analysis for t in turns):
+                        return self.send_json({"error": "請選擇要停止的回覆。"}, 409)
+                    else:
+                        t = next(iter(turns), None)
                     if t:
                         t.stop()
                 return self.send_json({"ok": True, "was_running": bool(t)})
             if rest == ["reset"] and method == "POST":
                 with LOCK:
-                    if pid in RUNNING:
+                    if project_turns(pid):
                         return self.send_json({"error": "有 agent 正在工作"}, 409)
                     d = room(pid)
                     if d.exists() and any((d / n).exists() for n in ("chat.jsonl", "state.json")):
@@ -2482,8 +2553,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         with LOCK:
             q = subscribe(pid)
-            t = RUNNING.get(pid)
-            q.put_nowait({"type": "sync", "messages": messages(pid), "running": t.snapshot() if t else None})
+            q.put_nowait({"type": "sync", "messages": messages(pid), **live_state(pid)})
         try:
             self.wfile.write(b"retry: 2000\n\n")
             self.wfile.flush()

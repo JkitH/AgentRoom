@@ -4,6 +4,12 @@ import re
 import subprocess
 
 
+def analysis_flags():
+    return ["--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep", "--permission-mode", "dontAsk",
+            "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands",
+            "--setting-sources", "", "--settings", '{"disableAllHooks":true}', "--no-session-persistence"]
+
+
 def catalog(binary, env):
     request = {"type": "control_request", "request_id": "catalog", "request": {"subtype": "initialize"}}
     try:

@@ -263,6 +263,11 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .pill.on i { background: var(--ink); opacity: .7; }
 .pill small { font-size: 11px; font-weight: 450; color: var(--text-2); }
 .pill.on small { color: inherit; opacity: .75; }
+.pair-toggle { border: 1px dashed var(--muted); }
+.pair-toggle[aria-pressed="true"] { border-style: solid; color: var(--text); background: var(--soft); }
+.stop-reply { margin-left: auto; flex: none; border: 1px solid var(--line); border-radius: 6px;
+  color: var(--text-2); padding: 3px 9px; font-size: 12px; background: var(--panel); }
+.stop-reply:hover { color: var(--text); border-color: var(--c); }
 #sendBtn { background: var(--c); color: var(--ink); border-radius: 11px; padding: 6px 16px; font-weight: 600; font-size: 14px; flex: none;
   transition: transform .1s var(--ease), opacity .15s, background .15s; }
 #sendBtn:active:not(:disabled) { transform: scale(.96); }

@@ -112,9 +112,12 @@ class Acc:
 
 def claude_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     argv = [cfg.get("bin") or "claude", "-p",
-            "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-            "--permission-mode", "bypassPermissions"]  # the user wants nothing blocked (2026-12-05)
-    argv += handoff.flags(WORK_STANDARD, cfg.get("allow_handoff", False))
+            "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+    if cfg.get("analysis"):
+        argv += claude_cli.analysis_flags()
+    else:
+        argv += ["--permission-mode", "bypassPermissions"]
+        argv += handoff.flags(WORK_STANDARD, cfg.get("allow_handoff", False))
     argv += claude_cli.reasoning_flags(cfg.get("effort", DEFAULT_EFFORT), cfg.get("ultracode"))
     if cfg.get("model"):
         argv += ["--model", cfg["model"]]
@@ -363,12 +366,14 @@ def gemini_model_from_log(started_s: float) -> str:
 
 def codex_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     name = cfg.get("bin") or "codex"
-    return codex_cli.command(codex_cli.executable(name) or name, session, cfg.get("model"), cfg.get("effort")), prompt
+    return codex_cli.command(codex_cli.executable(name) or name, session, cfg.get("model"), cfg.get("effort"), cfg.get("analysis")), prompt
 
 
 def codex_parse(ev: dict, acc: Acc):
     kind = ev.get("type")
-    if kind == "thread.started":
+    if kind == "agent_message.delta":
+        acc.text_delta(ev["text"])
+    elif kind == "thread.started":
         acc.session_id = ev.get("thread_id")
     elif kind == "turn.failed":
         acc.error = (ev.get("error") or {}).get("message") or "Codex 執行失敗"
