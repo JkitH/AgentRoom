@@ -238,7 +238,9 @@ class Locations(unittest.TestCase):
     def api(self, path, body=None, method=None):
         req = urllib.request.Request(self.url + "/api/" + path, method=method, headers={"X-AgentRoom-Token": self.token},
                                      data=json.dumps(body).encode() if body is not None else None)
-        with urllib.request.urlopen(req, timeout=5) as response:
+        # Full refresh waits for every local CLI and, on host projects, the gate's probes too.
+        timeout = 30 if path.partition("?")[0] == "agents/refresh" else 5
+        with urllib.request.urlopen(req, timeout=timeout) as response:
             return json.load(response)
 
     def send(self, pid, text):
