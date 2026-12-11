@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from adapters import (ADAPTERS, AGENTS, CLAUDE_MODELS, DEFAULT_EFFORT, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
                       TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, hermes_remote_cmd, known_hosts_option, ssh_base)
 from syncstate import fingerprint  # noqa: E402
+from agent_capabilities import GATE_FLAGS, supports
 import attachments as att  # noqa: E402
 import antigravity_cli
 import claude_cli
@@ -206,7 +207,7 @@ def settings_payload() -> dict:
     }
 
 
-def save_settings(b: dict) -> dict:
+def save_settings(b: dict, project=None) -> dict:
     if not isinstance(b, dict):
         raise ValueError("設定格式錯誤")
     refresh_claude = False
@@ -250,7 +251,7 @@ def save_settings(b: dict) -> dict:
                         if a == "hermes":
                             LOCAL_HERMES.clear()
                     elif not prev_enabled:
-                        STATUS[a] = {"state": "checking", "hint": ""}
+                        STATUS[a].update(state="checking", hint="")
                         if a == "hermes" and hermes_remote(cfg):
                             REMOTE_HERMES["state"] = "checking"
                         if a == "claude":
@@ -264,6 +265,7 @@ def save_settings(b: dict) -> dict:
                     cleaned = av["bin"].strip() or default_bin
                     ac["bin"] = cleaned
                     if cleaned != prev_bin and ac.get("enabled", prev_enabled):
+                        STATUS[a].update(state="checking", hint="")
                         if a == "claude":
                             refresh_claude = True
                         else:
@@ -319,7 +321,7 @@ def save_settings(b: dict) -> dict:
         threading.Thread(target=check_agents, daemon=True).start()
     elif refresh_claude:
         threading.Thread(target=refresh_local_claude, daemon=True).start()
-    return {"settings": settings_payload(), "agents": agents_payload()}
+    return {"settings": settings_payload(), "agents": agents_payload(project)}
 
 
 def agent_status_at(agent, host):
@@ -495,7 +497,27 @@ def addressed(text, targets):
     return None, text
 
 
-def agents_payload() -> dict:
+OPERATION_NAMES = {"analysis": "多人唯讀分析", "worktree": "獨立 worktree 改檔", "direct": "直接改檔"}
+
+
+def operation_error(cfg, project, agent, operation):
+    name = AGENTS[agent]["name"]
+    if not cfg["agents"][agent].get("enabled", True):
+        return f"{name} 已在設定中關閉，請先到設定開啟。"
+    if not supports(agent, operation):
+        return f"{name} 不支援{OPERATION_NAMES[operation]}。"
+    host = is_host(project)
+    if host and not hermes_remote(cfg, project):
+        return "請先重新配對這個專案的遠端主機。"
+    status = agent_status_at(agent, host)
+    if status.get("state") != "ok":
+        return f"{name} 在專案所在的機器上尚未就緒。" + (status.get("hint") or "請重新檢查 agent 狀態。")
+    if host and status.get(GATE_FLAGS[operation]) is not True:
+        return f"遠端門衛未回報 {name} 的{OPERATION_NAMES[operation]}能力，請重新配對更新門衛。"
+    return None
+
+
+def agents_payload(project=None) -> dict:
     cfg = load_config()
     removed = unbound_hermes(cfg)
     out = {}
@@ -526,7 +548,9 @@ def agents_payload() -> dict:
             out[a].update(identity(remote_hermes_key(cfg, profs[0]["name"] if profs else "")) if h else identity("native"))
             out[a].update(profiles=profs, local=local, model=(profs[0]["model"] if profs and profs[0]["model"]
                           else REMOTE_HERMES.get("default_model", "")) if h else local["model"])
-    return {"order": ORDER, "agents": out, "hermes_instances": [{**item, **identity("instance:" + item["id"]),
+    operations = {op: [a for a in ORDER if not operation_error(cfg, project or {}, a, op)] for op in GATE_FLAGS}
+    return {"order": ORDER, "agents": out, "operations": operations, "project_id": (project or {}).get("id"),
+            "hermes_instances": [{**item, **identity("instance:" + item["id"]),
             "model": LOCAL_ROUTES.get("instance:" + item["id"], {}).get("model", "")} for item in hermes_instances.public(LOCAL_HERMES)
             if "instance:" + item["id"] not in removed],
             "unbound_hermes": {key: label for key, label in removed.items() if label is not None},
@@ -779,8 +803,7 @@ def host_status(force: bool = False) -> dict:
         if a == "codex" and j and a not in j:
             v = {"state": "error", "hint": "請在遠端資料夾選擇器按「重新配對」更新門衛"}
         out[a] = {"state": v.get("state", "error"), "hint": v.get("hint", "")}
-        if a in ("claude", "codex", "gemini"):
-            out[a]["can_analyze"] = v.get("can_analyze") is True
+        out[a].update({flag: v.get(flag) is True for flag in GATE_FLAGS.values()})
         if a == "claude":
             out[a]["can_delegate"] = v.get("can_delegate") is True
         if a in ("claude", "codex"):
@@ -1532,9 +1555,6 @@ class Turn:
                                  f"{HN()} 上沒有安裝 {AGENTS[self.agent]['name']}。" if ns == "missing" else
                                  f"查不到 {HN()} 上 {AGENTS[self.agent]['name']} 的狀態（請確認連線或重新配對），等一下再試。")
                     return acc, session, []
-            if self.parallel and not host_status().get(self.agent, {}).get("can_analyze"):
-                acc.error = "請在遠端資料夾選擇器重新配對，更新門衛後再執行雙選唯讀分析。"
-                return acc, session, []
             prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None,
                                   automatic=bool(self.phase), analysis=self.parallel, worktree=self.worktree, direct=self.direct_write)
             ac = cfg["agents"].get(self.agent, {})
@@ -1903,18 +1923,21 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             return None, "這個專案裡還有 agent 在工作，等它做完或按停止。"
         project = find_project(pid) or project
         cfg = load_config()
-        agents = (participants or ["claude", "codex"]) if analysis else [agent]
-        for name in agents:
-            if not cfg["agents"].get(name, {}).get("enabled", True):
-                return None, f"{AGENTS[name]['name']} 已在設定中關閉，請先到設定開啟。"
         if is_host(project) and not hermes_remote(cfg, project):
             return None, "請先重新配對這個專案的遠端主機。"
         if analysis:
-            turns = [Turn(project, name, text, files) for name in agents]
+            for name in participants:
+                operation = "worktree" if worktree else "direct" if name == direct_writer else "analysis"
+                err = operation_error(cfg, project, name, operation)
+                if err:
+                    return None, err
+            turns = [Turn(project, name, text, files) for name in participants]
         else:
             turn, err = single_turn(project, agent, text, files, instance_id, mention, cfg)
             if err:
                 return None, err
+            if not cfg["agents"][turn.agent].get("enabled", True):
+                return None, f"{AGENTS[turn.agent]['name']} 已在設定中關閉，請先到設定開啟。"
             turns = [turn]
 
         first = turns[0]
@@ -1929,7 +1952,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         if worktree:
             user_msg["worktrees"] = {t.agent: t.run_id for t in turns}
         if analysis:
-            user_msg["agents"] = agents
+            user_msg["agents"] = participants
         append_message(pid, user_msg)
         history = messages(pid) if analysis else None
         for turn in turns:
@@ -2250,28 +2273,32 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def api(self, method, p, qs):
+        if p[:1] in (["agents"], ["settings"]) or p == ["host", "setup", "disconnect"]:
+            pid = (qs.get("pid") or [""])[0]
+            project = find_project(pid) if pid else None
+            if pid and not project:
+                return self.send_json({"error": "沒有這個專案"}, 404)
         if p == ["agents"] and method == "GET":
-            return self.send_json(agents_payload())
+            return self.send_json(agents_payload(project))
         if p == ["settings"] and method == "GET":
             return self.send_json(settings_payload())
         if p == ["settings"] and method == "POST":
             try:
-                return self.send_json(save_settings(self.body_json()))
+                return self.send_json(save_settings(self.body_json(), project))
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
         if p == ["names"] and method == "POST":
             return self.send_json(save_names(self.body_json()))
         if p == ["agents", "hermes", "refresh"] and method == "POST":
-            pr = find_project((qs.get("pid") or [""])[0])
-            refresh_hermes_models(load_config(), not is_local(pr))
-            return self.send_json(agents_payload())
+            refresh_hermes_models(load_config(), not is_local(project))
+            return self.send_json(agents_payload(project))
         if p == ["agents", "hermes", "nickname"] and method == "POST":
             body = self.body_json()
             try:
                 set_hermes_nickname(body.get("key"), body.get("nickname"))
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
-            return self.send_json(agents_payload())
+            return self.send_json(agents_payload(project))
         if p == ["agents", "hermes", "binding"] and method in ("POST", "DELETE"):
             body = self.body_json()
             try:
@@ -2281,13 +2308,13 @@ class Handler(BaseHTTPRequestHandler):
                     set_hermes_binding(body.get("key"), body.get("bound"))
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
-            return self.send_json(agents_payload())
+            return self.send_json(agents_payload(project))
         if p == ["agents", "claude", "refresh"] and method == "POST":
             refresh_local_claude()
-            return self.send_json(agents_payload())
+            return self.send_json(agents_payload(project))
         if p == ["agents", "refresh"] and method == "POST":
-            check_agents(include_remote=not is_local(find_project((qs.get("pid") or [""])[0])))
-            return self.send_json(agents_payload())
+            check_agents(include_remote=not is_local(project))
+            return self.send_json(agents_payload(project))
         if len(p) == 3 and p[0] == "agents" and p[1] in ("codex", "claude") and p[2] in ("effort", "ultracode") and method == "POST":
             agent, setting = p[1:]
             body = self.body_json()
@@ -2306,7 +2333,7 @@ class Handler(BaseHTTPRequestHandler):
                     save_agent_setting(agent, prefix + setting, value)
                 else:
                     return self.send_json({"error": "目前的模型不支援這個設定。"}, 400)
-            return self.send_json(agents_payload())
+            return self.send_json(agents_payload(project))
         if len(p) == 3 and p[0] == "agents" and p[2] == "model" and method == "POST":
             a = p[1]
             body = self.body_json()
@@ -2319,7 +2346,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "沒有這個模型"}, 400)
             save_agent_setting(a, "host_model" if host else "model", model)
             log(f"model {a} -> {model or 'default'}")
-            return self.send_json(agents_payload())
+            return self.send_json(agents_payload(project))
 
         if p == ["activity"] and method == "GET":
             since = int((qs.get("since") or ["0"])[0] or 0)
@@ -2341,7 +2368,7 @@ class Handler(BaseHTTPRequestHandler):
                     if self.client_address[0] not in ("127.0.0.1", "::1"):
                         return self.send_json({"error": "請在筆電上解除遠端主機綁定。"}, 403)
                     disconnect_host(b.get("target"))
-                    return self.send_json(agents_payload())
+                    return self.send_json(agents_payload(project))
                 if p[2:] == ["pair"]:
                     if self.client_address[0] not in ("127.0.0.1", "::1"):
                         return self.send_json({"error": "請在筆電上開啟 AgentRoom 進行配對"}, 403)
@@ -2493,7 +2520,7 @@ class Handler(BaseHTTPRequestHandler):
                     if action == "resolve":
                         agent = b.get("agent")
                         info = review_op(pr, "info", rid=rid)
-                        if agent not in ("claude", "codex") or info["status"] != "conflict" or info["commit"] != b.get("commit"):
+                        if not supports(agent, "worktree") or info["status"] != "conflict" or info["commit"] != b.get("commit"):
                             raise wt.ReviewError("請重新檢視衝突版本並選擇處理對象。")
                         task = (f"請處理 {info['target']} 與 {info['agent']} 版本 {info['commit'][:10]} 的衝突。"
                                 "工作目錄已放入試合併的檔案，請保留兩方需要的修改並移除衝突標記，完成後交回審查。"
@@ -2513,28 +2540,29 @@ class Handler(BaseHTTPRequestHandler):
                 text = (b.get("text") or "").strip()
                 files = att.valid(pr["path"], b.get("files"), local=not is_host(pr))
                 analysis = "agents" in b
+                mode = b.get("mode", "analysis" if analysis else None)
+                if (analysis and mode not in ("analysis", "worktree", "direct")) or (not analysis and mode is not None):
+                    return self.send_json({"error": "多人操作需要指定參與者及有效的模式。"}, 400)
                 if analysis:
                     participants = b["agents"]
                     if (not isinstance(participants, list) or len(participants) < 2
-                            or any(a not in ("claude", "codex", "gemini") for a in participants)
+                            or any(not isinstance(a, str) or a not in AGENTS for a in participants)
                             or len(set(participants)) != len(participants)):
-                        return self.send_json({"error": "請選取至少兩個可唯讀分析的 agent。"}, 400)
-                    if b.get("mode") == "worktree" and set(participants) != {"claude", "codex"}:
-                        return self.send_json({"error": "雙選改檔請選 Claude 和 Codex。"}, 400)
+                        return self.send_json({"error": "請選取至少兩位不同的內建 agent。"}, 400)
+                    if mode == "worktree" and len(participants) != 2:
+                        return self.send_json({"error": "雙選改檔需要兩位參與者。"}, 400)
                 elif not isinstance(agent, str) or agent not in AGENTS:
                     return self.send_json({"error": "不認識這個 agent"}, 400)
-                worktree = b.get("mode") == "worktree"
-                direct = b.get("writer") if b.get("mode") == "direct" else None
-                if b.get("mode") == "direct":
-                    if not analysis or direct not in ("claude", "codex") or direct not in b["agents"]:
+                worktree = mode == "worktree"
+                direct = b.get("writer") if mode == "direct" else None
+                if mode == "direct":
+                    if direct not in participants:
                         return self.send_json({"error": "請指定一個寫入者。"}, 400)
                     try:
                         if review_op(pr, "repo")["committed"]:
                             return self.send_json({"error": "這是 Git 專案，請使用獨立 worktree。"}, 409)
                     except (OSError, wt.ReviewError) as exc:
                         return self.send_json({"error": str(exc)}, 409)
-                if worktree and not analysis:
-                    return self.send_json({"error": "雙選改檔請選擇兩個 agent。"}, 400)
                 if not text and not files:
                     return self.send_json({"error": "訊息是空的"}, 400)
                 if not is_host(pr) and not os.path.isdir(pr["path"]):

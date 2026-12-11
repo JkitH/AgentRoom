@@ -11,6 +11,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from agent_capabilities import supports
+
 
 class ReviewError(ValueError):
     pass
@@ -96,9 +98,9 @@ def repository(project, initialize=False):
 
 
 def prepare(store, project, ids, source=None):
-    if (not isinstance(ids, dict) or not ids or set(ids) - {"claude", "codex"}
+    if (not isinstance(ids, dict) or not all(supports(agent, "worktree") for agent in ids)
             or len(ids) != (1 if source else 2) or len(set(ids.values())) != len(ids)):
-        raise ReviewError("雙選改檔需要 Claude 和 Codex 各一個工作目錄。")
+        raise ReviewError("請為每位支援獨立改檔的 agent 指定一個工作目錄。")
     folders = {a: location(store, rid) for a, rid in ids.items()}
     root = git(project, "rev-parse", "--show-toplevel", check=False)
     if root.returncode:

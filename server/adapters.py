@@ -16,13 +16,7 @@ import json
 import os
 import re
 
-AGENTS = {
-    "claude": {"name": "Claude", "color": "#E08262"},
-    "hermes": {"name": "Hermes", "color": "#9B82F3"},
-    "gemini": {"name": "Antigravity", "color": "#E5A23C"},
-    "codex": {"name": "Codex", "color": "#71C9B2"},
-}
-ORDER = list(AGENTS)
+from agent_capabilities import AGENTS, ORDER
 
 # The user wants nothing blocked (2026-12-05). Claude and Hermes run with approvals off; agy has
 # no known "allow everything" switch here, so Antigravity gets every everyday command, shells included.

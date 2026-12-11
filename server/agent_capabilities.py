@@ -1,0 +1,16 @@
+"""Built-in agent identities and group operations, shared with the installed SSH gate."""
+
+AGENTS = {
+    "claude": {"name": "Claude", "color": "#E08262", "capabilities": ("analysis", "worktree", "direct")},
+    "hermes": {"name": "Hermes", "color": "#9B82F3", "capabilities": ()},
+    "gemini": {"name": "Antigravity", "color": "#E5A23C", "capabilities": ("analysis",)},
+    "codex": {"name": "Codex", "color": "#71C9B2", "capabilities": ("analysis", "worktree", "direct")},
+}
+ORDER = list(AGENTS)
+
+# Keep the original read-only flag compatible with previously installed gates.
+GATE_FLAGS = {"analysis": "can_analyze", "worktree": "can_worktree", "direct": "can_direct_edit"}
+
+
+def supports(agent, operation):
+    return isinstance(agent, str) and operation in AGENTS.get(agent, {}).get("capabilities", ())

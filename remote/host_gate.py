@@ -58,6 +58,7 @@ LOG = os.path.join(BASE, "gate.log")
 MAX_PROMPT = 4 * 1024 * 1024
 
 sys.path.insert(0, BASE)
+from agent_capabilities import AGENTS, GATE_FLAGS, supports
 import antigravity_cli
 import worktree_reviews as wt
 import claude_cli
@@ -292,9 +293,16 @@ def agent_status():
     if "model_list" in agy:
         agy["models"] = agy.pop("model_list")
     out["gemini"] = agy
-    for agent in ("claude", "codex", "gemini"):
-        out[agent]["can_analyze"] = True
+    for agent, status in out.items():
+        status.update({GATE_FLAGS[op]: True for op in AGENTS[agent]["capabilities"]})
     return out
+
+
+def group_agent(req, operation):
+    agent = req.get("agent")
+    if not supports(agent, operation):
+        fail("agent does not support " + operation)
+    return agent
 
 
 # ------------------------------------------------------------------ sign-in from AgentRoom
@@ -816,9 +824,9 @@ def main():
             if cmd == "direct-edit":
                 if wt.repository(project)["committed"]:
                     fail("Git 專案請使用 worktree")
-                run_turn(req, check(req.get("agent"), r"claude|codex", "agent"), analysis=True, direct=True)
+                run_turn(req, group_agent(req, "direct"), analysis=True, direct=True)
             if cmd == "worktree-run":
-                agent = check(req.get("agent"), r"claude|codex", "agent")
+                agent = group_agent(req, "worktree")
                 with wt.writer(BASE, project, req.get("run_id"), agent) as workspace:
                     run_turn(req, agent, analysis=True, workspace=workspace)
             action = req.get("action")
@@ -837,7 +845,7 @@ def main():
 
     if cmd == "analyze":
         req = decode(arg)
-        run_turn(req, check(req.get("agent"), r"claude|codex|gemini", "agent"), analysis=True)
+        run_turn(req, group_agent(req, "analysis"), analysis=True)
 
     if cmd == "run":
         req = decode(arg)
