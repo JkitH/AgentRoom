@@ -20,6 +20,7 @@ let AG = {
 let allAgents = AG;
 let agentOrder = ORDER;
 let operations = {};
+let customAgentErrors = [];
 let localHermes = [];
 let unboundHermes = {};
 let unavailableHermes = new Set();
@@ -79,10 +80,10 @@ function selectAgentStatuses() {
       ORDER = [...ORDER, selected];
     }
   }
-  if (ORDER.length && !ORDER.includes(selected)) {
+  if (cur && ORDER.length && !ORDER.includes(selected)) {
     selected = ORDER.find(a => AG[a]?.state === "ok") || ORDER[0];
     store.set("agent", selected);
-  } else if (!ORDER.length) {
+  } else if (cur && !ORDER.length) {
     selected = "";
   }
   if (["analysis", "worktree"].includes(paired)) participants = participants.filter(a => eligible(paired).includes(a));
@@ -899,7 +900,7 @@ async function renameHermesPrompt(a) {
 
 function renderAgentStatus() {
   closeModelMenu();
-  const list = hostOffline(cur) ? [] : ORDER;
+  const list = hostOffline(cur) ? [] : ORDER.filter(a => !AG[a].custom);
   const rowsHTML = list.length ? list.map((a) => {
     const { s, isHermes } = agentDisplayData(a);
     const bad = s.state && s.state !== "ok";
@@ -923,9 +924,10 @@ function renderAgentStatus() {
         right +
       `</div>` +
     `</div>`;
-  }).join("") : (hostOffline(cur) ? "" : `<div class="ag-empty">尚未啟用 agent，點右下角齒輪開啟</div>`);
+  }).join("") : (hostOffline(cur) || ORDER.length ? "" : `<div class="ag-empty">尚未啟用 agent，點右下角齒輪開啟</div>`);
 
-  $("#agentStatus").innerHTML = rowsHTML +
+  $("#agentStatus").innerHTML = rowsHTML + customAgentErrors.map(error =>
+    `<div class="err-box">${esc(error)}</div>`).join("") +
     `<div class="ag-foot">` +
       `<button id="recheck" title="重新檢查 agent 的狀態">重新檢查</button>` +
       `<button id="skillsBtn" title="幫 agent 安裝 skill">Skills</button>` +
@@ -1076,7 +1078,7 @@ function renderSettingsPage() {
     `<button type="button" class="sp-nav-btn${i === 0 ? " on" : ""}" data-sp-jump="${id}">${esc(title)}</button>`
   ).join("");
 
-  const agHTML = agentOrder.map((a) => {
+  const agHTML = Object.keys(settingsData.agents).map((a) => {
     const cfgA = settingsData.agents[a] || { enabled: true, bin: a, default_bin: a };
     const st = allAgents[a] || {};
     const activeState = cfgA.enabled ? (st.state || "checking") : "off";
@@ -1441,6 +1443,7 @@ function showAgentStatus(j) {
   agentStatusRevision++;
   const previousEditors = eligible("worktree").join();
   operations = j.operations;
+  customAgentErrors = j.custom_agent_errors || [];
   agentOrder = j.order; allAgents = j.agents; localHermes = j.hermes_instances || [];
   unboundHermes = j.unbound_hermes || {};
   unavailableHermes = new Set([...Object.keys(unboundHermes), ...(j.deleted_hermes || [])]);
@@ -2003,7 +2006,7 @@ function slashQuery() {
 
 async function updateSlash() {
   const q = slashQuery();
-  if (q === null || paired || runs.length || !cur) { sl.dismissed = null; return closeSlash(); }
+  if (q === null || paired || AG[selected]?.custom || runs.length || !cur) { sl.dismissed = null; return closeSlash(); }
   if (sl.dismissed === $("#input").value) return;
   sl.dismissed = null;
   const seq = ++sl.seq;
@@ -2200,10 +2203,11 @@ $("#msgs").addEventListener("click", e => {
 });
 
 function addressedDraft(text) {
+  if (!paired && AG[selected]?.custom) return {text};
   const handles = [];
   let rest = text;
   if (rest.startsWith("@")) {
-    const aliases = agentOrder.flatMap(agent => [agent, allAgents[agent].name].map(name => ({name, agent})));
+    const aliases = agentOrder.filter(a => !allAgents[a].custom).flatMap(agent => [agent, allAgents[agent].name].map(name => ({name, agent})));
     for (const agent of ORDER) {
       const name = AG[agent].nickname;
       if (name) aliases.push({name, agent, nickname: name});
@@ -2243,10 +2247,10 @@ async function send() {
     return;
   }
   const input = $("#input");
-  let text = input.value.trim();
+  let text = !paired && AG[selected]?.custom ? input.value : input.value.trim();
   if (pending.some((p) => p.status === "up")) { toast("檔案還在上傳，好了再送"); return; }
   const files = pending.filter((p) => p.status === "ok").map((p) => ({ name: p.name, path: p.path }));
-  if (!text && !files.length) return;
+  if (!text.trim() && !files.length) return;
   if (hostOffline(cur)) { toast("請先重新配對這個專案的遠端主機。"); return; }
   if (["checking", "nogit"].includes(paired)) return;
   const draft = addressedDraft(text);
@@ -2273,7 +2277,7 @@ async function send() {
     }
     target = { agent: AG[selected]?.instance ? "hermes" : selected, instance: AG[selected]?.instance, mention: handle?.nickname };
   }
-  if (!text && !files.length) return;
+  if (!text.trim() && !files.length) return;
   const raw = input.value;
   input.value = ""; autosize();
   try {

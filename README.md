@@ -14,6 +14,44 @@ Install AgentRoom on the Mac you work from. It serves the interface to its own w
 
 For daily use, launch AgentRoom from the Applications folder in your home directory. Closing its window keeps the browser session available. **⌘Q** stops the service. Open the app again and select the same project to return to its conversation.
 
+## Use a custom CLI in a local project
+
+You can try both streaming formats with the `python3` already on your Mac. Open `~/Library/Application Support/AgentRoom/config.json` and append the two entries below to the top-level `custom_agents` array. If the array is missing, add it alongside your existing settings. Run `pwd` in the folder containing this README and replace both occurrences of `/path/to/AgentRoom` with that path.
+
+```json
+{
+  "custom_agents": [
+    {
+      "id": "demo-text",
+      "name": "Python Text",
+      "command": "python3",
+      "args": ["-u", "/path/to/AgentRoom/examples/custom_agents/demo_text.py"],
+      "output": "text"
+    },
+    {
+      "id": "demo-events",
+      "name": "Python Events",
+      "command": "python3",
+      "args": ["-u", "/path/to/AgentRoom/examples/custom_agents/demo_events.py"],
+      "output": "jsonl"
+    }
+  ]
+}
+```
+
+1. **Restart and select a CLI.** Quit AgentRoom with **⌘Q**, reopen it, and open a project added through **這台 Mac** (This Mac). Select **Python Text** below the message box.
+2. **Try both formats.** Send `Hello "$HOME"`. The text demo shows the project directory and its first chunk immediately. Two seconds later it displays the second chunk and echoes your message, including the literal `$HOME`. Select **Python Events** and send another message to see the same result streamed as JSON events.
+3. **Stop and send again.** Press **停止** (Stop) after the first chunk. AgentRoom sends `SIGTERM` so the CLI can clean up. After three seconds it force-stops any remaining processes in that group. Once the room marks the turn as stopped, you can send another message. Refresh the page to see each saved reply under the CLI that produced it.
+
+To register your own CLI, add another entry with a unique `id` and restart. The sidebar identifies invalid entries, including duplicate IDs and reserved IDs such as `gemini`. Each message starts the selected command in the project directory, passes each `args` item directly, writes the prompt to stdin as UTF-8, then closes stdin. Keep a path containing spaces in one argument. Each local project turn can use one custom CLI. SSH projects, group analysis, worktrees, and automatic handoffs use the built-in agents.
+
+| Output | What your CLI writes |
+| --- | --- |
+| `text` | Write answer text to stdout, flush each chunk you want displayed immediately, and exit with code 0. [Text example](examples/custom_agents/demo_text.py) |
+| `jsonl` | Write one JSON object per line. Append text with `{"type":"delta","text":"Hello"}`, then send `{"type":"done"}` and exit with code 0. To report a failure, send `{"type":"error","message":"reason"}`. Write diagnostics to stderr. [Event example](examples/custom_agents/demo_events.py) |
+
+If `config.json` contains a JSON syntax error, AgentRoom preserves the file and shows the line and column in the sidebar. Fix that location and restart AgentRoom. If a CLI fails during a turn, the chat shows the cause and any available stderr separately from the reply. You can send the next message even if a background helper still has an output pipe open.
+
 ## Let Claude delegate to Codex
 
 With Claude Code and Codex both signed in on the Mac that holds the project, select **Claude** and send one request, for example:

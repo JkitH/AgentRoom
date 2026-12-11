@@ -196,12 +196,14 @@ else:
         reply = "Claude delegated to Codex"
     elif "SINGLE_EDIT_TEST" in prompt:
         Path("single.txt").write_text(str(Path.cwd()))
+    elif "chat" in sys.argv and "HERMES_ENV_TEST" in prompt:
+        reply = os.environ.get("HERMES_YOLO_MODE", "unset")
     elif "WAIT_FOR_STOP" in prompt:
         time.sleep(15)
     print(json.dumps({"type":"result","result":reply,"text":reply,"session_id":"test-session"}), flush=True)
 '''
 
-class Locations(unittest.TestCase):
+class ProjectService(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -286,6 +288,8 @@ class Locations(unittest.TestCase):
             time.sleep(.05)
         self.fail(f"Turn did not finish within {timeout}s: {room['runs']}")
 
+
+class Locations(ProjectService):
     def test_local_browser_stream_stop_restart_and_offline_host(self):
         self.assertTrue(any(d["name"] == "demo" for d in self.api("local/browse")["dirs"]))
         (self.home / ".ssh").mkdir()

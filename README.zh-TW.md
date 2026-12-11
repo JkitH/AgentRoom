@@ -14,6 +14,44 @@ AgentRoom 讓 Claude Code、Codex、Antigravity 和 Hermes 在同一個專案裡
 
 下次從個人專屬資料夾的「應用程式」打開 AgentRoom 即可。關閉 App 視窗後，仍可用瀏覽器操作。按 **⌘Q** 會停止服務。重開 App、點回原專案，就能繼續原本的對話。
 
+## 在本機專案使用自訂 CLI
+
+用 Mac 上現有的 `python3` 就能試跑兩種串流格式。打開 `~/Library/Application Support/AgentRoom/config.json`，把以下兩筆項目加到最外層的 `custom_agents` 陣列。如果原本沒有這個欄位，就把它加在既有設定旁。在這份 README 所在的資料夾執行 `pwd`，用顯示的路徑取代範例裡的兩處 `/path/to/AgentRoom`。
+
+```json
+{
+  "custom_agents": [
+    {
+      "id": "demo-text",
+      "name": "Python 純文字",
+      "command": "python3",
+      "args": ["-u", "/path/to/AgentRoom/examples/custom_agents/demo_text.py"],
+      "output": "text"
+    },
+    {
+      "id": "demo-events",
+      "name": "Python 事件流",
+      "command": "python3",
+      "args": ["-u", "/path/to/AgentRoom/examples/custom_agents/demo_events.py"],
+      "output": "jsonl"
+    }
+  ]
+}
+```
+
+1. **重啟並選取 CLI。** 按 **⌘Q** 結束 AgentRoom，重開 App，進入透過「這台 Mac」加入的專案。在輸入框下方選「Python 純文字」。
+2. **試跑兩種格式。** 送出 `你好 "$HOME"`。畫面會先顯示專案路徑與第一段，兩秒後顯示第二段並印出原訊息，其中的 `$HOME` 也會原樣保留。改選「Python 事件流」再送一則，就能看到同樣的內容以 JSON 事件逐段顯示。
+3. **停止後再送。** 看到第一段後按「停止」，AgentRoom 會送出 `SIGTERM`，讓 CLI 收尾。三秒後仍在同一群組內執行的程序會被強制終止。畫面標記「已中止」後，就能送出下一則。重新整理頁面後，每則回覆仍會顯示當時選取的 CLI 名稱。
+
+要接入自己的 CLI，在清單加入一筆有獨立 `id` 的設定並重啟即可。側欄會指出設定有誤的項目，包括重複 ID 或占用 `gemini` 等內建 ID。每則訊息會在專案目錄啟動選定的指令，逐項傳入 `args`，把本輪 prompt 以 UTF-8 寫入 stdin 後關閉。含空格的路徑放在同一個參數字串即可。本機專案每輪可選用一個自訂 CLI。SSH 專案、多人分析、worktree 與自動交接使用內建 agent。
+
+| 輸出格式 | CLI 的寫法 |
+| --- | --- |
+| `text` | 將回答寫到 stdout，每段寫完就 flush，讓聊天室立即顯示。完成後以退出碼 0 結束。[純文字腳本](examples/custom_agents/demo_text.py) |
+| `jsonl` | 每行寫一個 JSON 物件。以 `{"type":"delta","text":"你好"}` 追加文字，最後送出 `{"type":"done"}` 並以退出碼 0 結束。失敗時送出 `{"type":"error","message":"原因"}`，診斷資訊寫入 stderr。[事件流腳本](examples/custom_agents/demo_events.py) |
+
+若 `config.json` 有 JSON 語法錯誤，AgentRoom 會保留原檔，並在側欄顯示出錯的行與欄。修正該處後再重啟 AgentRoom。若 CLI 在對話中執行失敗，聊天室會在回覆下方顯示原因，以及 CLI 寫到 stderr 的診斷資訊。即使背景子程序仍開著輸出管線，也能繼續送出下一則訊息。
+
 ## 讓 Claude 派工給 Codex
 
 先確認專案所在的 Mac 已登入 Claude Code 和 Codex。在輸入框下方選 **Claude**，用一則訊息交代工作，例如：
