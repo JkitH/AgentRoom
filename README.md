@@ -16,7 +16,7 @@ For daily use, launch AgentRoom from the Applications folder in your home direct
 
 ## Use a custom CLI in a local project
 
-You can try both streaming formats with the `python3` already on your Mac. Open `~/Library/Application Support/AgentRoom/config.json` and add `custom_agents` alongside your existing top-level settings. Run `pwd` in the folder containing this README and replace both occurrences of `/path/to/AgentRoom` with that path.
+You can try both streaming formats with the `python3` already on your Mac. Open `~/Library/Application Support/AgentRoom/config.json` and append the two entries below to the top-level `custom_agents` array. If the array is missing, add it alongside your existing settings. Run `pwd` in the folder containing this README and replace both occurrences of `/path/to/AgentRoom` with that path.
 
 ```json
 {
@@ -49,6 +49,8 @@ To register your own CLI, add another entry with a unique `id` and restart. The 
 | --- | --- |
 | `text` | Write answer text to stdout, flush each chunk you want displayed immediately, and exit with code 0. [Text example](examples/custom_agents/demo_text.py) |
 | `jsonl` | Write one JSON object per line. Append text with `{"type":"delta","text":"Hello"}`, then send `{"type":"done"}` and exit with code 0. To report a failure, send `{"type":"error","message":"reason"}`. Write diagnostics to stderr. [Event example](examples/custom_agents/demo_events.py) |
+
+If `config.json` contains a JSON syntax error, AgentRoom preserves the file and shows the line and column in the sidebar. Fix that location and restart AgentRoom. If a CLI fails during a turn, the chat shows the cause and any available stderr separately from the reply. You can send the next message even if a background helper still has an output pipe open.
 
 ## Let Claude delegate to Codex
 

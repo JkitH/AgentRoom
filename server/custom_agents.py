@@ -2,7 +2,11 @@
 import codecs
 from collections import Counter
 import json
+import os
 import re
+import selectors
+import signal
+import time
 
 from agent_capabilities import AGENTS
 
@@ -35,39 +39,102 @@ def registry(entries):
     return agents, errors
 
 
-def read_stdout(stream, output, acc, got_output, raw_log):
-    if output == "text":
-        decoder = codecs.getincrementaldecoder("utf-8")()
-        while True:
-            chunk = stream.read1(65536)
-            if chunk:
-                got_output.set()
-            text = decoder.decode(chunk, final=not chunk)
-            if raw_log:
-                raw_log.write(text)
-            acc.text_delta(text)
-            if not chunk:
-                return
+def _event(line, number, acc):
+    try:
+        event = json.loads(line)
+    except ValueError as exc:
+        raise ValueError(f"JSONL 第 {number} 行不是有效的 JSON：{exc}") from exc
+    kind = event.get("type") if isinstance(event, dict) else None
+    if acc.completed:
+        raise ValueError(f"JSONL 第 {number} 行出現在 done 之後")
+    if kind == "done":
+        acc.completed = True
+    elif kind == "delta" and isinstance(event.get("text"), str):
+        event["text"].encode("utf-8")  # Reject unpaired JSON surrogate escapes before publishing.
+        acc.text_delta(event["text"])
+    elif kind == "error" and isinstance(event.get("message"), str):
+        event["message"].encode("utf-8")
+        raise ValueError(event["message"] or "CLI 回報 error")
+    else:
+        raise ValueError(f"JSONL 第 {number} 行的事件類型或欄位無效")
 
-    for number, line in enumerate(stream, 1):
-        got_output.set()
-        line = line.decode("utf-8")
-        if raw_log:
-            raw_log.write(line)
-        try:
-            event = json.loads(line)
-        except ValueError as exc:
-            raise ValueError(f"JSONL 第 {number} 行不是有效的 JSON：{exc}") from exc
-        kind = event.get("type") if isinstance(event, dict) else None
-        if acc.completed:
-            raise ValueError(f"JSONL 第 {number} 行出現在 done 之後")
-        if kind == "done":
-            acc.completed = True
-        elif kind == "delta" and isinstance(event.get("text"), str):
-            event["text"].encode("utf-8")  # Reject unpaired JSON surrogate escapes before publishing.
-            acc.text_delta(event["text"])
-        elif kind == "error" and isinstance(event.get("message"), str):
-            event["message"].encode("utf-8")
-            raise ValueError(event["message"] or "CLI 回報 error")
-        else:
-            raise ValueError(f"JSONL 第 {number} 行的事件類型或欄位無效")
+
+def _kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _pipe_chunks(proc, acc, stop_grace):
+    """Drain both pipes while observing the group leader independently of EOF."""
+    with selectors.DefaultSelector() as pipes:
+        for stream in (proc.stdout, proc.stderr):
+            pipes.register(stream, selectors.EVENT_READ)
+        deadline = None
+        while pipes.get_map():
+            if deadline is None and proc.poll() is not None:
+                grace = stop_grace()
+                failed = proc.returncode != 0 or bool(acc.error)
+                if failed and not grace:
+                    _kill_group(proc)
+                # A successful wrapper can still be streaming its answer through a helper.
+                # On failure, even a detached helper holding a pipe must not keep the room busy.
+                if failed or grace or proc.stdout.fileno() not in pipes.get_map():
+                    deadline = time.monotonic() + (grace or 0.5)
+            if deadline is not None and time.monotonic() >= deadline:
+                for key in pipes.get_map().values():
+                    yield key.fileobj, b""
+                break
+            for key, _ in pipes.select(0.1):
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    pipes.unregister(key.fd)
+                yield key.fileobj, chunk
+
+
+def _lines(buffer, chunk):
+    """Split on LF across reads and flush the final partial line at EOF."""
+    start = 0
+    while (end := chunk.find(b"\n", start)) != -1:
+        buffer.extend(chunk[start:end + 1])
+        yield bytes(buffer)
+        buffer.clear()
+        start = end + 1
+    buffer.extend(chunk[start:])
+    if not chunk and buffer:
+        yield bytes(buffer)
+        buffer.clear()
+
+
+def read_output(proc, output, acc, got_output, raw_log, stderr_tail, stop_grace):
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    stdout_line, stderr_line = bytearray(), bytearray()
+    number = 0
+    with proc.stdout, proc.stderr:
+        for stream, chunk in _pipe_chunks(proc, acc, stop_grace):
+            if stream is proc.stderr:
+                stderr_tail.extend(line.decode("utf-8", "replace").rstrip() for line in _lines(stderr_line, chunk))
+                del stderr_tail[:-40]
+                continue
+            if acc.error:
+                continue
+            try:
+                if output == "text":
+                    if chunk:
+                        got_output.set()
+                    text = decoder.decode(chunk, final=not chunk)
+                    if raw_log:
+                        raw_log.write(text)
+                    acc.text_delta(text)
+                else:
+                    for line in _lines(stdout_line, chunk):
+                        number += 1
+                        got_output.set()
+                        text = line.decode("utf-8")
+                        if raw_log:
+                            raw_log.write(text)
+                        _event(text, number, acc)
+            except (ValueError, RecursionError) as exc:
+                acc.error = str(exc)
+                _kill_group(proc)

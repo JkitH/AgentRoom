@@ -34,6 +34,96 @@ class CustomAgents(ProjectService):
             time.sleep(.02)
         self.fail("Expected output before the process exited")
 
+    def test_invalid_config_survives_restart_and_settings_edits(self):
+        self.stop_service()
+        path = self.data / "config.json"
+        self.cfg["names"] = {"laptop": "My Mac"}
+        self.cfg["custom_agents"] = [cli("echo", "text", "-c", "print('ok')")]
+        valid = json.dumps(self.cfg, indent=2)
+        broken = valid[:-2] + ",\n}"
+        with self.assertRaises(json.JSONDecodeError) as syntax:
+            json.loads(broken)
+        path.write_text(broken)
+        self.start_service()
+        self.assertEqual(path.read_text(), broken)
+        warnings = " ".join(self.api("agents")["custom_agent_errors"])
+        self.assertIn("config.json", warnings)
+        self.assertIn(f"第 {syntax.exception.lineno} 行，第 {syntax.exception.colno} 欄", warnings)
+        for endpoint, update in [("settings", {"names": {"host": "Mini"}}), ("names", {"host": "Mini"})]:
+            with self.subTest(endpoint=endpoint), self.assertRaises(urllib.error.HTTPError) as rejected:
+                self.api(endpoint, update)
+            self.assertEqual(rejected.exception.code, 409)
+            self.assertIn("config.json", json.load(rejected.exception)["error"])
+            self.assertEqual(path.read_text(), broken)
+        self.stop_service()
+        path.write_text(valid)
+        self.start_service()
+        pid = self.open_local(self.project)
+        catalog = self.api("agents?pid=" + pid)
+        self.assertEqual(catalog["custom_agent_errors"], [])
+        self.assertEqual(catalog["names"]["laptop"], "My Mac")
+        self.submit(pid, "echo", "go")
+        self.assertEqual(self.wait_done(pid)["text"], "ok\n")
+
+    def test_missing_config_is_initialized_at_startup(self):
+        self.stop_service()
+        path = self.data / "config.json"
+        path.unlink()
+        self.start_service()
+        config = json.loads(path.read_text())
+        self.assertEqual(config["custom_agents"], [])
+        self.assertEqual(set(config["agents"]), {"claude", "hermes", "gemini", "codex"})
+        self.assertEqual(self.api("agents")["custom_agent_errors"], [])
+
+    def test_unicode_line_separators_survive_history_reload(self):
+        prompt = "第一段\u2028第二段\u2029第三段\u0085結尾"
+        examples = ROOT / "examples/custom_agents"
+        self.install(cli("text", "text", "-u", str(examples / "demo_text.py"), "0"),
+                     cli("jsonl", "jsonl", "-u", str(examples / "demo_events.py"), "0"))
+        pid = self.open_local(self.project)
+        for fmt in ("text", "jsonl"):
+            self.submit(pid, fmt, prompt)
+            self.wait_done(pid)
+        self.stop_service()
+        self.start_service()
+        history = self.api(f"projects/{pid}/messages")["messages"]
+        answer = f"cwd = {self.project}\n第一段\n第二段\n{prompt}"
+        self.assertEqual([(m["agent"], m["role"], m["text"]) for m in history],
+                         [(fmt, role, text) for fmt in ("text", "jsonl")
+                          for role, text in [("user", prompt), ("agent", answer)]])
+
+    def test_failed_wrapper_releases_room_with_inherited_output_pipes(self):
+        self.cfg["first_output_seconds"] = 1
+        # Model a wrapper whose helper outlives it and inherits both output pipes.
+        launcher = """
+import subprocess, sys
+from pathlib import Path
+worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(12)"])
+Path("helper.pid").write_text(str(worker.pid))
+# This helper is outside the group. The test releases it after the next turn.
+subprocess.Popen([sys.executable, "-c", sys.argv[1]], start_new_session=True)
+print("partial", flush=True)
+print("wrapper failed", file=sys.stderr, flush=True)
+sys.exit(7)
+"""
+        detached = "from pathlib import Path\nimport time\nwhile Path('hold-pipes').exists(): time.sleep(.05)"
+        hold = self.project / "hold-pipes"
+        hold.touch()
+        self.addCleanup(hold.unlink, missing_ok=True)
+        self.install(cli("wrapper", "text", "-c", launcher, detached),
+                     cli("echo", "text", "-c", "import sys; print(sys.stdin.read(), end='')"))
+        pid = self.open_local(self.project)
+        self.submit(pid, "wrapper", "first")
+        reply = self.wait_done(pid, timeout=5)
+        self.assertIn("結束碼 7", reply["error"])
+        self.assertIn("wrapper failed", reply["error"])
+        self.assertEqual(reply["text"], "partial\n")
+        self.assertNotIn("stopped", reply)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.project / "helper.pid").read_text()), 0)
+        self.submit(pid, "echo", "again")
+        self.assertEqual(self.wait_done(pid)["text"], "again")
+
     def test_configured_demos_stream_in_two_projects(self):
         entries = []
         for key, output in [("text", "text"), ("events", "jsonl")]:

@@ -113,11 +113,34 @@ def write_json(p: Path, obj):
     os.replace(tmp, p)
 
 
-def load_config() -> dict:
+class ConfigError(Exception):
+    pass
+
+
+def read_user_config(path: Path) -> dict:
+    try:
+        user = json.loads(path.read_text("utf-8"))
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"config.json 第 {exc.lineno} 行，第 {exc.colno} 欄：{exc.msg}") from exc
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ConfigError(f"無法讀取 config.json：{exc}") from exc
+    if not isinstance(user, dict):
+        raise ConfigError("config.json 的最外層必須是 JSON 物件。")
+    return user
+
+
+def load_config(errors=None) -> dict:
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-    user = read_json(DATA / "config.json", None)
-    if user is None:
-        write_json(DATA / "config.json", cfg)
+    try:
+        user = read_user_config(DATA / "config.json")
+    except ConfigError as exc:
+        if errors is not None:
+            errors.append(str(exc))
+        # Keep the UI available without launching agents using unintended defaults.
+        for agent in cfg["agents"].values():
+            agent["enabled"] = False
         return cfg
     for k, v in user.items():
         if k == "agents" and isinstance(v, dict):
@@ -146,7 +169,7 @@ def LN() -> str:
 def save_names(b: dict) -> dict:
     with LOCK:
         p = DATA / "config.json"
-        user = read_json(p, {}) or {}
+        user = read_user_config(p)
         names = dict(user.get("names") or {})
         for k in ("laptop", "host"):
             v = str(b.get(k) or "").strip()[:20]
@@ -161,7 +184,7 @@ def save_agent_setting(agent: str, key: str, value):
     """Change one agent setting in config.json, keeping everything else the user wrote."""
     with LOCK:
         p = DATA / "config.json"
-        user = read_json(p, {}) or {}
+        user = read_user_config(p)
         ac = user.setdefault("agents", {}).setdefault(agent, {})
         if agent in ("claude", "codex") and key == "model":
             # Older configs shared one model across machines. Keep that host selection.
@@ -221,7 +244,7 @@ def save_settings(b: dict, project=None) -> dict:
     with LOCK:
         p = DATA / "config.json"
         cfg = load_config()
-        user = read_json(p, {}) or {}
+        user = read_user_config(p)
         if "names" in b:
             names_in = b["names"]
             if not isinstance(names_in, dict):
@@ -455,7 +478,7 @@ def set_hermes_binding(key, bound):
 def delete_hermes_binding(key):
     with LOCK:
         path = DATA / "config.json"
-        user = read_json(path, {})
+        user = read_user_config(path)
         settings = user.get("agents", {}).get("hermes", {})
         removed = settings.get("unbound") or {}
         if not isinstance(key, str) or key not in removed:
@@ -595,7 +618,8 @@ def operation_error(cfg, project, key, operation, profile=None):
 
 
 def agents_payload(project=None) -> dict:
-    cfg = load_config()
+    errors = []
+    cfg = load_config(errors)
     removed = unbound_hermes(cfg)
     out = {}
     h = hermes_remote(cfg)
@@ -630,7 +654,7 @@ def agents_payload(project=None) -> dict:
     if is_local(project):
         for key, item in CUSTOM_AGENTS.items():
             out[key] = {"name": item["name"], "custom": True, "color": "#709DCF", "capabilities": []}
-    return {"order": list(out), "agents": out, "custom_agent_errors": CUSTOM_AGENT_ERRORS,
+    return {"order": list(out), "agents": out, "custom_agent_errors": errors + CUSTOM_AGENT_ERRORS,
             "operations": operations, "project_id": (project or {}).get("id"),
             "hermes_instances": [{**item, **identity("instance:" + item["id"]),
             "model": LOCAL_ROUTES.get("instance:" + item["id"], {}).get("model", "")} for item in hermes_instances.public(LOCAL_HERMES)
@@ -1238,12 +1262,12 @@ def messages(pid: str) -> list:
     f = room(pid) / "chat.jsonl"
     out = []
     if f.exists():
-        for line in f.read_text("utf-8").splitlines():
-            if line.strip():
+        with f.open(encoding="utf-8", newline="\n") as history:
+            for line in history:
                 try:
                     out.append(json.loads(line))
-                except Exception:
-                    pass
+                except (ValueError, RecursionError):
+                    continue
     return out
 
 
@@ -1760,10 +1784,9 @@ class Turn:
             for line in proc.stderr:
                 stderr_tail.append(line.rstrip())
                 del stderr_tail[:-40]
-                if not self.custom:
-                    ADAPTERS[self.agent][2](line, acc)
-                    if acc.fatal:
-                        self.stop()
+                ADAPTERS[self.agent][2](line, acc)
+                if acc.fatal:
+                    self.stop()
 
         threading.Thread(target=feed, daemon=True).start()
         got_output = threading.Event()
@@ -1780,8 +1803,6 @@ class Turn:
                     pass
 
         threading.Thread(target=first_output_guard, daemon=True).start()
-        te = threading.Thread(target=drain_err, daemon=True)
-        te.start()
         raw_log = None
         if cfg.get("debug_raw"):
             d = room(self.pid) / "raw"
@@ -1789,15 +1810,11 @@ class Turn:
             raw_log = open(d / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.agent}.log", "w", encoding="utf-8")
             raw_log.write("ARGV " + json.dumps(argv[:-1] if stdin_text is None else argv, ensure_ascii=False) + "\n")
         if self.custom:
-            try:
-                custom_agents.read_stdout(proc.stdout.buffer, self.custom["output"], acc, got_output, raw_log)
-            except (ValueError, RecursionError) as exc:
-                acc.error = str(exc)
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            custom_agents.read_output(proc, self.custom["output"], acc, got_output, raw_log,
+                                      stderr_tail, lambda: STOP_GRACE_SECONDS if self.stopped else 0)
         else:
+            te = threading.Thread(target=drain_err, daemon=True)
+            te.start()
             self.read_builtin_stdout(acc, got_output, raw_log)
         proc.wait()
         handoff_attempted = acc.delegation or acc.handoff_requests or acc.handoff_rejected
@@ -1810,7 +1827,8 @@ class Turn:
             operation = "改檔" if self.worktree or self.direct_write else "分析"
             acc.error = f"{AGENTS[self.agent]['name']} 的{operation}提早結束。" + " ".join(stderr_tail[-2:])[-300:]
         got_output.set()  # let the guard thread finish
-        te.join(timeout=2)
+        if not self.custom:
+            te.join(timeout=2)
         if raw_log:
             raw_log.write("STDERR " + "\n".join(stderr_tail) + "\n")
             raw_log.close()
@@ -2424,6 +2442,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "unauthorized"}, 401)
         try:
             return self.api(method, parts[1:], qs)
+        except ConfigError as exc:
+            return self.send_json({"error": str(exc)}, 409)
         except BrokenPipeError:
             pass
         except Exception as e:
@@ -3114,8 +3134,14 @@ def shutdown(signum, frame):
 def main():
     global CUSTOM_AGENTS, CUSTOM_AGENT_ERRORS
     DATA.mkdir(parents=True, exist_ok=True)
-    CUSTOM_AGENTS, CUSTOM_AGENT_ERRORS = custom_agents.registry(load_config()["custom_agents"])
-    for error in CUSTOM_AGENT_ERRORS:
+    try:
+        with (DATA / "config.json").open("x", encoding="utf-8") as config:
+            config.write(json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2))
+    except FileExistsError:
+        pass
+    errors = []
+    CUSTOM_AGENTS, CUSTOM_AGENT_ERRORS = custom_agents.registry(load_config(errors)["custom_agents"])
+    for error in errors + CUSTOM_AGENT_ERRORS:
         log(error)
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
