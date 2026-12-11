@@ -75,9 +75,9 @@ def status(binary, env):
     return {"state": "error", "hint": "請用 codex login status 檢查 CLI 狀態"}
 
 
-def command(binary, session, model, effort=None, analysis=False):
+def command(binary, session, model, effort=None, analysis=False, worktree=False):
     if analysis:
-        return [sys.executable, "-B", str(Path(__file__).with_name("codex_analysis.py")), binary, model or "", effort or ""]
+        return [sys.executable, "-B", str(Path(__file__).with_name("codex_analysis.py")), binary, model or "", effort or "", "write" if worktree else "read"]
     args = [binary, "exec", "--sandbox", "workspace-write", "--json", "--skip-git-repo-check"]
     if session:
         args.append("resume")

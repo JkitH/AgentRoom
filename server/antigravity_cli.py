@@ -1,4 +1,5 @@
 """Identify Antigravity's desktop installation and the CLI AgentRoom runs."""
+import json
 from pathlib import Path
 import subprocess
 
@@ -29,3 +30,9 @@ def status(binary, env):
         if mid and not mid.startswith("claude") and " " not in mid:
             models.append([mid, label.strip() or mid])
     return {"state": "ok", "model_list": models[:40]}
+
+
+def analysis_flags():
+    denied = ["write_file(*)", "command(*)", "mcp(*)", "download_url(*)", "execute_url(*)"]
+    return ["--mode", "plan", "--disable-slash-commands", "--settings",
+            json.dumps({"permissions": {"allow": ["read_file(*)"], "deny": denied}})]

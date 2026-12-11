@@ -670,3 +670,21 @@ body.native .sp-head { padding-left: 84px; }
   .sp-recheck span, .sp-back span { display: none; }
   body.native .sp-head { padding-top: max(10px, env(safe-area-inset-top)); }
 }
+
+.worktree-toggle[aria-pressed="true"] { background: var(--soft); color: var(--text); }
+#worktreeHint { color: var(--muted); font-size: 12px; padding: 8px 12px 0; }
+.review { margin: -8px 0 22px 20px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.review header, .review footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.review header span, .review footer span, .review-files span { color: var(--muted); font-size: 12px; }
+.review-files { display: grid; margin: 8px 0; gap: 3px; }
+.review button { color: var(--text); padding: 5px 9px; border-radius: 5px; background: var(--soft); text-align: left; }
+.review button:hover, .review button[aria-expanded="true"] { background: var(--line); }
+.review-files button { font-family: monospace; overflow-wrap: anywhere; }
+.review-files b { padding-right: 10px; }
+.review-patch { padding: 10px; background: var(--bg); overflow: auto; max-height: 20rem; font-size: 12px; }
+.review-error { color: var(--text); }
+.review code { display: block; overflow-wrap: anywhere; margin-bottom: 8px; }
+
+#worktreeHint button { margin: 4px; color: var(--text); background: var(--soft); border-radius: 5px; padding: 4px 8px; }
+.review-patch .add { color: var(--text); background: color-mix(in srgb, #44ad75 20%, transparent); }
+.review-patch .del { color: var(--text); background: color-mix(in srgb, #dd6659 20%, transparent); }

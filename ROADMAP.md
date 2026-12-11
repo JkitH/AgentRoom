@@ -38,14 +38,14 @@
 - [x] 舊專案沿用原 ID、對話及原有的 Hermes 執行位置。
 
 ### A2. 多 agent 交叉對話
-- [x] Claude 與 Codex 可雙選唯讀分析，同一則問題分開串流、個別停止，重新整理後可接回兩則回覆。
-- [ ] 一則訊息可勾選多個 agent 同時回答（例如 `@claude @antigravity`），回覆並排或依序顯示，可各自停止
-- [ ] 並行時每個 agent 自動開自己的 git worktree（分支 `agentroom/<agent>-<時間>`），單獨一個 agent 時直接在專案裡改
-- [ ] 做完後畫面列出各 agent 的變更（檔案清單＋差異），使用者按「合併」；沒衝突自動合併，有衝突可請某個 agent 處理衝突
-- [ ] 合併或放棄後自動清掉 worktree 與分支；放棄的變更先留備份
-- [ ] 專案不是 git repo 時：提示「要不要幫你初始化 git」，不初始化就只允許一個 agent 改檔、其他唯讀
-- [ ] agent 互相點名：agent 回覆中 `@另一個agent 請…` 自動交棒，帶交接說明
-- [ ] 防無限來回：每則使用者訊息最多 N 次自動交棒（預設 3），使用者隨時可停止全部
+
+- [x] 同一則問題可選 Claude、Codex、Antigravity 中的兩位或三位做唯讀分析，也可在開頭輸入 `@claude @antigravity`。回覆各自串流、各自停止，重新整理可接回。
+- [x] 雙選改檔時，Claude 和 Codex 各從目前分支的同一個提交建立獨立 Git worktree。單選維持在專案內工作。
+- [x] 每份結果各有檔案清單與逐檔 diff。使用者可逐份合併或放棄。遇到衝突會列出檔案，可指定 Claude 或 Codex 在新 worktree 提出修正版。
+- [x] 合併或放棄後清理該份 worktree 和臨時分支。放棄前保存 Git 備份參照，審查卡顯示找回版本的指令。
+- [x] 專案尚無 Git 提交時，可初始化並建立本機起始提交，也可指定一位直接改檔、另一位唯讀。
+- [x] Claude、Codex、Antigravity 和已綁定的 Hermes 可在回覆中點名下一位並附上工作內容。
+- [x] 每則使用者訊息預設最多自動交接三次，派工及交回驗收各計一次。可在設定調整上限，或在對話中停止整條交接。
 
 ### B. Agent 接入
 - [ ] Adapter 介面抽象化：內建 Claude Code、Antigravity（agy）、Hermes 改寫成同一套介面

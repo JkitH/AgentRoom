@@ -6,6 +6,7 @@ streamed text, tool activity, and the final answer plus the session id to resume
 """
 from __future__ import annotations
 
+import antigravity_cli
 import claude_cli
 import codex_cli
 import handoff
@@ -114,7 +115,7 @@ def claude_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     argv = [cfg.get("bin") or "claude", "-p",
             "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
     if cfg.get("analysis"):
-        argv += claude_cli.analysis_flags()
+        argv += claude_cli.analysis_flags(cwd if cfg.get("worktree") else None)
     else:
         argv += ["--permission-mode", "bypassPermissions"]
         argv += handoff.flags(WORK_STANDARD, cfg.get("allow_handoff", False))
@@ -241,14 +242,14 @@ def hermes_parse(ev: dict, acc: Acc):
 # ---------------------------------------------------------------- Antigravity CLI
 
 def gemini_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
-    argv = [cfg.get("bin") or "agy", "--output-format", "stream-json", "--mode", "accept-edits",
-            "--dangerously-skip-permissions"]  # the user wants nothing blocked (2026-12-05)
+    argv = [cfg.get("bin") or "agy", "--output-format", "stream-json"]
+    argv += antigravity_cli.analysis_flags() if cfg.get("analysis") else ["--mode", "accept-edits", "--dangerously-skip-permissions"]  # the user wants nothing blocked (2026-12-05)
     if not re.search(r"-(low|medium|high|xhigh|max)$", cfg.get("model") or ""):
         argv += ["--effort", cfg.get("effort") or DEFAULT_EFFORT]  # a model like gemini-4-x-high already says it
     # Headless agy ends the whole turn on the first command it may not ask about, so let the
     # read-only ones through (session-only settings; nothing is written to the user's config).
     allow = cfg.get("allow", GEMINI_ALLOW)
-    if allow:
+    if allow and not cfg.get("analysis"):
         argv += ["--settings", json.dumps({"permissions": {"allow": allow}})]
     if cfg.get("model"):
         argv += ["--model", cfg["model"]]
@@ -366,7 +367,7 @@ def gemini_model_from_log(started_s: float) -> str:
 
 def codex_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     name = cfg.get("bin") or "codex"
-    return codex_cli.command(codex_cli.executable(name) or name, session, cfg.get("model"), cfg.get("effort"), cfg.get("analysis")), prompt
+    return codex_cli.command(codex_cli.executable(name) or name, session, cfg.get("model"), cfg.get("effort"), cfg.get("analysis"), cfg.get("worktree")), prompt
 
 
 def codex_parse(ev: dict, acc: Acc):

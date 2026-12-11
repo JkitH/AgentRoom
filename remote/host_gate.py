@@ -13,8 +13,11 @@ and only these are allowed:
   fingerprint <b64 json>   folder fingerprint, to wait for Resilio Sync         {"path"}
   run <b64 json>           one agent turn, prompt on stdin
                            {"agent","cwd","session","profile","model","provider","run_id"}
-  analyze <b64 json>       one read-only Claude or Codex turn
-  stop-analysis <run_id>   cancel a read-only turn, including during SSH startup
+  analyze <b64 json>       one read-only Claude, Codex or Antigravity turn
+  worktree-review <b64>    prepare worktrees, inspect snapshots or apply a review decision
+  worktree-run <b64 json>  run Claude or Codex in its assigned worktree
+  direct-edit <b64 json>   run the selected writer in the project folder
+  stop-analysis <run_id>   cancel an individual parallel turn, including during SSH startup
   chat <b64 json>          the same for Hermes only (what older AgentRoom versions send)
   put <b64 json>           save an attachment into a project, file on stdin     {"cwd","name"}
   get <b64 json>           send back an image inside a project                  {"cwd","path"}
@@ -56,6 +59,7 @@ MAX_PROMPT = 4 * 1024 * 1024
 
 sys.path.insert(0, BASE)
 import antigravity_cli
+import worktree_reviews as wt
 import claude_cli
 import codex_cli
 import handoff
@@ -288,7 +292,7 @@ def agent_status():
     if "model_list" in agy:
         agy["models"] = agy.pop("model_list")
     out["gemini"] = agy
-    for agent in ("claude", "codex"):
+    for agent in ("claude", "codex", "gemini"):
         out[agent]["can_analyze"] = True
     return out
 
@@ -505,7 +509,7 @@ WORK_STANDARD = ("你在 AgentRoom 裡替使用者做正式工作，不是快問
                  "不要因為在背景（非互動）模式就縮短思考或省略步驟。")
 
 
-def run_turn(req, agent, analysis=False):
+def run_turn(req, agent, analysis=False, workspace=None, direct=False):
     run_id = check(req.get("run_id"), r"[a-f0-9]{8,40}", "run id")
     session = check(req.get("session"), r"[A-Za-z0-9_.:-]{0,200}", "session")
     model_pattern = r"[A-Za-z0-9._:/@-]{0,120}" + (r"(?:\[1m\])?" if agent == "claude" else "")
@@ -522,7 +526,7 @@ def run_turn(req, agent, analysis=False):
         cwd = os.path.join(SCRATCH, key)
         os.makedirs(cwd, exist_ok=True)
     else:
-        cwd = project_dir(cwd)
+        cwd = workspace[0] if workspace else project_dir(cwd)
         if not cwd:
             fail("folder not allowed")
     env, stdin = None, None  # None: inherit (the prompt comes straight from the laptop on stdin)
@@ -546,12 +550,12 @@ def run_turn(req, agent, analysis=False):
         binary = codex_cli.executable()
         if not binary:
             fail("Codex CLI is not installed")
-        argv = codex_cli.command(binary, session, model, effort, analysis)
+        argv = codex_cli.command(binary, session, model, effort, analysis, bool(workspace) or direct)
         env = agent_env("codex")
     elif agent == "claude":
         argv = [CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         if analysis:
-            argv += claude_cli.analysis_flags()
+            argv += claude_cli.analysis_flags(cwd if workspace or direct else None)
         else:
             argv += ["--permission-mode", "bypassPermissions"]
             argv += handoff.flags(WORK_STANDARD, req.get("allow_handoff") is True)
@@ -565,9 +569,9 @@ def run_turn(req, agent, analysis=False):
         prompt = sys.stdin.buffer.read(MAX_PROMPT + 1)
         if len(prompt) > MAX_PROMPT:
             fail("prompt too long")
-        argv = [AGY, "--output-format", "stream-json", "--mode", "accept-edits",
-                "--dangerously-skip-permissions",
-                "--settings", json.dumps({"permissions": {"allow": GEMINI_ALLOW}})]
+        argv = [AGY, "--output-format", "stream-json"]
+        argv += (antigravity_cli.analysis_flags() if analysis else ["--mode", "accept-edits",
+                 "--dangerously-skip-permissions", "--settings", json.dumps({"permissions": {"allow": GEMINI_ALLOW}})])
         if model:
             argv += ["--model", model]
         if not re.search(r"-(low|medium|high|xhigh|max)$", model):
@@ -587,7 +591,8 @@ def run_turn(req, agent, analysis=False):
         sys.exit(0)
     started = time.time()
     try:
-        proc = subprocess.Popen(argv, cwd=cwd, start_new_session=True, env=env, stdin=stdin)  # stdout passes through
+        proc = subprocess.Popen(argv, cwd=cwd, start_new_session=True, env=env, stdin=stdin,
+                                pass_fds=(workspace[1],) if workspace else ())  # stdout passes through
     except OSError as e:
         name = "Antigravity" if agent == "gemini" else agent
         fail(f"{name} not installed on the host ({e.strerror})", 127)
@@ -802,9 +807,37 @@ def main():
         print(json.dumps(res, ensure_ascii=False))
         return
 
+    if cmd in ("direct-edit", "worktree-run", "worktree-review"):
+        req = decode(arg)
+        project = project_dir(req.get("cwd"))
+        if not project:
+            fail("folder not allowed")
+        try:
+            if cmd == "direct-edit":
+                if wt.repository(project)["committed"]:
+                    fail("Git 專案請使用 worktree")
+                run_turn(req, check(req.get("agent"), r"claude|codex", "agent"), analysis=True, direct=True)
+            if cmd == "worktree-run":
+                agent = check(req.get("agent"), r"claude|codex", "agent")
+                with wt.writer(BASE, project, req.get("run_id"), agent) as workspace:
+                    run_turn(req, agent, analysis=True, workspace=workspace)
+            action = req.get("action")
+            if action == "prepare":
+                result = wt.prepare(BASE, project, req.get("ids"), req.get("source"))
+            elif action in ("repo", "init"):
+                result = wt.repository(project, initialize=action == "init")
+            elif action in ("info", "diff", "merge", "discard"):
+                result = wt.review(BASE, project, req.get("rid"), action, commit=req.get("commit"), path=req.get("path"))
+            else:
+                fail("unknown worktree action")
+            print(json.dumps(result))
+        except (OSError, wt.ReviewError) as exc:
+            fail(str(exc))
+        return
+
     if cmd == "analyze":
         req = decode(arg)
-        run_turn(req, check(req.get("agent"), r"claude|codex", "agent"), analysis=True)
+        run_turn(req, check(req.get("agent"), r"claude|codex|gemini", "agent"), analysis=True)
 
     if cmd == "run":
         req = decode(arg)

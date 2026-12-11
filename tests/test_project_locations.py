@@ -40,10 +40,20 @@ if sys.argv[1:] == ["app-server"]:
         elif method == "config/read":
             result = {"config":{"mcp_servers":{"demo":{"command":"test"}}}}
         elif method == "thread/start":
-            assert params["approvalPolicy"] == "never" and params["ephemeral"] and params["sandbox"] == "read-only"
+            assert params["approvalPolicy"] == "never" and params["ephemeral"]
+            writing = params["sandbox"] == "workspace-write"
+            assert writing or params["sandbox"] == "read-only"
             assert not params["config"]["mcp_servers"]["demo"]["enabled"]
-            result = {"thread":{"id":thread}, "sandbox":{"type":"readOnly"}, "approvalPolicy":"never"}
+            result = {"thread":{"id":thread}, "sandbox":{"type":"workspaceWrite" if writing else "readOnly"}, "approvalPolicy":"never"}
         elif method == "turn/start":
+            if writing:
+                assert "WORKTREE_TEST" in params["input"][0]["text"]
+                policy = params["sandboxPolicy"]
+                assert policy["writableRoots"] == [str(Path.cwd())]
+                assert policy["excludeSlashTmp"] and policy["excludeTmpdirEnvVar"] and not policy["networkAccess"]
+                Path("codex.txt").write_text("codex")
+                emit({"method":"turn/completed","params":{"threadId":thread,"turn":{"status":"completed"}}})
+                break
             assert "ANALYSIS_TEST" in params["input"][0]["text"]
             delta = {"threadId":thread, "itemId":"item"}
             emit({"method":"item/agentMessage/delta", "params":dict(delta, delta="Codex started")})
@@ -55,7 +65,15 @@ if sys.argv[1:] == ["app-server"]:
             raise AssertionError(method)
         emit({"id":req["id"], "result":result})
 elif "--tools" in sys.argv:
-    assert "ANALYSIS_TEST" in sys.stdin.read() and "--resume" not in sys.argv
+    prompt = sys.stdin.read()
+    if "WORKTREE_TEST" in prompt:
+        tool = json.loads(sys.argv[sys.argv.index("--mcp-config")+1])["mcpServers"]["worktree"]
+        rpc = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"edit_file","arguments":{"path":"claude.txt","content":"claude"}}}
+        result = subprocess.run([tool["command"], *tool["args"]], input=json.dumps(rpc), text=True, capture_output=True, check=True)
+        assert not json.loads(result.stdout)["result"].get("isError")
+        emit({"type":"result","result":"saved"})
+        sys.exit(0)
+    assert "ANALYSIS_TEST" in prompt and "--resume" not in sys.argv
     assert sys.argv[sys.argv.index("--tools")+1] == "Read,Glob,Grep"
     assert "--strict-mcp-config" in sys.argv and "bypassPermissions" not in sys.argv
     def delta(text):
@@ -97,6 +115,8 @@ elif sys.argv[1:2] == ["exec"]:
     print(json.dumps({"type":"thread.started","thread_id":session}), flush=True)
     print(json.dumps({"type":"item.started","item":{"type":"command_execution","command":"pwd"}}), flush=True)
     text = "continued" if "resume" in sys.argv else str(Path.cwd())
+    if "RELAY_TEST" in prompt:
+        text = "@Claude" + chr(10) + "RELAY_TEST keep reviewing"
     if "【Claude 委派給 Codex 的工作】" in prompt:
         assert "check the fixture" in prompt and "HANDOFF_TEST" in prompt
         text = "Codex verified the fixture in " + str(Path.cwd())
@@ -117,7 +137,18 @@ else:
         Path(__file__).with_suffix(".turn-args").write_text(json.dumps(sys.argv[1:]))
     print(json.dumps({"type":"text","text":"working"}), flush=True)
     reply = str(Path.cwd())
-    if "【Codex 執行結果】" in prompt:
+    if "--mode" in sys.argv and sys.argv[sys.argv.index("--mode")+1] == "plan":
+        assert "ANALYSIS_TEST" in sys.argv[-1] and "--dangerously-skip-permissions" not in sys.argv
+        perms = json.loads(sys.argv[sys.argv.index("--settings")+1])["permissions"]
+        assert "write_file(*)" in perms["deny"] and "command(*)" in perms["deny"]
+        reply = "Antigravity finished"
+    elif "--mode" in sys.argv and "RELAY_TEST" in sys.argv[-1]:
+        if "STOP_CHAIN" in sys.argv[-1]:
+            time.sleep(15)
+        reply = "@Codex" + chr(10) + "RELAY_TEST check this"
+    elif "RELAY_TEST" in prompt:
+        reply = "@Antigravity 請繼續 RELAY_TEST" + (" STOP_CHAIN" if "STOP_CHAIN" in prompt else "")
+    elif "【Codex 執行結果】" in prompt:
         assert "--mcp-config" not in sys.argv and "--resume" in sys.argv
         assert "Codex verified the fixture in " + str(Path.cwd()) in prompt
         reply = "Claude reviewed the result"
@@ -179,7 +210,7 @@ class Locations(unittest.TestCase):
         self.url = f"http://127.0.0.1:{port}"
         env = dict(os.environ, HOME=str(self.home), CODEX_HOME=str(self.home / ".codex"), AGENTROOM_DATA=str(self.data), AGENTROOM_SSH=str(self.ssh),
                    PATH=str(self.bin) + os.pathsep + os.environ["PATH"], AGENTROOM_PORT=str(port), AGENTROOM_HOST="127.0.0.1",
-                   AGENTROOM_SKILLS_HOME=str(self.home), PYTHONDONTWRITEBYTECODE="1")
+                   AGENTROOM_SKILLS_HOME=str(self.home), AGENTROOM_PREVIEW_PORT="0", PYTHONDONTWRITEBYTECODE="1")
         self.srv = subprocess.Popen([sys.executable, str(ROOT / "server" / "agentroom.py")],
                                     env=env, stdout=self.log, stderr=subprocess.STDOUT)
         for _ in range(100):
@@ -413,6 +444,83 @@ os.execv(sys.executable, [sys.executable, {str(gate)!r}])
                     self.assertEqual(sum(m["id"] == request_id for m in room["messages"]), 1)
                     replies = [m for m in room["messages"] if m.get("request_id") == request_id]
                     self.assertEqual({m["run_id"] for m in replies}, set(ids.values()))
+
+    def test_antigravity_parallel_analysis(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        base = f"projects/{pid}/"
+        (self.project / "release").touch()
+        sent = self.api(base + "send", {"agents": ["claude", "gemini"], "text": "ANALYSIS_TEST"})
+        self.wait_done(pid)
+        replies = [m for m in self.api(base + "messages")["messages"] if m.get("request_id") == sent["message"]["id"]]
+        self.assertEqual({m["agent"]: m["text"] for m in replies},
+                         {"claude": "Claude started and finished", "gemini": "Antigravity finished"})
+
+    def test_non_git_single_writer_with_parallel_reader(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        base = f"projects/{pid}/"
+        (self.project / "release").touch()
+        sent = self.api(base + "send", {"mode": "direct", "writer": "claude", "agents": ["claude", "codex"],
+                                       "text": "WORKTREE_TEST ANALYSIS_TEST"})
+        self.wait_done(pid)
+        replies = [m for m in self.api(base + "messages")["messages"] if m.get("request_id") == sent["message"]["id"]]
+        self.assertEqual({m["agent"]: m["text"] for m in replies},
+                         {"claude": "saved", "codex": "Codex started and finished"})
+        self.assertEqual((self.project / "claude.txt").read_text(), "claude")
+        self.assertFalse((self.project / "codex.txt").exists())
+        self.assertFalse((self.project / ".git").exists())
+
+    def test_handoff_limit_and_request_scoped_stop(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        base = f"projects/{pid}/"
+        self.api(base + "send", {"agent": "claude", "text": "RELAY_TEST"})
+        self.wait_done(pid)
+        turns = self.api(base + "messages")["messages"][1:]
+        self.assertEqual([m["agent"] for m in turns], ["claude", "gemini", "codex", "claude"])
+        self.assertEqual([m["hops"] for m in turns], [0, 1, 2, 3])
+        self.assertTrue(turns[-1]["limit_reached"])
+        stale = turns[-1]["request_id"]
+        sent = self.api(base + "send", {"agent": "claude", "text": "RELAY_TEST STOP_CHAIN"})
+        for _ in range(100):
+            live = self.api(base + "messages")["running"]
+            if live and live["agent"] == "gemini":
+                break
+            time.sleep(.05)
+        else:
+            self.fail("Second agent never started")
+        self.assertFalse(self.api(base + "stop", {"request_id": stale})["was_running"])
+        rid = sent["message"]["id"]
+        self.assertTrue(self.api(base + "stop", {"request_id": rid})["was_running"])
+        self.assertTrue(self.wait_done(pid)["stopped"])
+        self.assertEqual([m["agent"] for m in self.api(base + "messages")["messages"] if m.get("request_id") == rid], ["claude", "gemini"])
+        self.api("settings", {"general": {"handoff_limit": 0}})
+        self.api(base + "send", {"agent": "claude", "text": "RELAY_TEST"})
+        self.assertTrue(self.wait_done(pid)["limit_reached"])
+
+    def test_worktree_routing_and_persistent_reviews(self):
+        self.install_test_gate(self.api("host/setup/key", {})["public_key"])
+        self.api("host/setup/connect", {"target": "test@mini.example"})
+        for host, folder in [("local", self.project), ("host", self.mini)]:
+            with self.subTest(host=host):
+                (folder / "base.txt").write_text("base")
+                pid = self.api("projects", {"host": host, "path": str(folder)})["project"]["id"]
+                base = f"projects/{pid}/"
+                self.assertFalse(self.api(base + "repository")["committed"])
+                self.assertTrue(self.api(base + "repository", {})["committed"])
+                sent = self.api(base + "send", {"mode": "worktree", "agents": ["claude", "codex"], "text": "WORKTREE_TEST"})
+                ids = sent["message"]["worktrees"]
+                self.wait_done(pid)
+                self.assertFalse((folder / "claude.txt").exists())
+                self.assertFalse((folder / "codex.txt").exists())
+                for a in ids:
+                    url = base + "reviews/" + ids[a]
+                    info = self.api(url)
+                    self.assertEqual(info["files"], [{"status": "A", "path": a + ".txt"}])
+                    self.assertIn("+" + a, self.api(url + "?path=" + a + ".txt")["diff"])
+                    final = self.api(url, {"action": "merge" if a == "claude" else "discard", "commit": info["commit"]})
+                    self.assertTrue(final["cleaned"])
+                    self.assertEqual(self.api(url), final)
+                self.assertEqual((folder / "claude.txt").read_text(), "claude")
+                self.assertFalse((folder / "codex.txt").exists())
 
     def test_stop_or_failed_codex_ends_the_handoff(self):
         pid = self.api("projects", {"host":"local", "path":str(self.project)})["project"]["id"]

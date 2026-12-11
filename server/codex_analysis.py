@@ -1,4 +1,4 @@
-"""Stream one ephemeral, read-only Codex app-server turn through the CLI adapter."""
+"""Stream one ephemeral, scoped Codex app-server turn through the CLI adapter."""
 import json
 import os
 import subprocess
@@ -9,7 +9,7 @@ def emit(kind, **fields):
     print(json.dumps({"type": kind, **fields}), flush=True)
 
 
-def analyze(proc, prompt, model, effort):
+def analyze(proc, prompt, model, effort, write):
     def send(message):
         proc.stdin.write(json.dumps(message) + "\n")
         proc.stdin.flush()
@@ -40,14 +40,23 @@ def analyze(proc, prompt, model, effort):
                                           for name in config.get("mcp_servers") or {}},
                           "plugins": {name: {"enabled": False} for name in config.get("plugins") or {}},
                           "features": {"apps": False, "multi_agent": False, "hooks": False}}
-            request(3, "thread/start", {"cwd": cwd, "sandbox": "read-only", "approvalPolicy": "never",
+            if write:
+                restricted["sandbox_workspace_write"] = {"writable_roots": [], "exclude_slash_tmp": True,
+                                                        "exclude_tmpdir_env_var": True, "network_access": False}
+            request(3, "thread/start", {"cwd": cwd, "sandbox": "workspace-write" if write else "read-only", "approvalPolicy": "never",
                                         "ephemeral": True, "model": model or None, "config": restricted})
         elif number == 3:
-            if result["sandbox"]["type"] != "readOnly" or result["approvalPolicy"] != "never":
-                raise ValueError("Codex 未啟用唯讀模式")
+            policy = result["sandbox"]
+            if policy["type"] != ("workspaceWrite" if write else "readOnly") or result["approvalPolicy"] != "never":
+                raise ValueError("Codex 沙盒權限與本輪設定不符")
+            if write and any(os.path.commonpath([cwd, os.path.realpath(p)]) != cwd for p in policy.get("writableRoots", [])):
+                raise ValueError("Codex 沙盒包含工作目錄外的寫入位置")
             thread_id = result["thread"]["id"]
-            request(4, "turn/start", {"threadId": thread_id, "effort": effort or None,
-                                      "input": [{"type": "text", "text": prompt}]})
+            turn = {"threadId": thread_id, "effort": effort or None, "input": [{"type": "text", "text": prompt}]}
+            if write:
+                turn["sandboxPolicy"] = {"type": "workspaceWrite", "writableRoots": [cwd], "networkAccess": False,
+                                         "excludeSlashTmp": True, "excludeTmpdirEnvVar": True}
+            request(4, "turn/start", turn)
         elif not thread_id or params.get("threadId") != thread_id:
             continue
         elif method == "item/agentMessage/delta":
@@ -72,12 +81,12 @@ def analyze(proc, prompt, model, effort):
 
 
 def main():
-    binary, model, effort = sys.argv[1:]
+    binary, model, effort, mode = sys.argv[1:]
     prompt = sys.stdin.read()
     with subprocess.Popen([binary, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8") as proc:
         try:
-            analyze(proc, prompt, model, effort)
+            analyze(proc, prompt, model, effort, mode == "write")
         finally:
             proc.terminate()
             try:
