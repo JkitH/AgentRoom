@@ -66,27 +66,30 @@ def _kill_group(proc):
         pass
 
 
-def _pipe_chunks(proc, acc, stop_grace):
+def _pipe_chunks(proc, acc, get_stop_deadline):
     """Drain both pipes while observing the group leader independently of EOF."""
     with selectors.DefaultSelector() as pipes:
         for stream in (proc.stdout, proc.stderr):
             pipes.register(stream, selectors.EVENT_READ)
         deadline = None
         while pipes.get_map():
-            if deadline is None and proc.poll() is not None:
-                grace = stop_grace()
-                failed = proc.returncode != 0 or bool(acc.error)
-                if failed and not grace:
+            returncode = proc.poll()
+            if deadline is None:
+                deadline = get_stop_deadline()
+            if deadline is None and returncode is not None:
+                failed = returncode != 0 or bool(acc.error)
+                if failed:
                     _kill_group(proc)
-                # A successful wrapper can still be streaming its answer through a helper.
-                # On failure, even a detached helper holding a pipe must not keep the room busy.
-                if failed or grace or proc.stdout.fileno() not in pipes.get_map():
-                    deadline = time.monotonic() + (grace or 0.5)
-            if deadline is not None and time.monotonic() >= deadline:
+                # A helper can stream after its launcher exits. Once JSONL sends done,
+                # drain any trailing events without waiting indefinitely for pipe EOF.
+                if failed or acc.completed or proc.stdout.fileno() not in pipes.get_map():
+                    deadline = time.monotonic() + 0.5
+            timeout = 0.1 if deadline is None else min(0.1, deadline - time.monotonic())
+            if timeout <= 0:
                 for key in pipes.get_map().values():
                     yield key.fileobj, b""
                 break
-            for key, _ in pipes.select(0.1):
+            for key, _ in pipes.select(timeout):
                 chunk = os.read(key.fd, 65536)
                 if not chunk:
                     pipes.unregister(key.fd)
@@ -107,12 +110,12 @@ def _lines(buffer, chunk):
         buffer.clear()
 
 
-def read_output(proc, output, acc, got_output, raw_log, stderr_tail, stop_grace):
+def read_output(proc, output, acc, got_output, raw_log, stderr_tail, get_stop_deadline):
     decoder = codecs.getincrementaldecoder("utf-8")()
     stdout_line, stderr_line = bytearray(), bytearray()
     number = 0
     with proc.stdout, proc.stderr:
-        for stream, chunk in _pipe_chunks(proc, acc, stop_grace):
+        for stream, chunk in _pipe_chunks(proc, acc, get_stop_deadline):
             if stream is proc.stderr:
                 stderr_tail.extend(line.decode("utf-8", "replace").rstrip() for line in _lines(stderr_line, chunk))
                 del stderr_tail[:-40]

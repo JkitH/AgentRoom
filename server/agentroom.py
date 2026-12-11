@@ -1484,7 +1484,7 @@ class Turn:
         self.started = now_ms()
         self.proc = None
         self.stop_worker = None
-        self.stopped = False
+        self.stop_deadline = None
         self.finished = threading.Event()
         self.live_text = ""
         self.tools = []
@@ -1526,6 +1526,10 @@ class Turn:
     @property
     def parallel(self):
         return self.shared_history is not None
+
+    @property
+    def stopped(self):
+        return self.stop_deadline is not None
 
     def snapshot(self):
         return {**self.identity, "run_id": self.run_id, "analysis": self.parallel, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
@@ -1578,7 +1582,8 @@ class Turn:
             time.sleep(2)
 
     def stop(self):
-        self.stopped = True
+        if self.stop_deadline is None:
+            self.stop_deadline = time.monotonic() + STOP_GRACE_SECONDS
         p = self.proc
         if self.remote and (not self.parallel or p is not None):
             cfg = self.remote
@@ -1604,14 +1609,13 @@ class Turn:
                 self.stop_worker.start()
 
     def finish_stop(self, proc):
-        deadline = time.monotonic() + STOP_GRACE_SECONDS
         try:
             while True:
                 if proc.poll() is not None and not self.custom:
                     return
                 # A custom CLI can exit before its children finish cleaning up.
                 os.killpg(proc.pid, 0)
-                remaining = deadline - time.monotonic()
+                remaining = self.stop_deadline - time.monotonic()
                 if remaining <= 0:
                     os.killpg(proc.pid, signal.SIGKILL)
                     return
@@ -1811,7 +1815,7 @@ class Turn:
             raw_log.write("ARGV " + json.dumps(argv[:-1] if stdin_text is None else argv, ensure_ascii=False) + "\n")
         if self.custom:
             custom_agents.read_output(proc, self.custom["output"], acc, got_output, raw_log,
-                                      stderr_tail, lambda: STOP_GRACE_SECONDS if self.stopped else 0)
+                                      stderr_tail, lambda: self.stop_deadline)
         else:
             te = threading.Thread(target=drain_err, daemon=True)
             te.start()
@@ -2201,8 +2205,10 @@ def run_chain(turn):
             turn = turn.finish(msg, acc)
     finally:
         with LOCK:
-            if turn and RUNNING.get(turn.run_id) is turn:
-                RUNNING.pop(turn.run_id)
+            if turn:
+                if RUNNING.get(turn.run_id) is turn:
+                    RUNNING.pop(turn.run_id)
+                turn.finished.set()  # Release shutdown if finalization raised an exception.
 
 
 # ------------------------------------------------------------------ agent status
@@ -3118,15 +3124,13 @@ def shutdown(signum, frame):
         turns = list(RUNNING.values())
         for t in turns:
             t.stop()
-    deadline = time.monotonic() + STOP_GRACE_SECONDS + 1
     if any(not t.custom for t in turns):
         time.sleep(2)
     for t in turns:
         if t.custom:
-            # Leave time after escalation for the runner to reap the CLI and save its stopped reply.
-            t.finished.wait(max(0, deadline - time.monotonic()))
-            if t.stop_worker:
-                t.stop_worker.join()
+            # Process cleanup and pipe reads share the stop deadline. Let the runner
+            # persist the partial reply and stopped marker before exiting the service.
+            t.finished.wait()
     log("shutting down")
     os._exit(0)
 

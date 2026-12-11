@@ -34,6 +34,13 @@ class CustomAgents(ProjectService):
             time.sleep(.02)
         self.fail("Expected output before the process exited")
 
+    def pipe_holder_script(self):
+        # Keep inherited pipes open through the assertions, even across a service restart.
+        hold = self.project / "hold-pipes"
+        hold.touch()
+        self.addCleanup(hold.unlink, missing_ok=True)
+        return "from pathlib import Path\nimport time\nwhile Path('hold-pipes').exists(): time.sleep(.05)"
+
     def test_invalid_config_survives_restart_and_settings_edits(self):
         self.stop_service()
         path = self.data / "config.json"
@@ -106,11 +113,7 @@ print("partial", flush=True)
 print("wrapper failed", file=sys.stderr, flush=True)
 sys.exit(7)
 """
-        detached = "from pathlib import Path\nimport time\nwhile Path('hold-pipes').exists(): time.sleep(.05)"
-        hold = self.project / "hold-pipes"
-        hold.touch()
-        self.addCleanup(hold.unlink, missing_ok=True)
-        self.install(cli("wrapper", "text", "-c", launcher, detached),
+        self.install(cli("wrapper", "text", "-c", launcher, self.pipe_holder_script()),
                      cli("echo", "text", "-c", "import sys; print(sys.stdin.read(), end='')"))
         pid = self.open_local(self.project)
         self.submit(pid, "wrapper", "first")
@@ -123,6 +126,26 @@ sys.exit(7)
             os.kill(int((self.project / "helper.pid").read_text()), 0)
         self.submit(pid, "echo", "again")
         self.assertEqual(self.wait_done(pid)["text"], "again")
+
+    def test_jsonl_done_releases_room_with_inherited_output_pipes(self):
+        launcher = """
+import subprocess, sys
+subprocess.Popen([sys.executable, "-c", sys.argv[1]], start_new_session=True)
+print('{"type":"delta","text":"finished answer"}')
+print('{"type":"done"}', flush=True)
+"""
+        self.install(cli("wrapper", "jsonl", "-c", launcher, self.pipe_holder_script()),
+                     cli("echo", "text", "-c", "import sys; print(sys.stdin.read(), end='')"))
+        pid = self.open_local(self.project)
+        self.submit(pid, "wrapper", "first")
+        reply = self.wait_done(pid, timeout=3)
+        self.assertEqual(reply["text"], "finished answer")
+        self.assertNotIn("error", reply)
+        self.assertNotIn("stopped", reply)
+        self.submit(pid, "echo", "again")
+        self.assertEqual(self.wait_done(pid)["text"], "again")
+        history = self.api(f"projects/{pid}/messages")["messages"]
+        self.assertEqual([m["text"] for m in history], ["first", "finished answer", "again", "again"])
 
     def test_configured_demos_stream_in_two_projects(self):
         entries = []
@@ -239,6 +262,30 @@ if "WAIT" in prompt:
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
 
+    def test_shutdown_saves_partial_reply_with_detached_pipe_holder(self):
+        launcher = """
+import signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+subprocess.Popen([sys.executable, "-c", sys.argv[1]], start_new_session=True)
+print("partial reply", flush=True)
+time.sleep(15)
+"""
+        self.install(cli("wait", "text", "-c", launcher, self.pipe_holder_script()))
+        pid = self.open_local(self.project)
+        self.submit(pid, "wait", "first")
+        self.assertEqual(self.live_text(pid), "partial reply\n")
+        self.srv.terminate()
+        self.srv.wait(timeout=5)  # One three-second grace period plus time to persist.
+        self.start_service()
+        room = self.api(f"projects/{pid}/messages")
+        self.assertEqual(room["runs"], [])
+        self.assertEqual([(m["role"], m["text"]) for m in room["messages"]],
+                         [("user", "first"), ("agent", "partial reply\n")])
+        reply = room["messages"][1]
+        self.assertEqual(reply["agent"], "wait")
+        self.assertTrue(reply["stopped"])
+        self.assertNotIn("error", reply)
+
     def test_protocol_and_process_errors_allow_next_turn(self):
         entries = [dict(cli("missing", "text"), command=str(self.root / "no-such-cli")),
                    cli("exit", "text", "-uc", "import sys; print('partial'); sys.exit('diagnostic')"),
@@ -246,11 +293,14 @@ if "WAIT" in prompt:
                    cli("reported", "jsonl", "-uc", """import time; print('{"type":"error","message":"範例失敗"}'); time.sleep(60)"""),
                    cli("early", "jsonl", "-uc", """print('{"type":"delta","text":"partial"}')"""),
                    cli("late-exit", "jsonl", "-uc", """import sys; print('{"type":"done"}'); sys.exit(7)"""),
+                   cli("after-done", "jsonl", "-uc",
+                       """print('{"type":"done"}'); print('{"type":"delta","text":"extra"}')"""),
                    cli("ok", "text", "-uc", "import sys; print('diagnostic',file=sys.stderr); print(sys.stdin.read(),end='')")]
         self.install(*entries)
         pid = self.open_local(self.project)
         for key, reason in [("missing", "no-such-cli"), ("exit", "結束碼 1"), ("bad", "JSONL 第 1 行"),
-                            ("reported", "範例失敗"), ("early", "缺少 done"), ("late-exit", "結束碼 7")]:
+                            ("reported", "範例失敗"), ("early", "缺少 done"), ("late-exit", "結束碼 7"),
+                            ("after-done", "出現在 done 之後")]:
             with self.subTest(key=key):
                 self.submit(pid, key, "go")
                 reply = self.wait_done(pid, timeout=5)
