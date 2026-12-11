@@ -255,15 +255,16 @@ class Locations(unittest.TestCase):
     def api(self, path, body=None, method=None):
         req = urllib.request.Request(self.url + "/api/" + path, method=method, headers={"X-AgentRoom-Token": self.token},
                                      data=json.dumps(body).encode() if body is not None else None)
-        # Full refresh waits for every local CLI and, on host projects, the gate's probes too.
-        timeout = 30 if path.partition("?")[0] == "agents/refresh" else 5
+        # A refresh can wait on the gate's 70-second status probe. Git review and
+        # pairing also run real subprocesses before the HTTP response is ready.
+        timeout = 90 if path.partition("?")[0] == "agents/refresh" else 30
         with urllib.request.urlopen(req, timeout=timeout) as response:
             return json.load(response)
 
     def send(self, pid, text):
         return self.api(f"projects/{pid}/send", {"agent": "hermes", "text": text})
 
-    def wait_done(self, pid, timeout=15):
+    def wait_done(self, pid, timeout=60):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             room = self.api(f"projects/{pid}/messages")
