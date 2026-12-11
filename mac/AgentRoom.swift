@@ -63,6 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 800),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
+        // Dock and menu actions reopen this same window and its existing web view.
+        window.isReleasedWhenClosed = false
         window.title = "AgentRoom"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
