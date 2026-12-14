@@ -1,11 +1,14 @@
 """Exercise D1 from HTTP to a bidirectional CLI, including multi-client races."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
@@ -38,6 +41,80 @@ class InboxTests(unittest.TestCase):
                     capability = approval_capabilities(agent, remote=remote, parallel=parallel)
                     self.assertEqual(capability["enabled"], agent == "claude" and not (remote or parallel))
                     self.assertFalse(capability["remote"])
+
+    def test_withdrawn_grants_preserve_independent_requests(self):
+        events = []
+        box = RunApprovals("p", "r", "other", "instance", "/work", ["deny", "allow_run"],
+                           lambda kind, record: events.append((kind, record["approval_id"])))
+        first, second, independent = [box.request("demo", "tool", {}, "")[0] for _ in range(3)]
+        box.decide(first, "allow_run")
+        box.decide(second, "allow_run")
+        withdrawn, _ = box.request("demo", "tool", {}, "")
+        later, future = box.request("demo", "tool", {}, "")
+        box.cancel(withdrawn)
+        box.cancel(first)
+        with self.assertRaises(DecisionError):
+            box.decide(later, "allow_run")
+        box.cancel(second)
+        self.assertEqual(events[-1], ("approval_requested", later))
+        self.assertFalse(future.done())
+        self.assertEqual([a["approval_id"] for a in box.snapshot() if a["status"] == "pending"], [independent, later])
+        box.decide(later, "allow_run")
+        box.delivered(later)
+        self.assertEqual([a["approval_id"] for a in box.snapshot() if a["status"] == "pending"], [independent])
+
+    def test_later_grant_does_not_cover_earlier_deferred_request(self):
+        box = RunApprovals("p", "r", "other", "instance", "/work", ["deny", "allow_run"], lambda *_: None)
+        first, _ = box.request("one", "tool", {}, "")
+        second, _ = box.request("two", "tool", {}, "")
+        box.decide(first, "allow_run")
+        between, waiting = box.request("between", "tool", {}, "")
+        box.decide(second, "allow_run")
+        _, eligible = box.request("after", "tool", {}, "")
+        box.delivered(second)
+        self.assertEqual(eligible.result(timeout=.1), "allow_run")
+        box.cancel(first)
+        self.assertFalse(waiting.done())
+        self.assertEqual([a["approval_id"] for a in box.snapshot() if a["status"] == "pending"], [between])
+        box.decide(between, "deny")
+        box.delivered(between)
+        self.assertEqual(waiting.result(), "deny")
+
+    def test_sse_overflow_reconnects_only_the_slow_subscriber(self):
+        # Import with disposable storage because the service loads its token at import.
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, AGENTROOM_DATA=folder):
+            import agentroom
+            pid = "slow-stream-test"
+            run = {"approvals": []}
+            handler = Mock()
+            def send_backlog(data):
+                if not data.startswith(b"data:"):
+                    return
+                self.assertEqual(json.loads(data[5:])["runs"][0]["approvals"], [])
+                slow, = agentroom.SUBS[pid]
+                for _ in range(slow.maxsize):
+                    agentroom.publish(pid, {"type": "delta"})
+                healthy = agentroom.subscribe(pid)
+                self.addCleanup(agentroom.unsubscribe, pid, healthy)
+                run["approvals"].append({"approval_id": "a", "status": "pending"})
+                event = {"type": "approval_requested", "approval": run["approvals"][0]}
+                agentroom.publish(pid, event)
+                self.assertEqual(healthy.get_nowait(), event)
+                self.assertFalse(healthy.overflowed.is_set())
+            handler.wfile.write.side_effect = send_backlog
+            with patch.object(agentroom, "live_state", return_value={"runs": [run]}):
+                agentroom.Handler.sse(handler, pid)
+                self.assertTrue(handler.close_connection)
+                reconnected = Mock()
+                def read_snapshot(data):
+                    if data.startswith(b"data:"):
+                        sync = json.loads(data[5:])
+                        self.assertEqual(sync["type"], "sync")
+                        self.assertEqual(sync["runs"][0]["approvals"], [{"approval_id": "a", "status": "pending"}])
+                        raise BrokenPipeError
+                reconnected.wfile.write.side_effect = read_snapshot
+                agentroom.Handler.sse(reconnected, pid)
+                self.assertEqual(reconnected.wfile.write.call_count, 2)
 
 
 class ApprovalService(ProjectService):
@@ -197,23 +274,33 @@ class ApprovalService(ProjectService):
                 release.unlink()
                 self.assertFalse((self.project / "file-1").exists())
 
-    def test_partial_decision_write_never_becomes_a_delivered_approval(self):
-        self.start("partial_reply")
+    def request_during_partial_reply(self, scenario):
+        self.start(scenario)
         a, = self.pending()
         self.decide(a, "allow_run")
         for _ in range(100):
-            if (self.project / "started-reply").exists():
+            records = self.api(f"projects/{self.pid}/messages")["running"]["approvals"]
+            if len(records) == 2:
                 break
             time.sleep(.02)
-        self.assertTrue((self.project / "started-reply").exists())
-        record, = self.api(f"projects/{self.pid}/messages")["running"]["approvals"]
-        self.assertEqual(record["status"], "responding")
-        self.assertNotIn("tool_input", record)
+        self.assertEqual([a["status"] for a in records], ["responding"] * 2)
+        self.assertTrue(all("tool_input" not in a for a in records))
+        self.assertFalse((self.project / "file-2").exists())
         (self.project / "release").touch()
-        msg = self.wait_done(self.pid, timeout=5)
+        return self.wait_done(self.pid, timeout=5)
+
+    def test_partial_decision_write_never_becomes_a_delivered_approval(self):
+        msg = self.request_during_partial_reply("partial_reply")
         self.assertIn("核准", msg["error"])
-        self.assertEqual(msg["approvals"][0]["status"], "expired")
+        self.assertEqual([a["status"] for a in msg["approvals"]], ["expired"] * 2)
         self.assertFalse((self.project / "file-1").exists())
+        self.assertFalse((self.project / "file-2").exists())
+
+    def test_grant_covers_request_received_during_partial_reply(self):
+        msg = self.request_during_partial_reply("slow_grant")
+        self.assertEqual([a["decision"] for a in msg["approvals"]], ["allow_run"] * 2)
+        self.assertEqual((self.project / "file-1").stat().st_size, 2 * 1024 * 1024)
+        self.assertEqual((self.project / "file-2").read_text(), "fixture-only secret")
 
     def test_crash_receipt_expires_without_restoring_grant_or_inputs(self):
         self.start("one")
@@ -221,6 +308,15 @@ class ApprovalService(ProjectService):
         receipts = list((self.data / "rooms" / self.pid).glob("approval-*.json"))
         self.assertEqual(len(receipts), 1)
         self.assertNotIn("fixture-only secret", receipts[0].read_text())
+        owner, owner_url = self.srv, self.url
+        try:
+            self.start_service()  # same DATA, different port, first instance still live
+            self.assertTrue(receipts[0].exists())
+            self.assertFalse(any(m.get("run_id") == a["run_id"] for m in self.api(f"projects/{self.pid}/messages")["messages"]))
+        finally:
+            if self.srv is not owner:
+                self.stop_service()
+            self.srv, self.url = owner, owner_url
         self.srv.kill()
         self.srv.wait()
         self.start_service()
@@ -236,6 +332,21 @@ class ApprovalService(ProjectService):
         self.decide(fresh, "deny")
         self.wait_done(self.pid)
         self.assertFalse((self.project / "file-1").exists())
+
+    def test_legacy_reused_pid_and_malformed_receipt_do_not_block_recovery(self):
+        self.stop_service()
+        room = self.data / "rooms" / self.pid
+        room.mkdir(exist_ok=True, parents=True)
+        (room / "approval-broken.json").write_text("[]")
+        receipt = room / "approval-old.json"
+        receipt.write_text(json.dumps({"owner": os.getpid(), "run_id": "old", "agent": "claude",
+                                       "request_id": "m1", "approvals": [{"status": "pending"}]}))
+        self.start_service()
+        msg = self.wait_done(self.pid)
+        self.assertEqual(msg["run_id"], "old")
+        self.assertEqual(msg["approvals"], [{"status": "expired"}])
+        self.assertNotIn("owner", msg)
+        self.assertFalse(receipt.exists())
 
     def test_initialization_and_malformed_request_fail_closed(self):
         for scenario in ("init_failure", "malformed"):

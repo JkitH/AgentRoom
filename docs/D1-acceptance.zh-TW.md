@@ -8,7 +8,8 @@
 2. Claude 自行評估權限。只有原生 `control_request / can_use_tool` 會建立核准請求。每個 Turn 建立自己的 `RunApprovals`。它為每筆操作配置獨立 ID，保存工具原始參數與等待決策的 future。
 3. 聊天室從 `approval_requested` 或 SSE 連線時的 `sync.runs[].approvals` 顯示卡片。分頁以 `POST /api/projects/{project_id}/runs/{run_id}/approvals/{approval_id}` 提交僅含 `decision` 的 JSON。服務沿用既有 Host 及 token 檢查，並驗證執行身分、程序存活、請求狀態與可用選項。
 4. CLI 通道讀取決策並送出同一個原生 request ID 的 `control_response`。允許時回傳原始輸入，拒絕時回傳 `behavior: deny` 與 `interrupt: false`。整筆回覆寫完才記為已送達。CLI 自行執行工具。
-5. `allow_run` 綁定目前 Turn。完成、失敗或停止時收回授權。交接建立新 Turn。已完成操作只保存結果摘要。服務意外退出時，下次啟動會依聊天室的摘要紀錄標示中斷，待處理操作一律失效。
+5. `allow_run` 綁定目前 Turn。決策傳送期間抵達的請求會等待原始決策送達 CLI。若傳送失敗，這些請求一併失效。點選前已在等待的請求仍各自處理。完成、失敗或停止時收回授權，交接建立新 Turn。
+6. 服務以檔案鎖保護執行中的核准摘要。意外退出後，鎖由作業系統釋放，下次啟動會將尚待處理的操作標為失效。SSE 事件佇列溢位的分頁會自動重連，取得完整核准狀態。
 
 Claude 使用既有權限規則決定是否詢問。驗證強制拒絕時，在暫存專案用 `Edit(./forbidden.txt)` 限制寫入。第一個檔案獲得整輪授權，第二個受限檔案仍未建立，也沒有第二張可放行的卡片。[Claude 互動核准](https://code.claude.com/docs/en/agent-sdk/user-input) · [Claude 路徑權限規則](https://code.claude.com/docs/en/permissions)
 
@@ -24,7 +25,7 @@ Claude 使用既有權限規則決定是否詢問。驗證強制拒絕時，在�
 | --- | --- | --- |
 | D1-01 | 🟡 | 第二個模擬 adapter 使用同一收件匣建立請求、等待拒絕、確認送達並取得摘要。 |
 | D1-02 | ✅ | 本機 Claude 單人回合啟用核准。多人回合使用原限制。另以單元測試覆蓋四個內建 Agent、自訂 CLI 與遠端模式。 |
-| D1-03 | ✅ | Chrome 直接用共用欄位顯示實際 Write、Edit、Bash 及 Read 請求。 |
+| D1-03 | ✅／🟡 | Chrome 直接用共用欄位顯示實際 Write、Edit、Bash 及 Read 請求。模擬 CLI 另在同一路徑提出兩個 MCP 工具與一個其他工具，Chrome 顯示各自的完整名稱及參數。 |
 | D1-04 | ✅ | 同一個 Claude 程序同時提出兩筆 Read。兩張卡片的 approval ID 不同。 |
 | D1-05 | ✅ | 兩個 HTTP 客戶端爭取同一筆真實請求，只有一個成功。 |
 | D1-06 | ✅／🟡 | 真實 API 拒絕非法選項。僅支援 deny 的模擬 adapter 也拒絕合法但未宣告支援的 allow_run。 |
@@ -67,13 +68,13 @@ Claude 使用既有權限規則決定是否詢問。驗證強制拒絕時，在�
 
 ## 重跑與檢查
 
-完整測試 76 項全部通過，0 失敗、0 略過，耗時 306.343 秒。其中 65 項為既有回歸，11 項為本次新增。重跑時，請在已安裝 Python Playwright 及 Google Chrome 的環境，於 repository 根目錄執行下列指令。
+完整測試 82 項全部通過，0 失敗、0 略過，耗時 293.202 秒。其中 65 項為既有回歸，17 項為 D1 測試。重跑時，請在已安裝 Python Playwright 及 Google Chrome 的環境，於 repository 根目錄執行下列指令。
 
 ```sh
 python3 -B -m unittest discover -s tests -v
 ```
 
-`tests/approval_cli.py` 可重複產生連續、並行、撤回、程序退出及中斷回覆等情境。`test_approvals.py` 驗證 API、程序、實際檔案與事件。`test_approval_browser.py` 驗證瀏覽器與分頁。實機測試另使用已登入的 Claude Code 與 Codex，專案內設定 ask 規則以穩定觸發 Write、Edit、Bash 和 Read。可用「允許一次」逐筆製作兩個檔案，再分別以拒絕、整輪授權及停止重試。每次應檢查檔案是否存在與內容，並確認新訊息及新交接回合會產生新的 run ID。
+`tests/approval_cli.py` 可重複產生連續、並行、撤回、程序退出及中斷回覆等情境。`test_approvals.py` 另涵蓋整輪授權只寫出部分回覆時收到新請求、SSE 佇列滿載、兩個服務同時開啟同一資料目錄，以及舊 PID 被其他程序重用。`test_approval_browser.py` 驗證瀏覽器與分頁。實機測試另使用已登入的 Claude Code 與 Codex，專案內設定 ask 規則以穩定觸發 Write、Edit、Bash 和 Read。可用「允許一次」逐筆製作兩個檔案，再分別以拒絕、整輪授權及停止重試。每次應檢查檔案是否存在與內容，並確認新訊息及新交接回合會產生新的 run ID。
 
 Mac App 使用的系統 Python 3.9.6 也已執行真實 Claude 回合。Swift 原始碼通過型別檢查，WebKit 有既有的 Sendable 提示。⚪ 此次未操作已安裝的原生 App 視窗。自動交接仍需 Claude 實際呼叫委派工具，或以原有的首行點名格式交辦。單純在回覆中段提到 @Codex 會結束該輪。
 

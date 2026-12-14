@@ -277,12 +277,11 @@ function approvalHTML(a) {
     return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">${esc(result)} · ${op} <code>${esc(a.target || a.tool_name)}</code></div>`;
   }
   const input = a.tool_input || {};
-  const context = a.operation_type === "bash" ? input.command : input.file_path;
-  const preview = typeof context === "string" ? context : a.tool_name;
-  const more = preview.length > 180 || preview.split("\n").length > 3;
+  const previewField = {bash: "command", read: "file_path", write: "file_path", edit: "file_path"}[a.operation_type];
+  const preview = previewField && typeof input[previewField] === "string" ? input[previewField] : a.tool_name;
+  const more = previewField && (preview.length > 180 || preview.split("\n").length > 3);
   const fields = {...input};
-  if (!more && a.operation_type === "bash") delete fields.command;
-  if (!more && preview === input.file_path) delete fields.file_path;
+  if (previewField && !more) delete fields[previewField];
   const names = {content: "寫入內容", old_string: "修改前", new_string: "修改後", command: "完整指令", file_path: "檔案路徑"};
   const detail = Object.entries(fields).map(([k, v]) => `<div><small>${Object.hasOwn(names, k) ? names[k] : esc(k)}</small><pre>${esc(typeof v === "string" ? v : JSON.stringify(v, null, 2))}</pre></div>`).join("");
   const choices = Object.entries(approvalChoices).filter(([k]) => a.supported_decisions.includes(k));
@@ -2235,7 +2234,7 @@ function connect(id) {
       if (ev.type === "delta") r.text += ev.text;
       else r.tools.push(ev.tool);
       queueLive();
-    } else if (["approval_requested", "approval_resolved", "approval_cancelled"].includes(ev.type)) {
+    } else if (["approval_requested", "approval_responding", "approval_resolved", "approval_cancelled"].includes(ev.type)) {
       const run = runs.find(r => r.run_id === ev.run_id);
       if (!run) return;
       const a = ev.approval;

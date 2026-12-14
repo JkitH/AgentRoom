@@ -13,6 +13,7 @@ Data: ~/Library/Application Support/AgentRoom/
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import mimetypes
@@ -1303,7 +1304,13 @@ def touch_project(pid: str):
 
 # ------------------------------------------------------------------ live events
 
-SUBS: dict = {}  # pid -> list[queue.Queue]
+class EventSubscription(queue.Queue):
+    def __init__(self):
+        super().__init__(maxsize=5000)
+        self.overflowed = threading.Event()
+
+
+SUBS: dict = {}  # pid -> list[EventSubscription]
 
 # Finished turns, for the Mac app's notifications / Dock badge / menu-bar menu (it polls /api/activity).
 ACTIVITY: list = []
@@ -1337,11 +1344,13 @@ def publish(pid: str, ev: dict):
         try:
             q.put_nowait(ev)
         except queue.Full:
-            pass
+            # End just this stream. EventSource will subscribe again and receive
+            # a fresh authoritative snapshot, including any outstanding approvals.
+            q.overflowed.set()
 
 
-def subscribe(pid: str) -> queue.Queue:
-    q = queue.Queue(maxsize=5000)
+def subscribe(pid: str) -> EventSubscription:
+    q = EventSubscription()
     with LOCK:
         SUBS.setdefault(pid, []).append(q)
     return q
@@ -1491,6 +1500,7 @@ class Turn:
         self.stop_deadline = None
         self.finished = threading.Event()
         self.approvals = None
+        self.receipt_file = None
         self.live_text = ""
         self.tools = []
         self.user_msg = None
@@ -1543,11 +1553,26 @@ class Turn:
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
 
     def approval_event(self, kind, record):
-        # A crash receipt carries only summaries. Live inputs and grants stay in memory.
-        receipt = {"owner": os.getpid(), "run_id": self.run_id, "agent": self.agent,
+        receipt = {"run_id": self.run_id, "agent": self.agent,
                    "request_id": self.user_msg["id"], "approvals": [approval_summary(a) for a in self.approvals.snapshot()]}
         try:
-            write_json(room(self.pid) / ("approval-" + self.run_id + ".json"), receipt)
+            path = room(self.pid) / ("approval-" + self.run_id + ".json")
+            # Lock the replacement before publishing it. Recovery can only claim
+            # an unlocked current inode, even when another service shares DATA.
+            tmp = path.with_suffix(".json.tmp")
+            stream = tmp.open("w", encoding="utf-8")
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX)
+                json.dump(receipt, stream, ensure_ascii=False)
+                stream.flush()
+                tmp.replace(path)
+            except BaseException:
+                stream.close()
+                tmp.unlink(missing_ok=True)
+                raise
+            if self.receipt_file:
+                self.receipt_file.close()
+            self.receipt_file = stream
         except OSError:
             if kind != "approval_cancelled":
                 raise
@@ -2060,8 +2085,12 @@ class Turn:
             if self.parallel or msg.get("phase") or msg.get("limit_reached"):
                 msg["request_id"] = self.user_msg["id"]
             append_message(self.pid, msg)
-            if self.approvals:
-                (room(self.pid) / ("approval-" + self.run_id + ".json")).unlink(missing_ok=True)
+            if self.receipt_file:
+                try:
+                    (room(self.pid) / ("approval-" + self.run_id + ".json")).unlink(missing_ok=True)
+                finally:
+                    self.receipt_file.close()
+                    self.receipt_file = None
             st = state(self.pid)
             # Only keep the session / count the hand-over as delivered if the agent actually got to work.
             worked = not self.parallel and not (acc.error and not acc.activity)
@@ -3151,7 +3180,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(b"retry: 2000\n\n")
             self.wfile.flush()
-            while True:
+            while not q.overflowed.is_set():
                 try:
                     ev = q.get(timeout=15)
                     data = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
@@ -3361,22 +3390,25 @@ def recover_interrupted_approvals():
     for project in projects():
         pid = project["id"]
         for path in room(pid).glob("approval-*.json"):
-            receipt = read_json(path, {})
-            if not receipt.get("run_id"):
-                continue
             try:
-                os.kill(receipt["owner"], 0)
-                continue  # a live service owns this run
-            except ProcessLookupError:
-                pass
-            if not any(m.get("run_id") == receipt["run_id"] for m in messages(pid)):
-                for a in receipt["approvals"]:
-                    if a["status"] in ("pending", "responding"):
-                        a["status"] = "expired"
-                receipt.pop("owner")
-                append_message(pid, {**receipt, "id": "m_" + receipt["run_id"], "ts": now_ms(),
-                                     "role": "agent", "text": "", "error": "服務在本輪結束前中斷，待核准請求已失效。"})
-            path.unlink()
+                with path.open(encoding="utf-8") as stream:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if not os.path.samestat(os.fstat(stream.fileno()), path.stat()):
+                        continue  # the writer published a newer locked snapshot
+                    receipt = json.load(stream)
+                    rid = receipt["run_id"]
+                    if not any(m.get("run_id") == rid for m in messages(pid)):
+                        for a in receipt["approvals"]:
+                            if a["status"] in ("pending", "responding"):
+                                a["status"] = "expired"
+                        receipt.pop("owner", None)  # legacy PID-only receipt
+                        append_message(pid, {**receipt, "id": "m_" + rid, "ts": now_ms(),
+                                             "role": "agent", "text": "", "error": "服務在本輪結束前中斷，待核准請求已失效。"})
+                    path.unlink()
+            except (BlockingIOError, FileNotFoundError):
+                continue  # active owner, or another service already recovered it
+            except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+                log(f"could not recover {path.name}: {type(exc).__name__}")
 
 
 def main():
