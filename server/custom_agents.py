@@ -67,6 +67,13 @@ def revision(item):
     return hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
 
 
+def current_entry(entries, key, expected_revision):
+    current = registry(entries)[0].get(key)
+    if current is None or expected_revision != revision(current):
+        raise Conflict("設定已變更，請關閉表單並重新開啟最新設定。")
+    return current
+
+
 def check_test_enabled(entries, draft_agent):
     if not isinstance(entries, list):
         raise Conflict("請先修正 config.json，custom_agents 必須是陣列。")
@@ -89,9 +96,7 @@ def change(entries, key, body, remove=False):
             raise Conflict("Agent ID 重複，請重新新增 Agent 以產生新 ID。")
         entries.append(item)
         return
-    current = registry(entries)[0].get(key)
-    if current is None or body.get("revision") != revision(current):
-        raise Conflict("設定已變更，請關閉表單並重新開啟最新設定。")
+    current = current_entry(entries, key, body.get("revision"))
     index = entries.index(current)
     if remove:
         del entries[index]

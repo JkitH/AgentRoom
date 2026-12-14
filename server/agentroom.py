@@ -2100,6 +2100,8 @@ def start_cli_test(body):
             raise custom_agents.Conflict("這次測試已經啟動。")
         entries = read_user_config(DATA / "config.json").get("custom_agents", [])
         custom_agents.check_test_enabled(entries, item)
+        if "revision" in body:
+            custom_agents.current_entry(entries, item["id"], body["revision"])
         pid = body.get("project_id")
         if pid is None:
             cwd = test_dir_prefix() + key

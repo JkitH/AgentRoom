@@ -723,7 +723,7 @@ body.native .sp-head { padding-left: 84px; }
 .cli-line { margin: 4px 0; }
 .cli-line .sp-btn { flex: none; }
 #cliArgs { display: grid; gap: 1px; }
-#cliArgs textarea { resize: vertical; line-height: 1.5; }
+#cliCommand, #cliArgs textarea { resize: vertical; line-height: 1.5; }
 #cliAddArg { margin-top: 4px; }
 #cliTest { display: grid; gap: 14px; }
 #cliTest textarea { resize: vertical; }

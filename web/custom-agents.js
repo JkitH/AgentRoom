@@ -88,11 +88,9 @@ const customManager = (function manager() {
 
   async function change(row, agent) {
     const endpoint = base + "/entries" + (row ? "/" + encodeURIComponent(row.agent.id) : "");
-    const result = await api(endpoint, {method: agent ? "POST" : "DELETE", body: {agent, revision: row?.revision}});
-    ++generation;
-    data = result;
-    render();
-    await loadAgents(false);
+    await api(endpoint, {method: agent ? "POST" : "DELETE", body: {agent, revision: row?.revision}});
+    // A delayed write response can contain a snapshot from before a later edit.
+    await Promise.all([refresh(), loadAgents(false)]);
   }
 
   const uuid = () => crypto.randomUUID().replace(/-/g, "");
@@ -103,6 +101,7 @@ const customManager = (function manager() {
     $("#cliTitle").textContent = row ? "編輯 Agent" : "新增 Agent";
     $("#cliId").value = agent.id;
     $("#cliName").value = agent.name;
+    $("#cliCommand").defaultValue = agent.command;
     $("#cliCommand").value = agent.command;
     $("#cliFormat").value = agent.output;
     $("#cliEnabled").checked = agent.enabled;
@@ -149,11 +148,14 @@ const customManager = (function manager() {
     return row.firstChild;
   }
 
+  function exactValue(el) {
+    // Browsers normalize textarea line endings. Keep the original spelling if untouched.
+    return el.value === el.defaultValue.replace(/\r\n?/g, "\n") ? el.defaultValue : el.value;
+  }
+
   function draft() {
-    return {id: $("#cliId").value, name: $("#cliName").value, command: $("#cliCommand").value,
-      // Textareas normalize line endings. An untouched legacy argument keeps its exact bytes.
-      args: Array.from($("#cliArgs").querySelectorAll("textarea"), el =>
-        el.value === el.defaultValue.replace(/\r\n?/g, "\n") ? el.defaultValue : el.value),
+    return {id: $("#cliId").value, name: $("#cliName").value, command: exactValue($("#cliCommand")),
+      args: Array.from($("#cliArgs").querySelectorAll("textarea"), exactValue),
       output: $("#cliFormat").value, enabled: $("#cliEnabled").checked};
   }
 
@@ -190,9 +192,11 @@ const customManager = (function manager() {
   }
 
   function updateTestButton() {
-    const saved = data?.rows.find(row => row.agent.id === $("#cliId").value) || original;
+    const saved = data?.rows.find(row => row.agent.id === $("#cliId").value);
     let hint = "";
     if (saved?.agent.enabled === false) hint = "這個 Agent 已停用，請先啟用並儲存，再測試執行。";
+    else if (original && data && !saved) hint = "這個 Agent 已移除，請關閉表單。";
+    else if (original && saved && original.revision !== saved.revision) hint = "設定已變更，請關閉表單並重新開啟最新設定。";
     else if (!$("#cliEnabled").checked) hint = "請在基本設定中啟用草稿後再測試。";
     $("#cliRun").disabled = testing || saving || !!hint;
     $("#cliTestHint").textContent = hint;
@@ -212,7 +216,8 @@ const customManager = (function manager() {
   }
 
   function status(state) {
-    const label = {running: "測試中…", stopping: "正在停止…", stopped: "已停止", success: "測試成功", failed: "測試失敗"};
+    const label = {running: "測試中…", reconnecting: "暫時讀不到測試輸出，正在重新連線…",
+      stopping: "正在停止…", stopped: "已停止", success: "測試成功", failed: "測試失敗"};
     $("#cliStatus").textContent = label[state];
     $("#cliStatus").className = "cli-status " + (state === "success" ? "ok" : state === "failed" ? "err" : "");
   }
@@ -227,10 +232,10 @@ const customManager = (function manager() {
   $("#cliProject").onchange = preview;
   $("#cliCommand").oninput = () => $("#cliFound").replaceChildren();
   $("#cliCheck").onclick = async () => {
-    const command = $("#cliCommand").value, session = formSession;
+    const command = exactValue($("#cliCommand")), session = formSession;
     try {
       const result = await api(base + "/check", {method: "POST", body: {command}});
-      if (session === formSession && $("#cliCommand").value === command) showCheck(result);
+      if (session === formSession && exactValue($("#cliCommand")) === command) showCheck(result);
     } catch (e) { if (session === formSession) showError(e.message); }
   };
 
@@ -246,6 +251,35 @@ const customManager = (function manager() {
     finally { setBusy(false, false); }
   };
 
+  function retryable(error) {
+    return !error.status || error.status === 408 || error.status === 429 || error.status >= 500;
+  }
+
+  async function followTest(path, result) {
+    let offset = 0, delay = 125;
+    while (true) {
+      if (result?.status) {
+        if (result.output) $("#cliOutput").append(document.createTextNode(result.output));
+        offset = result.offset;
+        status(result.status);
+        if (!["running", "stopping"].includes(result.status)) {
+          showError(result.error || "");
+          return;
+        }
+        delay = 125;
+      } else {
+        status("reconnecting");
+        delay = Math.min(3000, Math.max(500, delay * 2));
+      }
+      await new Promise(resolve => setTimeout(resolve, delay));
+      try { result = await api(`${path}?offset=${offset}`, {signal: AbortSignal.timeout?.(10000)}); }
+      catch (e) {
+        if (!retryable(e)) throw e;
+        result = null;
+      }
+    }
+  }
+
   $("#cliRun").onclick = async () => {
     showError("");
     let agent;
@@ -258,18 +292,18 @@ const customManager = (function manager() {
     $("#cliOutput").replaceChildren();
     status("running");
     try {
-      let result = await api(endpoint, {method: "POST", body: {
-        agent, text: $("#cliPrompt").value, project_id: $("#cliProject").value || null, test_id: testId, cwd: $("#cliCwd").textContent,
-      }});
-      $("#cliStop").disabled = false;
-      while (true) {
-        if (result.output) $("#cliOutput").append(document.createTextNode(result.output));
-        status(result.status);
-        if (!["running", "stopping"].includes(result.status)) break;
-        await new Promise(resolve => setTimeout(resolve, 125));
-        result = await api(`${endpoint}/${testId}?offset=${result.offset}`);
+      let result;
+      try {
+        result = await api(endpoint, {method: "POST", body: {
+          agent, revision: original?.revision, text: $("#cliPrompt").value, project_id: $("#cliProject").value || null,
+          test_id: testId, cwd: $("#cliCwd").textContent,
+        }});
+      } catch (e) {
+        // The server may already have started the CLI. Look up this ID without resubmitting.
+        if (!retryable(e)) throw e;
       }
-      if (result.error) showError(result.error);
+      $("#cliStop").disabled = false;
+      await followTest(`${endpoint}/${testId}`, result);
     } catch (e) { status("failed"); showError(e.message); }
     finally {
       setBusy(false, false);
@@ -279,11 +313,14 @@ const customManager = (function manager() {
     }
   };
   $("#cliStop").onclick = async () => {
+    const id = testId;
     $("#cliStop").disabled = true;
     try {
-      await api(`${base}/tests/${testId}`, {method: "DELETE"});
-      if (testing) status("stopping");
-    } catch (e) { showError(e.message); $("#cliStop").disabled = false; }
+      await api(`${base}/tests/${id}`, {method: "DELETE", signal: AbortSignal.timeout?.(10000)});
+      if (testing && id === testId) status("stopping");
+    } catch (e) {
+      if (testing && id === testId) { showError(e.message); $("#cliStop").disabled = false; }
+    }
   };
   dialog.oncancel = e => { if (testing || saving) e.preventDefault(); };
   $("#cliClose").onclick = $("#cliCancel").onclick = () => dialog.close();

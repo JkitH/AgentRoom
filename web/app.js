@@ -129,12 +129,13 @@ async function api(path, opts = {}, pid = cur?.id) {
   if (pid && /^\/(agents\b|settings\b|host\/setup\/disconnect$)/.test(path)) url.searchParams.set("pid", pid);
   const r = await fetch(url, {
     method: opts.method || "GET",
+    signal: opts.signal,
     headers: { "X-AgentRoom-Token": TOKEN, "Content-Type": "application/json" },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   let j = {};
   try { j = await r.json(); } catch (e) {}
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), {status: r.status});
   return j;
 }
 

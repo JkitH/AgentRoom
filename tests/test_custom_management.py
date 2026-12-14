@@ -134,11 +134,11 @@ class CustomManagement(ProjectService):
             "Host": "device.local:" + port, "X-AgentRoom-Token": self.token})
         self.rejected(403, urllib.request.urlopen, req)
 
-    def start_test(self, agent, project=None):
+    def start_test(self, agent, project=None, **options):
         key = uuid.uuid4().hex
         cwd = project["path"] if project else self.catalog()["temp_prefix"] + key
         body = {"test_id": key, "text": "草稿測試", "agent": agent, "cwd": cwd,
-                "project_id": project["id"] if project else None}
+                "project_id": project["id"] if project else None, **options}
         self.api(self.base + "/tests", body)
         return self.base + "/tests/" + key, cwd
 
@@ -186,6 +186,21 @@ class CustomManagement(ProjectService):
             os.kill(child, 0)
         self.assertFalse(Path(cwd).exists())
         self.assertFalse((self.data / "rooms").exists())
+
+    def test_test_from_saved_editor_requires_its_current_revision(self):
+        agent = cli("saved", "text", "-c", "print('saved')")
+        row = self.add(agent)
+        draft = dict(agent, args=["-c", "print('unsaved')"])
+        url, _ = self.start_test(draft, revision=row["revision"])
+        self.assertEqual(self.wait_test(url)["output"], "unsaved\n")
+        edited = self.edit(row, name="New name")
+        self.rejected(409, self.start_test, draft, revision=row["revision"])
+        self.api(self.base + "/entries/saved", {"revision": edited["revision"]}, "DELETE")
+        self.rejected(409, self.start_test, draft, revision=edited["revision"])
+        self.assertEqual(self.catalog()["running"], [])
+        url, _ = self.start_test(dict(draft, id="brand-new"))
+        self.assertEqual(self.wait_test(url)["output"], "unsaved\n")
+        self.assertEqual(self.catalog()["rows"], [])
 
     def test_draft_tests_observe_saved_disable_until_reenabled(self):
         agent = cli("Example", "text", "-c", "print('saved')")

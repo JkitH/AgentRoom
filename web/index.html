@@ -185,7 +185,7 @@
       <label>顯示名稱<input class="sp-in" id="cliName" placeholder="例如 Python 純文字"><small>聊天室會顯示這個名稱。</small></label>
       <label>Agent ID<input class="sp-in mono" id="cliId" readonly><small>自動產生，編輯時保留同一個身分。</small></label>
       <div class="cli-wide"><label for="cliCommand">執行檔</label>
-        <div class="cli-line"><input class="sp-in mono" id="cliCommand" placeholder="python3"><button class="sp-btn" id="cliCheck">檢查</button></div>
+        <div class="cli-line"><textarea class="sp-in mono" id="cliCommand" rows="1" placeholder="python3"></textarea><button class="sp-btn" id="cliCheck">檢查</button></div>
         <small>填入指令名稱或完整路徑。</small><div id="cliFound" role="status"></div></div>
       <div class="cli-wide"><label>執行參數</label><small>每格放一個參數。路徑含空格可直接貼上，無需加引號。</small>
         <div id="cliArgs"></div><button class="sp-btn" id="cliAddArg">＋ 新增參數</button></div>
