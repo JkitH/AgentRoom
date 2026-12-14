@@ -200,7 +200,7 @@ INT_BOUNDS = {
 }
 
 
-def settings_payload() -> dict:
+def settings_payload(can_edit_cli: bool) -> dict:
     cfg = load_config()
     agents = {}
     for a in ORDER:
@@ -219,6 +219,7 @@ def settings_payload() -> dict:
             agents[a]["remote"] = ac.get("remote") or ""
     return {
         "agents": agents,
+        "can_edit_cli": can_edit_cli,
         "names": {"laptop": LN(), "host": HN()},
         "general": {
             "first_output_seconds": int(cfg.get("first_output_seconds", 120)),
@@ -234,7 +235,7 @@ def settings_payload() -> dict:
     }
 
 
-def save_settings(b: dict, project=None) -> dict:
+def save_settings(b: dict, project, *, can_edit_cli: bool) -> dict:
     if not isinstance(b, dict):
         raise ValueError("設定格式錯誤")
     refresh_claude = False
@@ -348,7 +349,7 @@ def save_settings(b: dict, project=None) -> dict:
         threading.Thread(target=check_agents, daemon=True).start()
     elif refresh_claude:
         threading.Thread(target=refresh_local_claude, daemon=True).start()
-    return {"settings": settings_payload(), "agents": agents_payload(project)}
+    return {"settings": settings_payload(can_edit_cli), "agents": agents_payload(project)}
 
 
 def agent_status_at(agent, host):
@@ -2097,6 +2098,8 @@ def start_cli_test(body):
     with LOCK:
         if key in CLI_TESTS:
             raise custom_agents.Conflict("這次測試已經啟動。")
+        entries = read_user_config(DATA / "config.json").get("custom_agents", [])
+        custom_agents.check_test_enabled(entries, item)
         pid = body.get("project_id")
         if pid is None:
             cwd = test_dir_prefix() + key
@@ -2520,6 +2523,13 @@ class Handler(BaseHTTPRequestHandler):
         t = self.headers.get("X-AgentRoom-Token") or (qs.get("t") or [""])[0]
         return secrets.compare_digest(t, TOKEN)
 
+    def local_cli_authorized(self) -> bool:
+        host = (self.headers.get("Host") or "").lower()
+        return (self.client_address[0] == "127.0.0.1" and host in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+                and self.headers.get("Origin") in (None, "http://" + host)
+                and not any(h in self.headers for h in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host"))
+                and secrets.compare_digest(self.headers.get("X-AgentRoom-Token", ""), TOKEN))
+
     # --- routing
     def do_GET(self):
         self.route("GET")
@@ -2579,11 +2589,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def api(self, method, p, qs):
         if p[:1] == ["custom-agents"]:
-            host = (self.headers.get("Host") or "").lower()
-            if (self.client_address[0] != "127.0.0.1" or host not in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
-                    or self.headers.get("Origin") not in (None, "http://" + host)
-                    or any(h in self.headers for h in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host"))
-                    or not secrets.compare_digest(self.headers.get("X-AgentRoom-Token", ""), TOKEN)):
+            if not self.local_cli_authorized():
                 return self.send_json({"error": "請從這台 Mac 的 AgentRoom 視窗或本機網址管理自訂 Agent。"}, 403)
             try:
                 return self.custom_api(method, p[1:], qs)
@@ -2599,10 +2605,16 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["agents"] and method == "GET":
             return self.send_json(agents_payload(project))
         if p == ["settings"] and method == "GET":
-            return self.send_json(settings_payload())
+            return self.send_json(settings_payload(self.local_cli_authorized()))
         if p == ["settings"] and method == "POST":
+            body = self.body_json()
+            can_edit_cli = self.local_cli_authorized()
+            agents = body.get("agents")
+            if not can_edit_cli and isinstance(agents, dict) and any(
+                    isinstance(fields, dict) and "bin" in fields for fields in agents.values()):
+                return self.send_json({"error": "請在這台 Mac 的 AgentRoom 視窗或本機網址變更 CLI 執行檔。"}, 403)
             try:
-                return self.send_json(save_settings(self.body_json(), project))
+                return self.send_json(save_settings(body, project, can_edit_cli=can_edit_cli))
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
         if p == ["names"] and method == "POST":

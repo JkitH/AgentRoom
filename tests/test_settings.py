@@ -62,11 +62,11 @@ class SettingsAPI(unittest.TestCase):
             self.srv.terminate()
             self.srv.wait(timeout=8)
 
-    def api(self, path, body=None, method=None):
+    def api(self, path, body=None, method=None, headers=None):
         req = urllib.request.Request(
             self.url + "/api/" + path,
             method=method,
-            headers={"X-AgentRoom-Token": self.token, "Content-Type": "application/json"},
+            headers={"X-AgentRoom-Token": self.token, "Content-Type": "application/json", **(headers or {})},
             data=json.dumps(body).encode() if body is not None else None,
         )
         with urllib.request.urlopen(req, timeout=5) as r:
@@ -74,6 +74,7 @@ class SettingsAPI(unittest.TestCase):
 
     def test_get_post_persist_and_validation(self):
         initial = self.api("settings")
+        self.assertTrue(initial["can_edit_cli"])
         self.assertTrue(initial["agents"]["codex"]["enabled"])
         self.assertEqual(initial["general"]["first_output_seconds"], 120)
         self.assertFalse(initial["general"]["debug_raw"])
@@ -125,6 +126,26 @@ class SettingsAPI(unittest.TestCase):
         self.assertEqual(reloaded["names"], {"laptop": "Air", "host": "Mini"})
         self.assertEqual(reloaded["general"]["first_output_seconds"], 180)
         self.assertTrue(reloaded["general"]["debug_raw"])
+
+    def test_cli_path_update_requires_local_authorization_for_entire_patch(self):
+        self.api("settings", {"general": {"extra_hosts": ["device.local"]}})
+        remote = {"Host": "device.local:" + self.url.rsplit(":", 1)[1]}
+        self.assertFalse(self.api("settings", headers=remote)["can_edit_cli"])
+        saved = self.api("settings", {"names": {"laptop": "Air"}}, headers=remote)["settings"]
+        self.assertEqual(saved["names"]["laptop"], "Air")
+        self.assertFalse(saved["can_edit_cli"])
+        before = (self.data / "config.json").read_bytes()
+        patch = {"names": {"laptop": "unapplied"}, "agents": {"codex": {"enabled": False, "bin": ""}}}
+        for route, headers in [("settings", remote), ("settings", {"Origin": "http://other.invalid"}),
+                               ("settings", {"X-Forwarded-For": "192.0.2.1"}),
+                               ("settings?t=" + self.token, {"X-AgentRoom-Token": ""})]:
+            with self.subTest(headers=list(headers)), self.assertRaises(urllib.error.HTTPError) as err:
+                self.api(route, patch, headers=headers)
+            self.assertEqual(err.exception.code, 403)
+            self.assertEqual((self.data / "config.json").read_bytes(), before)
+        saved = self.api("settings", patch)["settings"]
+        self.assertTrue(saved["can_edit_cli"])
+        self.assertEqual(saved["agents"]["codex"]["bin"], "codex")
 
 
 if __name__ == "__main__":

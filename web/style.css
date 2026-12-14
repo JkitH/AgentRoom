@@ -627,7 +627,8 @@ body.native .sp-head { padding-left: 84px; }
 .sp-in.num { min-width: 96px; width: 108px; text-align: right; font-variant-numeric: tabular-nums; }
 .sp-in:focus { border-color: var(--text); }
 .sp-btn { font-size: 12.5px; padding: 6px 12px; border-radius: 9px; background: var(--soft); color: var(--text); white-space: nowrap; }
-.sp-btn:hover { background: var(--line); }
+.sp-btn:hover:not(:disabled) { background: var(--line); }
+.sp-btn:disabled { opacity: .45; cursor: default; }
 .sp-btn.primary-soft { background: var(--text); color: var(--ink); font-weight: 580; }
 .sp-btn.primary-soft:hover { background: #fff; }
 .sp-btn.ghost-danger { background: transparent; color: #fca5a5; border: 1px solid rgba(248, 113, 113, .28); }

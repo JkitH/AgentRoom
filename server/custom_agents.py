@@ -67,6 +67,18 @@ def revision(item):
     return hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
 
 
+def check_test_enabled(entries, draft_agent):
+    if not isinstance(entries, list):
+        raise Conflict("請先修正 config.json，custom_agents 必須是陣列。")
+    key = draft_agent["id"].casefold()
+    for entry in entries:
+        if (isinstance(entry, dict) and isinstance(entry.get("id"), str)
+                and entry["id"].casefold() == key and entry.get("enabled", True) is not True):
+            raise Conflict("這個 Agent 已停用，請先在設定中啟用並儲存，再測試執行。")
+    if not draft_agent["enabled"]:
+        raise Conflict("這份草稿已停用，請在基本設定中啟用後再測試。")
+
+
 def change(entries, key, body, remove=False):
     if not isinstance(entries, list):
         raise Conflict("請先修正 config.json，custom_agents 必須是陣列。")

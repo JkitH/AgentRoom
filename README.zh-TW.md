@@ -20,7 +20,7 @@ AgentRoom 讓 Claude Code、Codex、Antigravity 和 Hermes 在同一個專案裡
 2. 按兩次「新增參數」，依序填入 `-u` 和 [demo_text.py](examples/custom_agents/demo_text.py) 的完整路徑。路徑含空格也放在同一格。選「純文字（text）」。要試 JSON 事件流，改用 [demo_events.py](examples/custom_agents/demo_events.py) 並選「JSON 事件流（jsonl）」。
 3. 切到「測試執行」，輸入測試訊息，選暫存目錄或本機專案。確認畫面上的指令與工作目錄後按「測試執行」。範例先顯示第一段，兩秒後顯示第二段與訊息。儲存前就能停止、重試。選用專案目錄時，CLI 可以操作該處的檔案。測試輸出獨立於聊天室。
 4. 按「儲存 Agent」，返回以「這台 Mac」加入的專案，在輸入框下方選取 CLI 並送出訊息。每輪會逐項傳入參數，將該則訊息以 UTF-8 寫入 stdin。本機專案每次可選一個自訂 CLI。
-5. 在同一份清單編輯、停用、重新啟用或移除 Agent。儲存後立即生效，進行中的對話會用原設定完成。移除後仍保留 CLI、腳本、歷史訊息及當時的顯示名稱。
+5. 在同一份清單編輯、停用、重新啟用或移除 Agent，儲存後立即生效。停用後須重新啟用並儲存，才能開始新的對話或測試。進行中的對話會用原設定完成。移除後仍保留 CLI、腳本、歷史訊息及當時的顯示名稱。
 
 設定存於 `~/Library/Application Support/AgentRoom/config.json` 的 `custom_agents`。手動加入的項目可直接編輯，省略 `enabled` 表示啟用。新項目會自動取得固定 ID。SSH 專案、多人分析、worktree 與自動交接使用內建 agent。
 

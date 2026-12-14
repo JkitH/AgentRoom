@@ -1124,9 +1124,11 @@ function renderSettingsPage() {
         }
       }
       cfgRows += `<div class="sp-subrow">` +
-        `<div class="sp-info"><b>CLI 指令或路徑</b><p class="sp-desc">指定執行的 CLI 名稱或完整路徑（預設 <code>${esc(cfgA.default_bin)}</code>）。</p></div>` +
-        `<div class="sp-ctrl sp-inline"><input class="sp-in mono" data-sp-bin="${esc(a)}" value="${esc(cfgA.bin || "")}" placeholder="${esc(cfgA.default_bin)}">` +
-        `<button type="button" class="sp-btn" data-sp-bin-save="${esc(a)}">套用</button></div></div>`;
+        `<div class="sp-info"><b>CLI 指令或路徑</b><p class="sp-desc">${settingsData.can_edit_cli
+          ? `指定執行的 CLI 名稱或完整路徑（預設 <code>${esc(cfgA.default_bin)}</code>）。`
+          : "請在這台 Mac 的 AgentRoom 視窗或本機網址變更執行檔。"}</p></div>` +
+        `<div class="sp-ctrl sp-inline"><input class="sp-in mono" data-sp-bin="${esc(a)}" value="${esc(cfgA.bin || "")}" placeholder="${esc(cfgA.default_bin)}" ${settingsData.can_edit_cli ? "" : "readonly"}>` +
+        `<button type="button" class="sp-btn" data-sp-bin-save="${esc(a)}" ${settingsData.can_edit_cli ? "" : "disabled"}>套用</button></div></div>`;
     }
     return `<div class="sp-card" id="sp-agent-${esc(a)}" style="--c:${st.color || "#888"}">` +
       `<div class="sp-card-head">` +

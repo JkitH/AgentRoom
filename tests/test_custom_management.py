@@ -186,3 +186,27 @@ class CustomManagement(ProjectService):
             os.kill(child, 0)
         self.assertFalse(Path(cwd).exists())
         self.assertFalse((self.data / "rooms").exists())
+
+    def test_draft_tests_observe_saved_disable_until_reenabled(self):
+        agent = cli("Example", "text", "-c", "print('saved')")
+        self.cfg["custom_agents"] = [agent]  # Legacy, enabled by default.
+        self.configure()
+        row, = self.catalog()["rows"]
+        project = self.api("projects", {"host": "local", "path": str(self.project)})["project"]
+        # Finish this already-admitted test only after the disable has been saved.
+        wait = ("from pathlib import Path\nimport time\nprint('ready', flush=True)\n"
+                "while not Path('finish').exists(): time.sleep(.02)\nprint('finished')")
+        url, _ = self.start_test(dict(agent, args=["-c", wait]), project)
+        try:
+            self.assertIn("ready", self.wait_test(url, partial=True)["output"])
+            row = self.edit(row, enabled=False)
+            for draft in (row["agent"], agent, dict(agent, id="example", enabled=True)):
+                self.assertIn("停用", self.rejected(409, self.start_test, draft))
+        finally:
+            (self.project / "finish").touch()
+        self.assertEqual(self.wait_test(url)["status"], "success")
+        self.edit(row, enabled=True)
+        self.rejected(409, self.start_test, dict(agent, enabled=False))
+        url, _ = self.start_test(dict(agent, args=["-c", "print('draft')"]))
+        self.assertEqual(self.wait_test(url)["output"], "draft\n")
+        self.assertEqual(self.catalog()["rows"][0]["agent"]["args"], agent["args"])

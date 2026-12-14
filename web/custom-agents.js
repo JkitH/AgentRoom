@@ -22,6 +22,7 @@ const customManager = (function manager() {
   }
 
   function render() {
+    if (dialog.open) updateTestButton();
     const section = $("#sp-custom");
     if (!section) return;
     section.innerHTML = `<div class="cli-section-head"><h2>自訂 Agent</h2>
@@ -62,7 +63,7 @@ const customManager = (function manager() {
         <div class="sp-inline"><span class="sp-tag">${agent.output === "text" ? "純文字" : "JSON 事件流"} · ${agent.output}</span>
         <span class="cli-status ${executable.available ? "ok" : "err"}">${executable.available ? "執行檔可用" : esc(executable.hint)}</span>
         <code>${esc(executable.path)}</code></div>
-        <div class="cli-actions"><button class="sp-btn cli-edit">編輯</button><button class="sp-btn cli-try">測試執行</button>
+        <div class="cli-actions"><button class="sp-btn cli-edit">編輯</button><button class="sp-btn cli-try" ${agent.enabled ? "" : 'disabled title="請先啟用 Agent"'}>測試執行</button>
         <button class="sp-btn ghost-danger cli-remove">移除</button></div>`;
       card.querySelector(".cli-edit").onclick = () => openEditor(row, false);
       card.querySelector(".cli-try").onclick = () => openEditor(row, true);
@@ -188,15 +189,26 @@ const customManager = (function manager() {
     if (message) $("#cliError").scrollIntoView({block: "nearest"});
   }
 
+  function updateTestButton() {
+    const saved = data?.rows.find(row => row.agent.id === $("#cliId").value) || original;
+    let hint = "";
+    if (saved?.agent.enabled === false) hint = "這個 Agent 已停用，請先啟用並儲存，再測試執行。";
+    else if (!$("#cliEnabled").checked) hint = "請在基本設定中啟用草稿後再測試。";
+    $("#cliRun").disabled = testing || saving || !!hint;
+    $("#cliTestHint").textContent = hint;
+    $("#cliTestHint").hidden = !hint || testing;
+  }
+
   function setBusy(isTesting, isSaving) {
     testing = isTesting;
     saving = isSaving;
-    for (const id of ["#cliSave", "#cliRun", "#cliClose", "#cliCancel", "#cliSetupTab", "#cliProject", "#cliPrompt"]) {
+    for (const id of ["#cliSave", "#cliClose", "#cliCancel", "#cliSetupTab", "#cliProject", "#cliPrompt"]) {
       $(id).disabled = testing || saving;
     }
     $("#cliTestTab").disabled = saving;
     $("#cliStop").hidden = !testing;
     $("#cliStop").disabled = false;
+    updateTestButton();
   }
 
   function status(state) {
@@ -205,7 +217,10 @@ const customManager = (function manager() {
     $("#cliStatus").className = "cli-status " + (state === "success" ? "ok" : state === "failed" ? "err" : "");
   }
 
-  $("#cliEnabled").onchange = () => { $("#cliEnabledText").textContent = $("#cliEnabled").checked ? "啟用" : "停用"; };
+  $("#cliEnabled").onchange = () => {
+    $("#cliEnabledText").textContent = $("#cliEnabled").checked ? "啟用" : "停用";
+    updateTestButton();
+  };
   $("#cliAddArg").onclick = () => addArg("").focus();
   $("#cliSetupTab").onclick = () => tab(false);
   $("#cliTestTab").onclick = () => tab(true);
