@@ -14,6 +14,12 @@ Install AgentRoom on the Mac you work from. It serves the interface to its own w
 
 For daily use, launch AgentRoom from the Applications folder in your home directory. Closing its window keeps the browser session available. **⌘Q** stops the service. Open the app again and select the same project to return to its conversation.
 
+## Approve a local Claude Code operation
+
+When Claude needs permission, the room shows the command, file path or tool parameters. Expand the card to read a long command, file contents or an edit. **Allow once** approves that request. **Deny** lets Claude continue with the refusal. **Allow for this run** covers subsequent requests in the same execution. A new message, a handoff back to Claude, a stop or a service restart ends that grant, even when the Claude session continues.
+
+Refresh the page or open the project in a second tab to see the same pending request. **Stop** cancels the pending operation. Local single-agent chats and local Claude handoff turns use Claude Code's native approval channel, tested with **2.1.153**. The CLI must support bidirectional stream JSON and the stdio permission callback. Claude evaluates its existing permission rules before asking the room. Parallel analysis, worktrees and SSH use their existing execution modes.
+
 ## Use a custom CLI in a local project
 
 1. Open **設定 → 自訂 Agent → ＋ 新增 Agent** on the Mac running AgentRoom. Enter a display name and `python3` as the executable. Click **檢查** to see the executable AgentRoom found.
@@ -71,7 +77,7 @@ Return to the folder picker and select a folder on the mini. The agents run ther
 - **Multiple Hermes instances.** Start Docker Desktop and click **Recheck**. For an existing container, mount the project directory so Hermes can edit it. AgentRoom can also use an existing `hermes-data` volume with the official image. Each instance keeps its own agent session.
 - **Removing a Hermes instance.** Unbind it in the sidebar, then expand the unbound list. Choose **重新綁定** (Rebind) to use it again, or **永久刪除** (Delete permanently) to keep it out of AgentRoom after rescans and restarts. Its installation, Docker data, and past conversations are preserved.
 - **Disconnecting a Mac mini.** Disconnect the remote Mac from the project picker. Project history, the host’s SSH key authorization, and CLI sign-ins such as Claude Code and Codex are preserved.
-- **Execution permissions.** Codex uses a `workspace-write` sandbox. Claude Code, Antigravity, and the legacy Hermes CLI can run commands without individual approval. Native and Docker Hermes gateways use their instance’s approval settings. Choose projects you trust.
+- **Execution permissions.** Codex uses a `workspace-write` sandbox. Local Claude Code chats surface permission requests in the room. SSH Claude, Antigravity and the legacy Hermes CLI can run commands without individual approval. Native and Docker Hermes gateways use their instance’s approval settings. Choose projects you trust.
 
 ![Hover a sidebar row to switch the model and reasoning effort](docs/images/sidebar-hover.png)
 

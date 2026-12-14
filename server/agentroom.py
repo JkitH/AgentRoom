@@ -13,6 +13,7 @@ Data: ~/Library/Application Support/AgentRoom/
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import mimetypes
@@ -35,10 +36,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from adapters import (ADAPTERS, AGENTS, CLAUDE_MODELS, DEFAULT_EFFORT, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
+from adapters import (ADAPTERS, APPROVAL_DRIVERS, AGENTS, CLAUDE_MODELS, DEFAULT_EFFORT, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
                       TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, hermes_remote_cmd, known_hosts_option, ssh_base)
 from syncstate import fingerprint  # noqa: E402
-from agent_capabilities import GATE_FLAGS, supports
+from agent_capabilities import GATE_FLAGS, approval_capabilities, supports
+from approvals import DecisionError, RunApprovals, summary as approval_summary
 import attachments as att  # noqa: E402
 import antigravity_cli
 import claude_cli
@@ -655,6 +657,8 @@ def agents_payload(project=None) -> dict:
         for key, item in custom.items():
             if item.get("enabled", True):
                 out[key] = {"name": item["name"], "custom": True, "color": "#709DCF", "capabilities": []}
+    for key, item in out.items():
+        item["approval"] = approval_capabilities(key, remote=is_host(project or {}), enabled=item.get("enabled", True))
     return {"order": list(out), "agents": out, "custom_agent_errors": errors + invalid,
             "operations": operations, "project_id": (project or {}).get("id"),
             "hermes_instances": [{**item, **identity("instance:" + item["id"]),
@@ -1300,7 +1304,13 @@ def touch_project(pid: str):
 
 # ------------------------------------------------------------------ live events
 
-SUBS: dict = {}  # pid -> list[queue.Queue]
+class EventSubscription(queue.Queue):
+    def __init__(self):
+        super().__init__(maxsize=5000)
+        self.overflowed = threading.Event()
+
+
+SUBS: dict = {}  # pid -> list[EventSubscription]
 
 # Finished turns, for the Mac app's notifications / Dock badge / menu-bar menu (it polls /api/activity).
 ACTIVITY: list = []
@@ -1334,11 +1344,13 @@ def publish(pid: str, ev: dict):
         try:
             q.put_nowait(ev)
         except queue.Full:
-            pass
+            # End just this stream. EventSource will subscribe again and receive
+            # a fresh authoritative snapshot, including any outstanding approvals.
+            q.overflowed.set()
 
 
-def subscribe(pid: str) -> queue.Queue:
-    q = queue.Queue(maxsize=5000)
+def subscribe(pid: str) -> EventSubscription:
+    q = EventSubscription()
     with LOCK:
         SUBS.setdefault(pid, []).append(q)
     return q
@@ -1487,6 +1499,8 @@ class Turn:
         self.stop_worker = None
         self.stop_deadline = None
         self.finished = threading.Event()
+        self.approvals = None
+        self.receipt_file = None
         self.live_text = ""
         self.tools = []
         self.user_msg = None
@@ -1533,8 +1547,37 @@ class Turn:
         return self.stop_deadline is not None
 
     def snapshot(self):
-        return {**self.identity, "run_id": self.run_id, "analysis": self.parallel, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
+        return {**self.identity, "approvals": self.approvals.snapshot() if self.approvals else [],
+                "approval": approval_capabilities(self.agent, remote=self.host, parallel=self.parallel),
+                "run_id": self.run_id, "analysis": self.parallel, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
+
+    def approval_event(self, kind, record):
+        receipt = {"run_id": self.run_id, "agent": self.agent,
+                   "request_id": self.user_msg["id"], "approvals": [approval_summary(a) for a in self.approvals.snapshot()]}
+        try:
+            path = room(self.pid) / ("approval-" + self.run_id + ".json")
+            # Lock the replacement before publishing it. Recovery can only claim
+            # an unlocked current inode, even when another service shares DATA.
+            tmp = path.with_suffix(".json.tmp")
+            stream = tmp.open("w", encoding="utf-8")
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX)
+                json.dump(receipt, stream, ensure_ascii=False)
+                stream.flush()
+                tmp.replace(path)
+            except BaseException:
+                stream.close()
+                tmp.unlink(missing_ok=True)
+                raise
+            if self.receipt_file:
+                self.receipt_file.close()
+            self.receipt_file = stream
+        except OSError:
+            if kind != "approval_cancelled":
+                raise
+            log(f"turn {self.run_id}: could not update interrupted-run receipt")
+        publish(self.pid, {"type": kind, "run_id": self.run_id, "approval": record})
 
     def emit_text(self, s):
         with LOCK:
@@ -1583,8 +1626,11 @@ class Turn:
             time.sleep(2)
 
     def stop(self):
-        if self.stop_deadline is None:
-            self.stop_deadline = time.monotonic() + STOP_GRACE_SECONDS
+        with LOCK:
+            if self.stop_deadline is None:
+                self.stop_deadline = time.monotonic() + STOP_GRACE_SECONDS
+            if self.approvals:
+                self.approvals.close("cancelled")
         p = self.proc
         if self.remote and (not self.parallel or p is not None):
             cfg = self.remote
@@ -1776,6 +1822,14 @@ class Turn:
             return acc, session, stderr_tail
 
         proc = self.proc
+        capability = approval_capabilities(self.agent, remote=self.host, parallel=self.parallel)
+        driver = APPROVAL_DRIVERS.get(self.agent) if capability["enabled"] else None
+        if driver:
+            with LOCK:
+                self.approvals = RunApprovals(self.pid, self.run_id, self.agent, self.key, self.cwd,
+                                              capability["decisions"], self.approval_event, LOCK)
+                if self.stopped:
+                    self.approvals.close("cancelled")
 
         def feed():
             try:
@@ -1793,7 +1847,6 @@ class Turn:
                 if acc.fatal:
                     self.stop()
 
-        threading.Thread(target=feed, daemon=True).start()
         got_output = threading.Event()
 
         def first_output_guard():
@@ -1807,14 +1860,19 @@ class Turn:
                 except Exception:
                     pass
 
-        threading.Thread(target=first_output_guard, daemon=True).start()
+        if not driver:
+            threading.Thread(target=feed, daemon=True).start()
+            threading.Thread(target=first_output_guard, daemon=True).start()
         raw_log = None
         if cfg.get("debug_raw"):
             d = room(self.pid) / "raw"
             d.mkdir(parents=True, exist_ok=True)
             raw_log = open(d / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.agent}.log", "w", encoding="utf-8")
             raw_log.write("ARGV " + json.dumps(argv[:-1] if stdin_text is None else argv, ensure_ascii=False) + "\n")
-        if self.custom:
+        if driver:
+            driver(proc, prompt, self.approvals, acc, ADAPTERS[self.agent][1],
+                   cfg["first_output_seconds"], lambda: self.stopped, stderr_tail, raw_log)
+        elif self.custom:
             custom_agents.read_output(proc, self.custom["output"], acc, got_output, raw_log,
                                       stderr_tail, lambda: self.stop_deadline)
         else:
@@ -1822,6 +1880,8 @@ class Turn:
             te.start()
             self.read_builtin_stdout(acc, got_output, raw_log)
         proc.wait()
+        if driver and proc.returncode and not self.stopped and not acc.error:
+            acc.error = f"{name} 結束碼 {proc.returncode}"
         handoff_attempted = acc.delegation or acc.handoff_requests or acc.handoff_rejected
         if (self.phase or handoff_attempted) and not self.stopped and not acc.error:
             if self.proc.returncode or not acc.completed:
@@ -1832,7 +1892,7 @@ class Turn:
             operation = "改檔" if self.worktree or self.direct_write else "分析"
             acc.error = f"{AGENTS[self.agent]['name']} 的{operation}提早結束。" + " ".join(stderr_tail[-2:])[-300:]
         got_output.set()  # let the guard thread finish
-        if not self.custom:
+        if not (self.custom or driver):
             te.join(timeout=2)
         if raw_log:
             raw_log.write("STDERR " + "\n".join(stderr_tail) + "\n")
@@ -2018,10 +2078,19 @@ class Turn:
                     following.hops, following.limit = self.hops + 1, self.limit
             if following or self.phase or msg.get("limit_reached"):
                 msg.update(hops=self.hops, limit=self.limit)
+            if self.approvals:
+                self.approvals.close()
+                msg["approvals"] = self.approvals.snapshot()
             msg["run_id"] = self.run_id
             if self.parallel or msg.get("phase") or msg.get("limit_reached"):
                 msg["request_id"] = self.user_msg["id"]
             append_message(self.pid, msg)
+            if self.receipt_file:
+                try:
+                    (room(self.pid) / ("approval-" + self.run_id + ".json")).unlink(missing_ok=True)
+                finally:
+                    self.receipt_file.close()
+                    self.receipt_file = None
             st = state(self.pid)
             # Only keep the session / count the hand-over as delivered if the agent actually got to work.
             worked = not self.parallel and not (acc.error and not acc.activity)
@@ -2835,6 +2904,21 @@ class Handler(BaseHTTPRequestHandler):
                                        # False = Hermes runs on the host but this folder isn't synced there
                                        "hermes_files": True if is_host(pr) else
                                        (map_path(pr["path"], cfg) is not None) if hermes_remote(cfg, pr) else True})
+            if len(rest) == 4 and rest[0] == "runs" and rest[2] == "approvals" and method == "POST":
+                body = self.body_json()
+                if set(body) != {"decision"} or not isinstance(body["decision"], str):
+                    return self.send_json({"error": "請僅提交核准選項"}, 400)
+                try:
+                    with LOCK:
+                        turn = RUNNING.get(rest[1])
+                        if not turn or turn.pid != pid:
+                            raise DecisionError("找不到這次執行", 404)
+                        if turn.stopped or not turn.approvals or not turn.proc or turn.proc.poll() is not None:
+                            raise DecisionError("本輪核准已失效")
+                        turn.approvals.decide(rest[3], body["decision"])
+                except DecisionError as exc:
+                    return self.send_json({"error": str(exc)}, exc.status)
+                return self.send_json({"ok": True})
             if rest == ["repository"] and method in ("GET", "POST"):
                 try:
                     return self.send_json(review_op(pr, "init" if method == "POST" else "repo"))
@@ -3096,7 +3180,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(b"retry: 2000\n\n")
             self.wfile.flush()
-            while True:
+            while not q.overflowed.is_set():
                 try:
                     ev = q.get(timeout=15)
                     data = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
@@ -3302,6 +3386,31 @@ def shutdown(signum, frame):
     os._exit(0)
 
 
+def recover_interrupted_approvals():
+    for project in projects():
+        pid = project["id"]
+        for path in room(pid).glob("approval-*.json"):
+            try:
+                with path.open(encoding="utf-8") as stream:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if not os.path.samestat(os.fstat(stream.fileno()), path.stat()):
+                        continue  # the writer published a newer locked snapshot
+                    receipt = json.load(stream)
+                    rid = receipt["run_id"]
+                    if not any(m.get("run_id") == rid for m in messages(pid)):
+                        for a in receipt["approvals"]:
+                            if a["status"] in ("pending", "responding"):
+                                a["status"] = "expired"
+                        receipt.pop("owner", None)  # legacy PID-only receipt
+                        append_message(pid, {**receipt, "id": "m_" + rid, "ts": now_ms(),
+                                             "role": "agent", "text": "", "error": "服務在本輪結束前中斷，待核准請求已失效。"})
+                    path.unlink()
+            except (BlockingIOError, FileNotFoundError):
+                continue  # active owner, or another service already recovered it
+            except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+                log(f"could not recover {path.name}: {type(exc).__name__}")
+
+
 def main():
     DATA.mkdir(parents=True, exist_ok=True)
     try:
@@ -3318,6 +3427,7 @@ def main():
     threading.Thread(target=status_loop, daemon=True).start()
     start_preview_server()
     srv = QuietServer((HOST, PORT), Handler)
+    recover_interrupted_approvals()
     srv.daemon_threads = True
     log(f"AgentRoom listening on http://{HOST}:{PORT}  data={DATA}")
     srv.serve_forever()
