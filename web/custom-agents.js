@@ -1,0 +1,276 @@
+"use strict";
+
+const customManager = (function manager() {
+  const dialog = $("#cliEditor");
+  const base = "/custom-agents";
+  let data, loadError = "", generation = 0;
+  let original, testId, testing = false, saving = false, formSession = 0;
+
+  async function refresh() {
+    const request = ++generation;
+    try {
+      const result = await api(base);
+      if (request !== generation) return;
+      data = result;
+      loadError = "";
+    } catch (e) {
+      if (request !== generation) return;
+      data = null;
+      loadError = e.message;
+    }
+    render();
+  }
+
+  function render() {
+    const section = $("#sp-custom");
+    if (!section) return;
+    section.innerHTML = `<div class="cli-section-head"><h2>自訂 Agent</h2>
+      <button id="cliAdd" class="sp-btn primary-soft" ${data ? "" : "disabled"}>＋ 新增 Agent</button></div>
+      <p class="sp-lead">連接這台 Mac 上已有的 CLI，在本機專案中單獨對話。</p>`;
+    if (!data) {
+      section.insertAdjacentHTML("beforeend", `<div class="sp-card">${esc(loadError || "讀取設定中…")}</div>`);
+      return;
+    }
+    $("#cliAdd").onclick = () => openEditor(null, false);
+    for (const error of data.errors) {
+      section.insertAdjacentHTML("beforeend", `<div class="sp-warn">${esc(error)}。請修正 config.json 後重新開啟設定。</div>`);
+    }
+    for (const run of data.running) {
+      const block = document.createElement("div");
+      block.className = "sp-inline";
+      block.innerHTML = `<span class="no-i18n">${esc(run.name)}</span> · 測試中 <button class="sp-btn">停止測試</button>`;
+      block.querySelector("button").onclick = async () => {
+        try {
+          await api(`${base}/tests/${run.id}`, {method: "DELETE"});
+          toast("已要求停止測試");
+        } catch (e) { toast(e.message); }
+        await refresh();
+      };
+      section.append(block);
+    }
+    if (!data.rows.length) {
+      section.insertAdjacentHTML("beforeend", `<div class="sp-card sp-empty">還沒有自訂 Agent。按「＋ 新增 Agent」，接入第一個 CLI。</div>`);
+    }
+    for (const row of data.rows) {
+      const {agent, executable} = row;
+      const card = document.createElement("div");
+      card.className = "sp-card cli-card";
+      card.innerHTML = `<div class="sp-card-head"><div class="sp-agent-id"><i class="ag-dot ${executable.available ? "ok" : "bad"}"></i>
+        <div><h3 class="no-i18n">${esc(agent.name)}</h3><code>${esc(agent.command)}</code></div></div>
+        <label class="cli-toggle">${agent.enabled ? "已啟用" : "已停用"}
+        <span class="sp-switch"><input type="checkbox" aria-label="啟用 Agent" ${agent.enabled ? "checked" : ""}><span></span></span></label></div>
+        <div class="sp-inline"><span class="sp-tag">${agent.output === "text" ? "純文字" : "JSON 事件流"} · ${agent.output}</span>
+        <span class="cli-status ${executable.available ? "ok" : "err"}">${executable.available ? "執行檔可用" : esc(executable.hint)}</span>
+        <code>${esc(executable.path)}</code></div>
+        <div class="cli-actions"><button class="sp-btn cli-edit">編輯</button><button class="sp-btn cli-try">測試執行</button>
+        <button class="sp-btn ghost-danger cli-remove">移除</button></div>`;
+      card.querySelector(".cli-edit").onclick = () => openEditor(row, false);
+      card.querySelector(".cli-try").onclick = () => openEditor(row, true);
+      card.querySelector("input").onchange = async e => {
+        const enabled = e.target.checked;
+        e.target.disabled = true;
+        try {
+          await change(row, {...agent, enabled});
+          toast(enabled ? "已啟用 Agent" : "已停用 Agent");
+        } catch (err) { toast(err.message); await refresh(); }
+      };
+      card.querySelector(".cli-remove").onclick = async () => {
+        if (!confirm(`從 AgentRoom 移除「${agent.name}」？歷史對話、當時的名稱和電腦上的檔案都會保留。`)) return;
+        try {
+          await change(row, null);
+          toast("已移除 Agent");
+        } catch (e) { toast(e.message); await refresh(); }
+      };
+      section.append(card);
+    }
+  }
+
+  async function change(row, agent) {
+    const endpoint = base + "/entries" + (row ? "/" + encodeURIComponent(row.agent.id) : "");
+    const result = await api(endpoint, {method: agent ? "POST" : "DELETE", body: {agent, revision: row?.revision}});
+    ++generation;
+    data = result;
+    render();
+    await loadAgents(false);
+  }
+
+  const uuid = () => crypto.randomUUID().replace(/-/g, "");
+  function openEditor(row, testTab) {
+    ++formSession;
+    original = row;
+    const agent = row?.agent || {id: "cli-" + uuid().slice(0, 12), enabled: true, name: "", command: "", args: [], output: "text"};
+    $("#cliTitle").textContent = row ? "編輯 Agent" : "新增 Agent";
+    $("#cliId").value = agent.id;
+    $("#cliName").value = agent.name;
+    $("#cliCommand").value = agent.command;
+    $("#cliFormat").value = agent.output;
+    $("#cliEnabled").checked = agent.enabled;
+    $("#cliEnabled").onchange();
+    $("#cliArgs").replaceChildren();
+    for (const arg of agent.args) addArg(arg);
+    $("#cliFound").replaceChildren();
+    if (row) showCheck(row.executable);
+    $("#cliProject").innerHTML = '<option value="">暫存測試目錄</option>' + data.projects.map(p =>
+      `<option class="no-i18n" value="${esc(p.id)}">${esc(p.name)} · ${esc(p.path)}</option>`).join("");
+    $("#cliPrompt").value = I18N.t("你好，這是測試訊息。");
+    $("#cliStatus").textContent = "";
+    $("#cliOutput").textContent = "";
+    showError("");
+    testId = uuid();
+    setBusy(false, false);
+    tab(testTab);
+    dialog.showModal();
+    (testTab ? $("#cliPrompt") : $("#cliName")).focus();
+  }
+
+  function tab(testTab) {
+    $("#cliSetup").hidden = testTab;
+    $("#cliTest").hidden = !testTab;
+    for (const [id, active] of [["#cliSetupTab", !testTab], ["#cliTestTab", testTab]]) {
+      $(id).classList.toggle("on", active);
+      $(id).setAttribute("aria-pressed", active);
+    }
+    dialog.querySelector(".cli-scroll").scrollTop = 0;
+    preview();
+  }
+
+  function addArg(value) {
+    const row = document.createElement("div");
+    row.className = "cli-line";
+    row.innerHTML = `<textarea class="sp-in mono" rows="1" aria-label="執行參數"></textarea><button class="sp-btn" aria-label="上移參數">↑</button>
+      <button class="sp-btn" aria-label="下移參數">↓</button><button class="sp-btn" aria-label="移除參數">×</button>`;
+    row.firstChild.defaultValue = value;
+    const [up, down, remove] = row.querySelectorAll("button");
+    up.onclick = () => { if (row.previousElementSibling) row.previousElementSibling.before(row); };
+    down.onclick = () => { if (row.nextElementSibling) row.nextElementSibling.after(row); };
+    remove.onclick = () => row.remove();
+    $("#cliArgs").append(row);
+    return row.firstChild;
+  }
+
+  function draft() {
+    return {id: $("#cliId").value, name: $("#cliName").value, command: $("#cliCommand").value,
+      // Textareas normalize line endings. An untouched legacy argument keeps its exact bytes.
+      args: Array.from($("#cliArgs").querySelectorAll("textarea"), el =>
+        el.value === el.defaultValue.replace(/\r\n?/g, "\n") ? el.defaultValue : el.value),
+      output: $("#cliFormat").value, enabled: $("#cliEnabled").checked};
+  }
+
+  function validatedDraft() {
+    for (const [id, message] of [["#cliName", "請填入顯示名稱。"], ["#cliCommand", "請填入執行檔名稱或完整路徑。"]]) {
+      if (!$(id).value.trim()) {
+        tab(false);
+        $(id).focus();
+        throw new Error(message);
+      }
+    }
+    return draft();
+  }
+
+  function preview() {
+    const agent = draft();
+    // Quote for display only. The API receives the original argv array.
+    const quoteArg = s => /^[a-zA-Z0-9_./:=+-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'";
+    $("#cliPreview").textContent = agent.command ? [agent.command, ...agent.args].map(quoteArg).join(" ") : "—";
+    const project = data?.projects.find(p => p.id === $("#cliProject").value);
+    $("#cliCwd").textContent = project?.path || (data?.temp_prefix || "") + testId;
+  }
+
+  function showCheck(result) {
+    const feedback = $("#cliFound");
+    feedback.className = "cli-status " + (result.available ? "ok" : "err");
+    feedback.innerHTML = `${result.available ? "已找到執行檔" : esc(result.hint)} <code>${esc(result.path)}</code>`;
+  }
+
+  function showError(message) {
+    $("#cliError").textContent = message;
+    $("#cliError").hidden = !message;
+    if (message) $("#cliError").scrollIntoView({block: "nearest"});
+  }
+
+  function setBusy(isTesting, isSaving) {
+    testing = isTesting;
+    saving = isSaving;
+    for (const id of ["#cliSave", "#cliRun", "#cliClose", "#cliCancel", "#cliSetupTab", "#cliProject", "#cliPrompt"]) {
+      $(id).disabled = testing || saving;
+    }
+    $("#cliTestTab").disabled = saving;
+    $("#cliStop").hidden = !testing;
+    $("#cliStop").disabled = false;
+  }
+
+  function status(state) {
+    const label = {running: "測試中…", stopping: "正在停止…", stopped: "已停止", success: "測試成功", failed: "測試失敗"};
+    $("#cliStatus").textContent = label[state];
+    $("#cliStatus").className = "cli-status " + (state === "success" ? "ok" : state === "failed" ? "err" : "");
+  }
+
+  $("#cliEnabled").onchange = () => { $("#cliEnabledText").textContent = $("#cliEnabled").checked ? "啟用" : "停用"; };
+  $("#cliAddArg").onclick = () => addArg("").focus();
+  $("#cliSetupTab").onclick = () => tab(false);
+  $("#cliTestTab").onclick = () => tab(true);
+  $("#cliProject").onchange = preview;
+  $("#cliCommand").oninput = () => $("#cliFound").replaceChildren();
+  $("#cliCheck").onclick = async () => {
+    const command = $("#cliCommand").value, session = formSession;
+    try {
+      const result = await api(base + "/check", {method: "POST", body: {command}});
+      if (session === formSession && $("#cliCommand").value === command) showCheck(result);
+    } catch (e) { if (session === formSession) showError(e.message); }
+  };
+
+  $("#cliSave").onclick = async () => {
+    showError("");
+    try {
+      const agent = validatedDraft();
+      setBusy(false, true);
+      await change(original, agent);
+      dialog.close();
+      toast("已儲存 Agent");
+    } catch (e) { showError(e.message); await refresh(); }
+    finally { setBusy(false, false); }
+  };
+
+  $("#cliRun").onclick = async () => {
+    showError("");
+    let agent;
+    try { agent = validatedDraft(); }
+    catch (e) { showError(e.message); return; }
+    if (!$("#cliPrompt").value.trim()) { showError("請先填入測試訊息。"); $("#cliPrompt").focus(); return; }
+    const endpoint = base + "/tests";
+    setBusy(true, false);
+    $("#cliStop").disabled = true;
+    $("#cliOutput").replaceChildren();
+    status("running");
+    try {
+      let result = await api(endpoint, {method: "POST", body: {
+        agent, text: $("#cliPrompt").value, project_id: $("#cliProject").value || null, test_id: testId, cwd: $("#cliCwd").textContent,
+      }});
+      $("#cliStop").disabled = false;
+      while (true) {
+        if (result.output) $("#cliOutput").append(document.createTextNode(result.output));
+        status(result.status);
+        if (!["running", "stopping"].includes(result.status)) break;
+        await new Promise(resolve => setTimeout(resolve, 125));
+        result = await api(`${endpoint}/${testId}?offset=${result.offset}`);
+      }
+      if (result.error) showError(result.error);
+    } catch (e) { status("failed"); showError(e.message); }
+    finally {
+      setBusy(false, false);
+      testId = uuid();
+      preview();
+      await refresh();
+    }
+  };
+  $("#cliStop").onclick = async () => {
+    $("#cliStop").disabled = true;
+    try {
+      await api(`${base}/tests/${testId}`, {method: "DELETE"});
+      if (testing) status("stopping");
+    } catch (e) { showError(e.message); $("#cliStop").disabled = false; }
+  };
+  dialog.oncancel = e => { if (testing || saving) e.preventDefault(); };
+  $("#cliClose").onclick = $("#cliCancel").onclick = () => dialog.close();
+  return {refresh, render};
+})();

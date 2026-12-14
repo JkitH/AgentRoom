@@ -268,7 +268,7 @@ const handoffPhase = {nickname_call: "已點名交接", nickname_work: "接手�
 function agentMsgHTML(m) {
   const meta = [handoffPhase[m.phase], m.profile ? profileName(m.profile) : "", prettyModel(m.model), hhmm(m.ts), m.ms ? dur(m.ms) : ""].filter(Boolean).join(" · ");
   return `<div class="m agent" style="--c:${color(m.agent)}">
-    <div class="who"><i></i><b>${esc(speaker(m))}</b><span>${esc(meta)}</span></div>
+    <div class="who"><i></i><b class="no-i18n">${esc(speaker(m))}</b><span>${esc(meta)}</span></div>
     ${toolsHTML(m.tools, false)}
     ${m.assignment ? `<details class="assignment"><summary>委派內容</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
     <div class="body">${md(m.text)}</div>
@@ -379,7 +379,8 @@ function render() {
       // one relay marker per hand-over: the message that brings in another agent (or another Hermes agent) says so
       const who = m.agents ? m.agents.map(a => m.participant_names?.[a] || aname(a)).join(" + ") + (m.worktrees ? " · 獨立改檔" : m.direct_writer ? " · " + aname(m.direct_writer) + " 改檔" : " · 唯讀分析") : speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
       const to = m.agents ? (m.worktrees ? "worktrees" : "analysis") : m.agent + "|" + (m.instance || "") + "|" + (m.profile || "");
-      const label = m.agents ? esc(who) : lastTo === null ? `→ ${esc(who)}` : lastTo !== to ? `改由 <b>${esc(who)}</b> 接手` : "";
+      const name = m.instance_name ? `<span class="no-i18n">${esc(who)}</span>` : esc(who);
+      const label = m.agents ? esc(who) : lastTo === null ? `→ ${name}` : lastTo !== to ? `改由 <b>${name}</b> 接手` : "";
       lastTo = to;
       h += `<div class="m user${label ? " turn" : ""}" style="--c:${color(m.agent)}">${label ? `<div class="to">${label}</div>` : ""}${filesHTML(m.files)}${m.text ? `<div class="bubble">${bubbleText(m.text)}</div>` : ""}</div>`;
       if (m.agents) {
@@ -411,7 +412,7 @@ function bubbleText(t) {
 
 function liveHTML(r) {
   return `<div class="m agent live" id="live-${esc(r.run_id)}" style="--c:${color(r.agent)}">
-    <div class="who"><i></i><b>${esc(speaker(r))}</b><span class="elapsed"></span>
+    <div class="who"><i></i><b class="no-i18n">${esc(speaker(r))}</b><span class="elapsed"></span>
     ${r.analysis ? `<button type="button" class="stop-reply" data-stop="${esc(r.run_id)}">停止 ${esc(speaker(r))}</button>` : ""}</div>
     <div class="live-tools"></div><div class="body"></div>
   </div>`;
@@ -475,7 +476,8 @@ function renderSwitch() {
     if (i < 9) tip = (tip ? tip + "\n" : "") + `⌘${i + 1}`;
     const on = paired ? participants.includes(a) : a === selected;
     const disabled = paired && !eligible(paired === "analysis" ? "analysis" : "worktree").includes(a);
-    return `<button type="button" class="pill${on ? " on" : ""}${note ? " warn" : ""}" aria-pressed="${on}" ${disabled ? "disabled" : ""} data-a="${a}" style="--c:${color(a)}" title="${esc(tip)}"><i></i>${esc(aname(a))}${note}</button>`;
+    const name = AG[a].custom ? `<span class="no-i18n">${esc(aname(a))}</span>` : esc(aname(a));
+    return `<button type="button" class="pill${on ? " on" : ""}${note ? " warn" : ""}" aria-pressed="${on}" ${disabled ? "disabled" : ""} data-a="${a}" style="--c:${color(a)}" title="${esc(tip)}"><i></i>${name}${note}</button>`;
   }).join("");
   if (hasGroup("analysis") || paired === "analysis") {
     sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill pair-toggle" aria-pressed="${paired === "analysis"}" title="選取兩到四位，各自串流回覆">多人唯讀分析</button>`);
@@ -993,6 +995,7 @@ async function openSettings(focusId) {
   document.body.classList.remove("drawer");
   const page = $("#settingsPage");
   page.hidden = false;
+  customManager.refresh();
   if (!settingsData) {
     page.querySelector(".sp-body").innerHTML = `<div class="sp-loading">讀取設定中…</div>`;
   } else {
@@ -1069,13 +1072,15 @@ function renderSettingsPage() {
   const body = page.querySelector(".sp-body");
   const sections = [
     ["sp-agents", "Agent 與模型配置"],
+    ["sp-custom", "自訂 Agent"],
     ["sp-hermes", "Hermes 實例與暱稱"],
     ["sp-machines", "機器與遠端連線"],
     ["sp-behavior", "對話與執行行為"],
     ["sp-system", "介面與除錯"],
   ];
-  nav.innerHTML = sections.map(([id, title], i) =>
-    `<button type="button" class="sp-nav-btn${i === 0 ? " on" : ""}" data-sp-jump="${id}">${esc(title)}</button>`
+  const activeSection = nav.querySelector(".on")?.dataset.spJump || "sp-agents";
+  nav.innerHTML = sections.map(([id, title]) =>
+    `<button type="button" class="sp-nav-btn${id === activeSection ? " on" : ""}" data-sp-jump="${id}">${esc(title)}</button>`
   ).join("");
 
   const agHTML = Object.keys(settingsData.agents).map((a) => {
@@ -1261,12 +1266,14 @@ function renderSettingsPage() {
 
   body.innerHTML =
     `<section class="sp-sec" id="sp-agents"><h2>Agent 開關與模型配置</h2><p class="sp-lead">決定哪些 agent 出現在房間裡，並配置各端執行的模型、推理強度與 CLI 路徑。</p>${agHTML}</section>` +
+    `<section class="sp-sec" id="sp-custom"></section>` +
     `<section class="sp-sec" id="sp-hermes"><h2>Hermes 實例與暱稱</h2><p class="sp-lead">管理原生、Docker 與遠端主機上的 Hermes 身分、<code>@暱稱</code> 點名與綁定狀態。</p>${hermesHTML}</section>` +
     `<section class="sp-sec" id="sp-machines"><h2>機器與遠端連線</h2><p class="sp-lead">設定本機與遠端主機的顯示名稱、SSH 連線配對與同步資料夾路徑對照。</p>${machinesHTML}</section>` +
     `<section class="sp-sec" id="sp-behavior"><h2>對話與執行行為</h2><p class="sp-lead">調整無輸出逾時保護、遠端同步等待時間與跨 agent 交接的記憶字數限制。</p>${behaviorHTML}</section>` +
     `<section class="sp-sec" id="sp-system"><h2>介面與除錯</h2><p class="sp-lead">個人化顯示語言、預覽自動刷新與除錯紀錄開關。</p>${systemHTML}</section>`;
 
   // Wire navigation
+  customManager.render();
   nav.querySelectorAll("[data-sp-jump]").forEach((b) => {
     b.onclick = () => {
       nav.querySelectorAll("[data-sp-jump]").forEach((x) => x.classList.toggle("on", x === b));
@@ -1415,6 +1422,7 @@ $("#settingsPage .sp-back").onclick = closeSettings;
 $("#settingsPage .sp-x").onclick = closeSettings;
 $("#settingsPage .sp-recheck").onclick = async () => {
   toast("檢查中…");
+  customManager.refresh();
   const ok = await loadAgents(true);
   if (ok) {
     try { settingsData = await api("/settings"); } catch (e) {}
@@ -2162,6 +2170,9 @@ function connect(id) {
     if (ev.type === "sync") {
       reviewCache.clear();
       msgs = ev.messages; runs = ev.runs; render();
+    } else if (ev.type === "agents_changed") {
+      loadAgents(false);
+      if (!$("#settingsPage").hidden) customManager.refresh();
     } else if (ev.type === "review") {
       reviewCache.set(ev.review.id, {review: ev.review});
       render();
@@ -2521,7 +2532,7 @@ document.addEventListener("pointerdown", (e) => {
 });
 window.addEventListener("resize", () => { closeModelMenu(); closeAgentPopover(); });
 document.addEventListener("keydown", (e) => {
-  if (locationBox.open) return;
+  if (locationBox.open || $("#cliEditor").open) return;
   if (menuState) {
     if (e.key === "Escape") { e.preventDefault(); closeModelMenu(true); return; }
     if (e.key === "ArrowDown") { e.preventDefault(); setMenuActive(menuState.idx + 1); return; }
