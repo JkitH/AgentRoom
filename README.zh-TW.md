@@ -16,41 +16,20 @@ AgentRoom 讓 Claude Code、Codex、Antigravity 和 Hermes 在同一個專案裡
 
 ## 在本機專案使用自訂 CLI
 
-用 Mac 上現有的 `python3` 就能試跑兩種串流格式。打開 `~/Library/Application Support/AgentRoom/config.json`，把以下兩筆項目加到最外層的 `custom_agents` 陣列。如果原本沒有這個欄位，就把它加在既有設定旁。在這份 README 所在的資料夾執行 `pwd`，用顯示的路徑取代範例裡的兩處 `/path/to/AgentRoom`。
+1. 在執行 AgentRoom 的 Mac 開啟 **設定 → 自訂 Agent → ＋ 新增 Agent**。輸入顯示名稱，執行檔填 `python3`，按「檢查」查看找到的位置。
+2. 按兩次「新增參數」，依序填入 `-u` 和 [demo_text.py](examples/custom_agents/demo_text.py) 的完整路徑。路徑含空格也放在同一格。選「純文字（text）」。要試 JSON 事件流，改用 [demo_events.py](examples/custom_agents/demo_events.py) 並選「JSON 事件流（jsonl）」。
+3. 切到「測試執行」，輸入測試訊息，選暫存目錄或本機專案。確認畫面上的指令與工作目錄後按「測試執行」。範例先顯示第一段，兩秒後顯示第二段與訊息。儲存前就能停止、重試。選用專案目錄時，CLI 可以操作該處的檔案。測試輸出獨立於聊天室。
+4. 按「儲存 Agent」，返回以「這台 Mac」加入的專案，在輸入框下方選取 CLI 並送出訊息。每輪會逐項傳入參數，將該則訊息以 UTF-8 寫入 stdin。本機專案每次可選一個自訂 CLI。
+5. 在同一份清單編輯、停用、重新啟用或移除 Agent，儲存後立即生效。停用後須重新啟用並儲存，才能開始新的對話或測試。進行中的對話會用原設定完成。移除後仍保留 CLI、腳本、歷史訊息及當時的顯示名稱。
 
-```json
-{
-  "custom_agents": [
-    {
-      "id": "demo-text",
-      "name": "Python 純文字",
-      "command": "python3",
-      "args": ["-u", "/path/to/AgentRoom/examples/custom_agents/demo_text.py"],
-      "output": "text"
-    },
-    {
-      "id": "demo-events",
-      "name": "Python 事件流",
-      "command": "python3",
-      "args": ["-u", "/path/to/AgentRoom/examples/custom_agents/demo_events.py"],
-      "output": "jsonl"
-    }
-  ]
-}
-```
-
-1. **重啟並選取 CLI。** 按 **⌘Q** 結束 AgentRoom，重開 App，進入透過「這台 Mac」加入的專案。在輸入框下方選「Python 純文字」。
-2. **試跑兩種格式。** 送出 `你好 "$HOME"`。畫面會先顯示專案路徑與第一段，兩秒後顯示第二段並印出原訊息，其中的 `$HOME` 也會原樣保留。改選「Python 事件流」再送一則，就能看到同樣的內容以 JSON 事件逐段顯示。
-3. **停止後再送。** 看到第一段後按「停止」，AgentRoom 會送出 `SIGTERM`，讓 CLI 收尾。三秒後仍在同一群組內執行的程序會被強制終止。畫面標記「已中止」後，就能送出下一則。重新整理頁面後，每則回覆仍會顯示當時選取的 CLI 名稱。
-
-要接入自己的 CLI，在清單加入一筆有獨立 `id` 的設定並重啟即可。側欄會指出設定有誤的項目，包括重複 ID 或占用 `gemini` 等內建 ID。每則訊息會在專案目錄啟動選定的指令，逐項傳入 `args`，把本輪 prompt 以 UTF-8 寫入 stdin 後關閉。含空格的路徑放在同一個參數字串即可。本機專案每輪可選用一個自訂 CLI。SSH 專案、多人分析、worktree 與自動交接使用內建 agent。
+設定存於 `~/Library/Application Support/AgentRoom/config.json` 的 `custom_agents`。手動加入的項目可直接編輯，省略 `enabled` 表示啟用。新項目會自動取得固定 ID。SSH 專案、多人分析、worktree 與自動交接使用內建 agent。
 
 | 輸出格式 | CLI 的寫法 |
 | --- | --- |
 | `text` | 將回答寫到 stdout，每段寫完就 flush，讓聊天室立即顯示。完成後以退出碼 0 結束。[純文字腳本](examples/custom_agents/demo_text.py) |
 | `jsonl` | 每行寫一個 JSON 物件。以 `{"type":"delta","text":"你好"}` 追加文字，最後送出 `{"type":"done"}` 並以退出碼 0 結束。失敗時送出 `{"type":"error","message":"原因"}`，診斷資訊寫入 stderr。[事件流腳本](examples/custom_agents/demo_events.py) |
 
-若 `config.json` 有 JSON 語法錯誤，AgentRoom 會保留原檔，並在側欄顯示出錯的行與欄。修正該處後再重啟 AgentRoom。若 CLI 在對話中執行失敗，聊天室會在回覆下方顯示原因，以及 CLI 寫到 stderr 的診斷資訊。即使背景子程序仍開著輸出管線，也能繼續送出下一則訊息。
+若 `config.json` 有 JSON 語法錯誤，AgentRoom 會保留原檔，並在側欄顯示出錯的行與欄。修正該處後再開啟設定。若 CLI 在對話中執行失敗，聊天室會在回覆下方顯示原因，以及 CLI 寫到 stderr 的診斷資訊。即使背景子程序仍開著輸出管線，也能繼續送出下一則訊息。
 
 ## 讓 Claude 派工給 Codex
 

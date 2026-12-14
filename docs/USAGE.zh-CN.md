@@ -53,7 +53,15 @@
 
 ### 在本机聊天室使用自定义 CLI
 
-在 AgentRoom 源码目录执行 `pwd`，用结果替换下列两处 `/absolute/path`。将 `custom_agents` 合并到 `~/Library/Application Support/AgentRoom/config.json` 的最外层，保留原有设置。
+在这台 Mac 打开「设置 → 自定义 Agent」。点「＋ 新增 Agent」，输入名称与可执行文件。点「检查」可看到找到的路径与执行权限。内置 Agent 的 CLI 可执行文件也只能从这台 Mac 的 App 或本机地址更改。可以直接填入 `python3` 等命令名称，也可以粘贴完整路径。
+
+每个参数各占一格。例如先填 `-u`，再填下方示例脚本的完整路径。用箭头调整顺序，点 × 删除。选择与脚本对应的输出格式，切到「测试运行」，输入消息并选择工作目录。临时目录会在测试后清理。工作目录决定 CLI 的起始位置。选择临时目录时，CLI 仍使用当前账号的文件权限。检查命令及目录后点「测试运行」，即可查看实时输出、停止或重试。结果独立于聊天记录。
+
+点「保存 Agent」后即可在本机聊天室选用。列表支持改名、修改参数、停用或重新启用。已停用的 Agent 须重新启用并保存，才能再次开始聊天或测试。运行中的工作会用启动时的设置完成。确认移除后，原始脚本、历史消息及当时使用的名称都会保留。
+
+[新增表单](images/custom-cli-add.png) · [管理列表](images/custom-cli-management.png) · [测试运行界面](images/custom-cli-test.png)
+
+也可以在 `~/Library/Application Support/AgentRoom/config.json` 的 `custom_agents` 查看同一份设置。省略 `enabled` 表示启用，已创建的 ID 固定。请将下列路径换成自己电脑上的实际位置。
 
 ```json
 {
@@ -63,7 +71,8 @@
       "name": "Python 纯文本",
       "command": "python3",
       "args": ["-u", "/absolute/path/examples/custom_agents/demo_text.py"],
-      "output": "text"
+      "output": "text",
+      "enabled": true
     },
     {
       "id": "demo-events",
@@ -76,9 +85,7 @@
 }
 ```
 
-按 ⌘Q 退出 AgentRoom，再打开 App。进入以「这台 Mac」加入的项目，在输入框下选择「Python 纯文本」或「Python 事件流」并发送消息。两个脚本都会先显示工作目录与第一段，两秒后显示第二段与收到的消息。要练习停止，可在脚本路径后加上一个参数 `"10"`，重启后就有十秒可按停止。
-
-新增 CLI 时，复制一个条目并换成自己的名称、命令、参数与输出格式。每个 `id` 以英文字母或数字开头，可包含英文字母、数字、点、下划线与连字符，忽略大小写后须唯一。内置 ID 为 `claude`、`hermes`、`gemini`、`codex`。侧栏会指出无效条目的索引、ID 与原因。
+两个示例都会先显示工作目录与第一段，两秒后显示第二段与测试消息。在脚本路径后加上第三个参数 `10`，就有十秒可以尝试停止。
 
 每条消息会在当前项目目录启动选定的 CLI 一次。文本消息原样以 UTF-8 写入 stdin，写完即关闭，有附件时会附上附件说明。每个参数直接传递，含空格的路径也只需一个字符串。输出第一段后请 flush，让聊天室立即显示。
 

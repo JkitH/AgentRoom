@@ -25,6 +25,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -84,9 +85,6 @@ DEFAULT_CONFIG = {
 
 EXTRA_PATH = [str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin",
               "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-
-CUSTOM_AGENTS = {}  # loaded once at service startup
-CUSTOM_AGENT_ERRORS = []
 
 LOCK = threading.RLock()
 
@@ -202,7 +200,7 @@ INT_BOUNDS = {
 }
 
 
-def settings_payload() -> dict:
+def settings_payload(can_edit_cli: bool) -> dict:
     cfg = load_config()
     agents = {}
     for a in ORDER:
@@ -221,6 +219,7 @@ def settings_payload() -> dict:
             agents[a]["remote"] = ac.get("remote") or ""
     return {
         "agents": agents,
+        "can_edit_cli": can_edit_cli,
         "names": {"laptop": LN(), "host": HN()},
         "general": {
             "first_output_seconds": int(cfg.get("first_output_seconds", 120)),
@@ -236,7 +235,7 @@ def settings_payload() -> dict:
     }
 
 
-def save_settings(b: dict, project=None) -> dict:
+def save_settings(b: dict, project, *, can_edit_cli: bool) -> dict:
     if not isinstance(b, dict):
         raise ValueError("設定格式錯誤")
     refresh_claude = False
@@ -350,7 +349,7 @@ def save_settings(b: dict, project=None) -> dict:
         threading.Thread(target=check_agents, daemon=True).start()
     elif refresh_claude:
         threading.Thread(target=refresh_local_claude, daemon=True).start()
-    return {"settings": settings_payload(), "agents": agents_payload(project)}
+    return {"settings": settings_payload(can_edit_cli), "agents": agents_payload(project)}
 
 
 def agent_status_at(agent, host):
@@ -651,10 +650,12 @@ def agents_payload(project=None) -> dict:
                           else REMOTE_HERMES.get("default_model", "")) if h else local["model"])
     candidates = [*ORDER, *("hermes:" + key for key in LOCAL_HERMES)]
     operations = {op: [a for a in candidates if not operation_error(cfg, project or {}, a, op)] for op in GATE_FLAGS}
+    custom, invalid = custom_agents.registry(cfg["custom_agents"])
     if is_local(project):
-        for key, item in CUSTOM_AGENTS.items():
-            out[key] = {"name": item["name"], "custom": True, "color": "#709DCF", "capabilities": []}
-    return {"order": list(out), "agents": out, "custom_agent_errors": errors + CUSTOM_AGENT_ERRORS,
+        for key, item in custom.items():
+            if item.get("enabled", True):
+                out[key] = {"name": item["name"], "custom": True, "color": "#709DCF", "capabilities": []}
+    return {"order": list(out), "agents": out, "custom_agent_errors": errors + invalid,
             "operations": operations, "project_id": (project or {}).get("id"),
             "hermes_instances": [{**item, **identity("instance:" + item["id"]),
             "model": LOCAL_ROUTES.get("instance:" + item["id"], {}).get("model", "")} for item in hermes_instances.public(LOCAL_HERMES)
@@ -1461,7 +1462,7 @@ def child_env() -> dict:
 
 
 class Turn:
-    def __init__(self, project: dict, agent: str, text: str, files: list | None = None, phase="", assignment="", instance=None, target_profile=None):
+    def __init__(self, project: dict, agent: str, text: str, files: list | None = None, phase="", assignment="", instance=None, target_profile=None, custom=None):
         self.project = project
         self.worktree = False
         self.direct_write = False
@@ -1469,7 +1470,7 @@ class Turn:
         self.lease_fd = None
         self.pid = project["id"]
         self.agent = agent
-        self.custom = CUSTOM_AGENTS.get(agent)
+        self.custom = custom
         self.instance = instance
         self.key = "hermes:" + instance["id"] if instance else agent
         self.identity = {}
@@ -2045,11 +2046,114 @@ class Turn:
         return following
 
 
+CLI_TESTS = {}  # test ID -> private output buffer, outside rooms and activity
+
+
+def test_dir_prefix():
+    return str(Path(tempfile.gettempdir()).resolve() / "AgentRoom-test-")
+
+
+class CliTest(Turn):
+    def __init__(self, project, item, text, temporary):
+        super().__init__(project, item["id"], text, custom=item)
+        self.temporary = temporary
+        self.cfg["debug_raw"] = False
+        self.error = ""
+
+    def emit_text(self, chunk):
+        with LOCK:
+            self.live_text += chunk
+
+    def result(self, offset=0):
+        status = "running"
+        if self.finished.is_set():
+            status = "stopped" if self.stopped else "failed" if self.error else "success"
+        elif self.stopped:
+            status = "stopping"
+        return {"status": status, "output": self.live_text[offset:], "offset": len(self.live_text),
+                "error": self.error}
+
+    def execute(self):
+        try:
+            acc, _, _ = self.run_once(self.cfg, fresh=True)
+            self.error = acc.error or ""
+        except Exception as exc:
+            self.error = str(exc)
+        finally:
+            try:
+                if self.temporary:
+                    shutil.rmtree(self.cwd)
+            except OSError as exc:
+                self.error = f"無法清理暫存目錄：{exc}"
+            self.finished.set()
+
+
+def start_cli_test(body):
+    item = custom_agents.draft(body.get("agent"))
+    text, key = body.get("text"), body.get("test_id")
+    if not custom_agents.valid_string(text) or not text.strip():
+        raise ValueError("請先填入測試訊息。")
+    if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{32}", key):
+        raise ValueError("測試 ID 無效，請重新開啟表單。")
+    with LOCK:
+        if key in CLI_TESTS:
+            raise custom_agents.Conflict("這次測試已經啟動。")
+        entries = read_user_config(DATA / "config.json").get("custom_agents", [])
+        custom_agents.check_test_enabled(entries, item)
+        if "revision" in body:
+            custom_agents.current_entry(entries, item["id"], body["revision"])
+        pid = body.get("project_id")
+        if pid is None:
+            cwd = test_dir_prefix() + key
+        else:
+            project = find_project(pid)
+            if not is_local(project) or not folders.project_dir(project["path"]):
+                raise ValueError("測試專案請選擇仍存在的本機專案。")
+            cwd = project["path"]
+        if cwd != body.get("cwd"):
+            raise ValueError("測試工作目錄已變更，請重新選擇目錄。")
+        turn = CliTest({"id": key, "path": cwd, "host": "local"}, item, text, pid is None)
+        if pid is None:
+            os.mkdir(cwd, mode=0o700)
+        # Retain recent results so a client can fetch its last chunk after a new test starts.
+        finished = [k for k, t in CLI_TESTS.items() if t.finished.is_set()]
+        for old in finished[:-15]:
+            del CLI_TESTS[old]
+        CLI_TESTS[key] = turn
+        threading.Thread(target=turn.execute, daemon=True).start()
+        return turn.result()
+
+
+def custom_management():
+    errors = []
+    try:
+        user = read_user_config(DATA / "config.json")
+    except ConfigError as exc:
+        user = {}
+        errors.append(str(exc))
+    agents, invalid = custom_agents.registry(user.get("custom_agents", []))
+    path = child_env()["PATH"]
+    rows = []
+    for item in agents.values():
+        fields = {k: item[k] for k in custom_agents.FIELDS if k in item}
+        fields.setdefault("enabled", True)
+        rows.append({"agent": fields, "revision": custom_agents.revision(item),
+                     "executable": custom_agents.executable(item["command"], path)})
+    return {"rows": rows, "errors": errors + invalid, "temp_prefix": test_dir_prefix(),
+            "projects": [p for p in projects() if is_local(p)],
+            "running": [{"id": k, "name": t.custom["name"]} for k, t in CLI_TESTS.items() if not t.finished.is_set()]}
+
+
 def single_turn(project, agent, text, files, instance_id, mention, cfg):
-    if agent in CUSTOM_AGENTS:
+    if agent not in AGENTS:
+        item = custom_agents.registry(cfg["custom_agents"])[0].get(agent)
+        if item is None:
+            return None, "不認識這個 agent，請重新選取。"
+        if not item.get("enabled", True):
+            return None, "這個 Agent 已停用，請先到設定中啟用。"
         if not is_local(project) or instance_id or mention:
             return None, "自訂 CLI 僅能在本機專案單獨選取。"
-        return Turn(project, agent, text, files), None
+        return Turn(project, agent, text, files, custom=item), None
     target_profile = None
     aliases = hermes_names(cfg, project)
     if mention:
@@ -2421,6 +2525,13 @@ class Handler(BaseHTTPRequestHandler):
         t = self.headers.get("X-AgentRoom-Token") or (qs.get("t") or [""])[0]
         return secrets.compare_digest(t, TOKEN)
 
+    def local_cli_authorized(self) -> bool:
+        host = (self.headers.get("Host") or "").lower()
+        return (self.client_address[0] == "127.0.0.1" and host in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+                and self.headers.get("Origin") in (None, "http://" + host)
+                and not any(h in self.headers for h in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host"))
+                and secrets.compare_digest(self.headers.get("X-AgentRoom-Token", ""), TOKEN))
+
     # --- routing
     def do_GET(self):
         self.route("GET")
@@ -2479,6 +2590,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def api(self, method, p, qs):
+        if p[:1] == ["custom-agents"]:
+            if not self.local_cli_authorized():
+                return self.send_json({"error": "請從這台 Mac 的 AgentRoom 視窗或本機網址管理自訂 Agent。"}, 403)
+            try:
+                return self.custom_api(method, p[1:], qs)
+            except custom_agents.Conflict as exc:
+                return self.send_json({"error": str(exc)}, 409)
+            except ValueError as exc:
+                return self.send_json({"error": str(exc)}, 400)
         if p[:1] in (["agents"], ["settings"]) or p == ["host", "setup", "disconnect"]:
             pid = (qs.get("pid") or [""])[0]
             project = find_project(pid) if pid else None
@@ -2487,10 +2607,16 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["agents"] and method == "GET":
             return self.send_json(agents_payload(project))
         if p == ["settings"] and method == "GET":
-            return self.send_json(settings_payload())
+            return self.send_json(settings_payload(self.local_cli_authorized()))
         if p == ["settings"] and method == "POST":
+            body = self.body_json()
+            can_edit_cli = self.local_cli_authorized()
+            agents = body.get("agents")
+            if not can_edit_cli and isinstance(agents, dict) and any(
+                    isinstance(fields, dict) and "bin" in fields for fields in agents.values()):
+                return self.send_json({"error": "請在這台 Mac 的 AgentRoom 視窗或本機網址變更 CLI 執行檔。"}, 403)
             try:
-                return self.send_json(save_settings(self.body_json(), project))
+                return self.send_json(save_settings(body, project, can_edit_cli=can_edit_cli))
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
         if p == ["names"] and method == "POST":
@@ -2742,6 +2868,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": str(exc)}, 409)
             if rest == ["send"] and method == "POST":
                 b = self.body_json()
+                if "command" in b or "args" in b:
+                    return self.send_json({"error": "請在設定中儲存指令和參數，聊天室只能選取 Agent ID。"}, 400)
                 agent = b.get("agent")
                 text = b.get("text") or ""
                 if not isinstance(text, str):
@@ -2757,9 +2885,10 @@ class Handler(BaseHTTPRequestHandler):
                             or any(not isinstance(a, str) or participant_type(a) not in AGENTS for a in participants)
                             or len({participant_type(a) for a in participants}) != len(participants)):
                         return self.send_json({"error": "請選取至少兩位不同的內建 agent。"}, 400)
-                    if isinstance(agent, str) and agent in CUSTOM_AGENTS:
+                    if agent is not None and (not isinstance(agent, str) or agent not in AGENTS):
                         return self.send_json({"error": "自訂 CLI 僅能單獨選取。"}, 400)
-                elif not isinstance(agent, str) or (agent not in AGENTS and agent not in CUSTOM_AGENTS):
+                elif (not isinstance(agent, str) or
+                      (agent not in AGENTS and agent not in custom_agents.registry(load_config()["custom_agents"])[0])):
                     return self.send_json({"error": "不認識這個 agent"}, 400)
                 worktree = mode == "worktree"
                 direct = b.get("writer") if mode == "direct" else None
@@ -2771,7 +2900,7 @@ class Handler(BaseHTTPRequestHandler):
                             return self.send_json({"error": "這是 Git 專案，請使用獨立 worktree。"}, 409)
                     except (OSError, wt.ReviewError) as exc:
                         return self.send_json({"error": str(exc)}, 409)
-                if analysis or agent not in CUSTOM_AGENTS:
+                if analysis or agent in AGENTS:
                     text = text.strip()
                 if not text.strip() and not files:
                     return self.send_json({"error": "訊息是空的"}, 400)
@@ -2884,6 +3013,44 @@ class Handler(BaseHTTPRequestHandler):
             if rest == ["events"] and method == "GET":
                 return self.sse(pid)
         return self.send_json({"error": "not found"}, 404)
+
+    def custom_api(self, method, p, qs):
+        if not p and method == "GET":
+            with LOCK:
+                result = custom_management()
+        elif p == ["check"] and method == "POST":
+            result = custom_agents.executable(self.body_json().get("command"), child_env()["PATH"])
+        elif p == ["tests"] and method == "POST":
+            result = start_cli_test(self.body_json())
+        elif len(p) == 2 and p[0] == "tests" and method in ("GET", "DELETE"):
+            with LOCK:
+                turn = CLI_TESTS.get(p[1])
+                if turn is None:
+                    return self.send_json({"error": "找不到這次測試，請重新測試。"}, 404)
+                if method == "DELETE" and not turn.finished.is_set():
+                    turn.stop()
+                offset = int((qs.get("offset") or [0])[0])
+                if offset < 0 or offset > len(turn.live_text):
+                    raise ValueError("測試輸出位置無效。")
+                result = turn.result(offset)
+        elif ((p == ["entries"] and method == "POST") or
+              (len(p) == 2 and p[0] == "entries" and method in ("POST", "DELETE"))):
+            body = self.body_json()
+            with LOCK:
+                path = DATA / "config.json"
+                user = read_user_config(path)
+                custom_agents.change(user.setdefault("custom_agents", []), p[1] if len(p) == 2 else None,
+                                     body, remove=method == "DELETE")
+                try:
+                    write_json(path, user)
+                except OSError as exc:
+                    raise ConfigError(f"無法儲存 config.json，請檢查磁碟空間和寫入權限：{exc}") from exc
+                result = custom_management()
+                for pid in list(SUBS):
+                    publish(pid, {"type": "agents_changed"})
+        else:
+            return self.send_json({"error": "not found"}, 404)
+        return self.send_json(result)
 
     def skills_api(self, method, p, qs):
         try:
@@ -3121,7 +3288,7 @@ def start_preview_server():
 def shutdown(signum, frame):
     """The app is quitting: stop agents that are still working, then exit."""
     with LOCK:
-        turns = list(RUNNING.values())
+        turns = list(RUNNING.values()) + [t for t in CLI_TESTS.values() if not t.finished.is_set()]
         for t in turns:
             t.stop()
     if any(not t.custom for t in turns):
@@ -3136,7 +3303,6 @@ def shutdown(signum, frame):
 
 
 def main():
-    global CUSTOM_AGENTS, CUSTOM_AGENT_ERRORS
     DATA.mkdir(parents=True, exist_ok=True)
     try:
         with (DATA / "config.json").open("x", encoding="utf-8") as config:
@@ -3144,8 +3310,8 @@ def main():
     except FileExistsError:
         pass
     errors = []
-    CUSTOM_AGENTS, CUSTOM_AGENT_ERRORS = custom_agents.registry(load_config(errors)["custom_agents"])
-    for error in errors + CUSTOM_AGENT_ERRORS:
+    _, invalid = custom_agents.registry(load_config(errors)["custom_agents"])
+    for error in errors + invalid:
         log(error)
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)

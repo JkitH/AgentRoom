@@ -174,7 +174,38 @@
     <div class="sp-body"></div>
   </div>
 </section>
+<dialog id="cliEditor" aria-labelledby="cliTitle">
+  <header class="cli-head"><h2 id="cliTitle"></h2><button type="button" class="pk-x" id="cliClose" aria-label="關閉">×</button></header>
+  <div class="cli-tabs sp-pills" aria-label="Agent 設定">
+    <button class="sp-pill" id="cliSetupTab" aria-controls="cliSetup">基本設定</button>
+    <button class="sp-pill" id="cliTestTab" aria-controls="cliTest">測試執行</button>
+  </div>
+  <div class="cli-scroll">
+    <div id="cliSetup" class="cli-form">
+      <label>顯示名稱<input class="sp-in" id="cliName" placeholder="例如 Python 純文字"><small>聊天室會顯示這個名稱。</small></label>
+      <label>Agent ID<input class="sp-in mono" id="cliId" readonly><small>自動產生，編輯時保留同一個身分。</small></label>
+      <div class="cli-wide"><label for="cliCommand">執行檔</label>
+        <div class="cli-line"><textarea class="sp-in mono" id="cliCommand" rows="1" placeholder="python3"></textarea><button class="sp-btn" id="cliCheck">檢查</button></div>
+        <small>填入指令名稱或完整路徑。</small><div id="cliFound" role="status"></div></div>
+      <div class="cli-wide"><label>執行參數</label><small>每格放一個參數。路徑含空格可直接貼上，無需加引號。</small>
+        <div id="cliArgs"></div><button class="sp-btn" id="cliAddArg">＋ 新增參數</button></div>
+      <label>輸出格式<select class="sp-select" id="cliFormat"><option value="text">純文字（text）</option><option value="jsonl">JSON 事件流（jsonl）</option></select></label>
+      <div><label for="cliEnabled">啟用狀態</label><div class="sp-inline"><label class="sp-switch"><input id="cliEnabled" type="checkbox"><span></span></label><span id="cliEnabledText"></span></div></div>
+    </div>
+    <div id="cliTest" hidden>
+      <label>測試訊息<textarea id="cliPrompt" class="sp-in" rows="2"></textarea></label>
+      <label>工作目錄<select id="cliProject" class="sp-select"></select></label>
+      <div class="cli-preview"><small>即將執行的指令</small><code id="cliPreview"></code><small>工作目錄</small><code id="cliCwd"></code></div>
+      <div class="sp-inline"><button class="sp-btn" id="cliRun">測試執行</button><button class="sp-btn ghost-danger" id="cliStop" hidden>停止測試</button><span class="cli-status" id="cliStatus" role="status"></span></div>
+      <small id="cliTestHint" role="status" hidden></small>
+      <div><label for="cliOutput">測試輸出</label><pre id="cliOutput" tabindex="0"></pre><small>結果只顯示在此處，獨立於專案對話。</small></div>
+    </div>
+    <div id="cliError" class="sp-warn" role="alert" hidden></div>
+  </div>
+  <footer class="cli-foot"><button class="sp-btn" id="cliCancel">取消</button><button class="sp-btn primary-soft" id="cliSave">儲存 Agent</button></footer>
+</dialog>
 <script src="i18n.js"></script>
 <script src="app.js"></script>
+<script src="custom-agents.js"></script>
 </body>
 </html>

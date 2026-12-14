@@ -1,7 +1,7 @@
 # AgentRoom Roadmap（開源需求清單・持續更新）
 
 > 這份是跟作者逐步確認的需求紀錄。✅ 已確認、❓ 待確認、⚠️ 風險／限制。
-> 最後更新：2026-12-10
+> 最後更新：2026-12-14
 
 ## 目標
 
@@ -50,8 +50,9 @@
 ### B. Agent 接入
 - [ ] Adapter 介面抽象化：內建 Claude Code、Antigravity（agy）、Hermes 改寫成同一套介面
 - [ ] ACP client：可接 Gemini CLI、Codex、OpenCode、Goose 等支援 ACP 的 agent
-- [ ] 自訂 CLI：設定檔描述指令、參數、輸出格式（純文字／JSON 事件流）
-- [ ] 介面上「新增 agent」：從清單挑、自動偵測主機上已安裝的 CLI
+- [x] 自訂 CLI：本機專案單獨執行，支援純文字與 JSON 事件流。
+- [x] B3：在設定頁新增、編輯、檢查執行檔、測試串流、停用及移除本機 CLI，儲存後立即生效。
+- [ ] 從候選清單探索已安裝的 CLI，以及接入 OpenCode。
 - [ ] Hermes 專屬功能（profile、模型分組）保留為 Hermes adapter 的額外選項
 
 ### C. 登入（OAuth）

@@ -1,14 +1,26 @@
 """Configuration and stdout protocols for local, single-turn CLIs."""
 import codecs
 from collections import Counter
+import hashlib
 import json
 import os
 import re
 import selectors
+import shutil
 import signal
 import time
 
 from agent_capabilities import AGENTS
+
+FIELDS = ("id", "name", "command", "args", "output", "enabled")
+
+
+class Conflict(ValueError):
+    """The entry changed after the editor was opened."""
+
+
+def valid_string(value):
+    return isinstance(value, str) and "\0" not in value and not re.search(r"[\ud800-\udfff]", value)
 
 
 def registry(entries):
@@ -25,18 +37,91 @@ def registry(entries):
             reason = "id 已由內建 agent 使用"
         elif ids[key.casefold()] > 1:
             reason = "id 重複"
-        elif any(not isinstance(item.get(k), str) or not item[k].strip() or "\0" in item[k]
-                 for k in ("command", "name")):
-            reason = "name 和 command 必須是非空字串"
-        elif not isinstance(item.get("args"), list) or not all(isinstance(s, str) and "\0" not in s for s in item["args"]):
-            reason = "args 必須是字串陣列"
+        elif not valid_string(item.get("name")) or not item["name"].strip():
+            reason = "顯示名稱（name）請填入有效文字"
+        elif not valid_string(item.get("command")) or not item["command"].strip():
+            reason = "執行檔（command）請填入指令名稱或完整路徑"
+        elif not isinstance(item.get("args"), list) or not all(valid_string(s) for s in item["args"]):
+            reason = "執行參數（args）請逐項填入文字"
         elif item.get("output") not in ("text", "jsonl"):
-            reason = "output 必須是 text 或 jsonl"
+            reason = "輸出格式（output）請選 text 或 jsonl"
+        elif not isinstance(item.get("enabled", True), bool):
+            reason = "啟用狀態（enabled）請選 true 或 false"
         else:
             agents[key] = item
             continue
         errors.append(f"custom_agents[{index}]（{key!r}）：{reason}")
     return agents, errors
+
+
+def draft(item):
+    _, errors = registry([item])
+    if errors:
+        raise ValueError(errors[0])
+    if set(item).difference(FIELDS):
+        raise ValueError("Agent 設定包含未知欄位，請重新開啟表單。")
+    return dict(item, enabled=item.get("enabled", True))
+
+
+def revision(item):
+    return hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
+
+
+def current_entry(entries, key, expected_revision):
+    current = registry(entries)[0].get(key)
+    if current is None or expected_revision != revision(current):
+        raise Conflict("設定已變更，請關閉表單並重新開啟最新設定。")
+    return current
+
+
+def check_test_enabled(entries, draft_agent):
+    if not isinstance(entries, list):
+        raise Conflict("請先修正 config.json，custom_agents 必須是陣列。")
+    key = draft_agent["id"].casefold()
+    for entry in entries:
+        if (isinstance(entry, dict) and isinstance(entry.get("id"), str)
+                and entry["id"].casefold() == key and entry.get("enabled", True) is not True):
+            raise Conflict("這個 Agent 已停用，請先在設定中啟用並儲存，再測試執行。")
+    if not draft_agent["enabled"]:
+        raise Conflict("這份草稿已停用，請在基本設定中啟用後再測試。")
+
+
+def change(entries, key, body, remove=False):
+    if not isinstance(entries, list):
+        raise Conflict("請先修正 config.json，custom_agents 必須是陣列。")
+    if key is None:
+        item = draft(body.get("agent"))
+        ids = (row.get("id") for row in entries if isinstance(row, dict))
+        if any(isinstance(old, str) and old.casefold() == item["id"].casefold() for old in ids):
+            raise Conflict("Agent ID 重複，請重新新增 Agent 以產生新 ID。")
+        entries.append(item)
+        return
+    current = current_entry(entries, key, body.get("revision"))
+    index = entries.index(current)
+    if remove:
+        del entries[index]
+    else:
+        item = draft(body.get("agent"))
+        if item["id"] != key:
+            raise ValueError("建立後的 Agent ID 固定，請保留原 ID。")
+        entries[index] = {**current, **item}
+
+
+def executable(command, path):
+    if not valid_string(command) or not command.strip():
+        raise ValueError("執行檔請填入指令名稱或完整路徑。")
+    if os.sep in command and not os.path.isabs(command):
+        return {"path": "", "available": False, "hint": "請輸入以 / 開頭的完整執行檔路徑。"}
+    found = shutil.which(command, path=path)
+    if found:
+        return {"path": os.path.abspath(found), "available": True, "hint": ""}
+    candidates = [command] if os.path.isabs(command) else [os.path.join(p, command) for p in path.split(os.pathsep)]
+    for candidate in candidates:
+        if os.path.isdir(candidate):
+            return {"path": candidate, "available": False, "hint": "這是資料夾，請選擇裡面的執行檔。"}
+        if os.path.isfile(candidate):
+            return {"path": candidate, "available": False, "hint": "檔案沒有執行權限，請開啟執行權限後再檢查。"}
+    return {"path": "", "available": False, "hint": "找不到執行檔，請確認名稱或貼上完整路徑後再檢查。"}
 
 
 def _event(line, number, acc):
