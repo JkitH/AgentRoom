@@ -14,3 +14,9 @@ GATE_FLAGS = {"analysis": "can_analyze", "worktree": "can_worktree", "direct": "
 
 def supports(agent, operation):
     return isinstance(agent, str) and operation in AGENTS.get(agent, {}).get("capabilities", ())
+
+
+def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True):
+    decisions = ("allow_once", "deny", "allow_run") if agent == "claude" else ()
+    return {"interactive": bool(decisions), "decisions": decisions, "local": bool(decisions),
+            "remote": False, "enabled": enabled and bool(decisions) and not (remote or parallel)}

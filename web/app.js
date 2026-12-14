@@ -266,6 +266,51 @@ function filesHTML(files) {
 
 const handoffPhase = {nickname_call: "已點名交接", nickname_work: "接手工作", nickname_review: "檢查交接結果", delegate: "已委派給 Codex", execute: "執行 Claude 的委派", review: "驗收 Codex 的結果"};
 
+const approvalOps = {bash: "執行指令", write: "寫入檔案", edit: "修改檔案", read: "讀取檔案", mcp: "呼叫 MCP 工具", tool: "執行工具"};
+const approvalChoices = {deny: "拒絕", allow_once: "允許一次", allow_run: "這次都允許"};
+
+function approvalHTML(a) {
+  const op = approvalOps[a.operation_type] || "執行工具";
+  if (a.status !== "pending") {
+    const labels = {responding: "正在回傳決策", denied: "✕ 已拒絕", cancelled: "－ 已取消", expired: "－ 已失效"};
+    const result = a.status === "allowed" ? (a.decision === "allow_run" ? "✓ 已允許本次執行" : "✓ 已允許一次") : labels[a.status];
+    return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">${esc(result)} · ${op} <code>${esc(a.target || a.tool_name)}</code></div>`;
+  }
+  const input = a.tool_input || {};
+  const context = a.operation_type === "bash" ? input.command : input.file_path;
+  const preview = typeof context === "string" ? context : a.tool_name;
+  const more = preview.length > 180 || preview.split("\n").length > 3;
+  const fields = {...input};
+  if (!more && a.operation_type === "bash") delete fields.command;
+  if (!more && preview === input.file_path) delete fields.file_path;
+  const names = {content: "寫入內容", old_string: "修改前", new_string: "修改後", command: "完整指令", file_path: "檔案路徑"};
+  const detail = Object.entries(fields).map(([k, v]) => `<div><small>${Object.hasOwn(names, k) ? names[k] : esc(k)}</small><pre>${esc(typeof v === "string" ? v : JSON.stringify(v, null, 2))}</pre></div>`).join("");
+  const choices = Object.entries(approvalChoices).filter(([k]) => a.supported_decisions.includes(k));
+  return `<section class="approval" data-approval="${esc(a.approval_id)}" data-run="${esc(a.run_id)}">
+    <header><span class="approval-status">等待操作核准</span><strong>${op}</strong></header>
+    <div class="approval-context"><span class="no-i18n">${esc(a.agent === "claude" ? "Claude Code" : aname(a.agent))}</span> · <span>${esc(LN)}</span> · <span class="no-i18n">${esc(cur.name)}</span></div>
+    <pre class="approval-preview">${esc(more ? preview.split("\n").slice(0, 3).join("\n").slice(0, 180) + "…" : preview)}</pre>
+    ${detail ? `<details><summary>檢視操作內容</summary>${detail}</details>` : ""}
+    <div class="approval-cwd"><span>工作目錄</span><code>${esc(a.cwd)}</code></div>
+    <div class="approval-actions">${choices.map(([k,label]) => `<button type="button" data-decision="${k}">${label}</button>`).join("")}</div>
+    ${a.supported_decisions.includes("allow_run") ? '<small class="approval-hint">「這次都允許」僅限目前這次執行，下一則訊息會重新詢問。</small>' : ""}
+  </section>`;
+}
+
+async function submitApproval(button) {
+  const card = button.closest(".approval");
+  const buttons = card.querySelectorAll("button");
+  buttons.forEach(b => b.disabled = true);
+  try {
+    await api(`/projects/${cur.id}/runs/${card.dataset.run}/approvals/${card.dataset.approval}`, {
+      method: "POST", body: {decision: button.dataset.decision}
+    });
+  } catch (e) {
+    toast(e.message);
+    buttons.forEach(b => b.disabled = false);
+  }
+}
+
 function agentMsgHTML(m) {
   const meta = [handoffPhase[m.phase], m.profile ? profileName(m.profile) : "", prettyModel(m.model), hhmm(m.ts), m.ms ? dur(m.ms) : ""].filter(Boolean).join(" · ");
   return `<div class="m agent" style="--c:${color(m.agent)}">
@@ -273,6 +318,7 @@ function agentMsgHTML(m) {
     ${toolsHTML(m.tools, false)}
     ${m.assignment ? `<details class="assignment"><summary>委派內容</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
     <div class="body">${md(m.text)}</div>
+    ${(m.approvals || []).map(approvalHTML).join("")}
     ${m.error ? `<div class="err-box">${esc(m.error)}</div>` : ""}
     ${m.limit_reached ? `<div class="stopped">已達本則訊息的交接上限（${esc(m.limit)} 次）</div>` : ""}
     ${m.stopped ? `<div class="stopped">已中止</div>` : ""}
@@ -415,7 +461,7 @@ function liveHTML(r) {
   return `<div class="m agent live" id="live-${esc(r.run_id)}" style="--c:${color(r.agent)}">
     <div class="who"><i></i><b class="no-i18n">${esc(speaker(r))}</b><span class="elapsed"></span>
     ${r.analysis ? `<button type="button" class="stop-reply" data-stop="${esc(r.run_id)}">停止 ${esc(speaker(r))}</button>` : ""}</div>
-    <div class="live-tools"></div><div class="body"></div>
+    <div class="live-tools"></div><div class="body"></div><div class="live-approvals">${(r.approvals || []).map(approvalHTML).join("")}</div>
   </div>`;
 }
 
@@ -426,7 +472,7 @@ function renderLive() {
     const el = document.getElementById("live-" + r.run_id);
     if (!el) continue;
     const secs = Math.max(0, Math.round((Date.now() - r.started) / 1000));
-    el.querySelector(".elapsed").textContent = [r.profile && profileName(r.profile), handoffPhase[r.phase] || "工作中", secs + " 秒"].filter(Boolean).join(" · ");
+    el.querySelector(".elapsed").textContent = [r.profile && profileName(r.profile), r.approvals?.some(a => a.status === "pending") ? "等待核准" : handoffPhase[r.phase] || "工作中", secs + " 秒"].filter(Boolean).join(" · ");
     if (el.toolCount !== r.tools.length) {
       el.querySelector(".live-tools").innerHTML = toolsHTML(r.tools, true);
       el.toolCount = r.tools.length;
@@ -2189,6 +2235,23 @@ function connect(id) {
       if (ev.type === "delta") r.text += ev.text;
       else r.tools.push(ev.tool);
       queueLive();
+    } else if (["approval_requested", "approval_resolved", "approval_cancelled"].includes(ev.type)) {
+      const run = runs.find(r => r.run_id === ev.run_id);
+      if (!run) return;
+      const a = ev.approval;
+      const index = run.approvals.findIndex(old => old.approval_id === a.approval_id);
+      if (index < 0) run.approvals.push(a);
+      else run.approvals[index] = a;
+      const list = document.getElementById("live-" + run.run_id)?.querySelector(".live-approvals");
+      if (list) {
+        const box = $("#msgs");
+        const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
+        const old = Array.from(list.children).find(el => el.dataset.approval === a.approval_id);
+        if (old) old.outerHTML = approvalHTML(a);
+        else list.insertAdjacentHTML("beforeend", approvalHTML(a));
+        if (nearBottom) box.scrollTop = box.scrollHeight;
+      }
+      queueLive();
     } else if (ev.type === "turn_end") {
       runs = runs.filter(r => r.run_id !== ev.run_id);
       if (ev.next) runs.push(ev.next);
@@ -2212,6 +2275,8 @@ async function stopRun(runId) {
 }
 
 $("#msgs").addEventListener("click", e => {
+  const decision = e.target.closest(".approval button[data-decision]");
+  if (decision) return submitApproval(decision);
   const button = e.target.closest("[data-stop]");
   if (button) stopRun(button.dataset.stop);
 });

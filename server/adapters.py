@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import antigravity_cli
 import claude_cli
+import claude_stdio
 import codex_cli
 import handoff
 
@@ -18,8 +19,7 @@ import re
 
 from agent_capabilities import AGENTS, ORDER
 
-# The user wants nothing blocked (2026-12-05). Claude and Hermes run with approvals off; agy has
-# no known "allow everything" switch here, so Antigravity gets every everyday command, shells included.
+# Antigravity fallback for CLI versions that require an explicit command list.
 # Keep this list identical to the one in remote/host_gate.py.
 ALLOWED_COMMANDS = ["ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "tree", "diff", "cmp",
                     "ps", "pgrep", "pkill", "kill", "lsof", "which", "stat", "file", "du", "df", "find",
@@ -111,7 +111,7 @@ def claude_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     if cfg.get("analysis"):
         argv += claude_cli.analysis_flags(cwd if cfg.get("worktree") else None)
     else:
-        argv += ["--permission-mode", "bypassPermissions"]
+        argv += ["--permission-mode", "default", "--input-format", "stream-json", "--permission-prompt-tool", "stdio"]
         argv += handoff.flags(WORK_STANDARD, cfg.get("allow_handoff", False))
     argv += claude_cli.reasoning_flags(cfg.get("effort", DEFAULT_EFFORT), cfg.get("ultracode"))
     if cfg.get("model"):
@@ -395,6 +395,8 @@ def codex_parse(ev: dict, acc: Acc):
 def raw_default(line: str, acc: Acc):
     pass
 
+
+APPROVAL_DRIVERS = {"claude": claude_stdio.run}
 
 ADAPTERS = {
     "claude": (claude_cmd, claude_parse, raw_default),

@@ -11,6 +11,7 @@ import signal
 import time
 
 from agent_capabilities import AGENTS
+from stream_io import byte_lines
 
 FIELDS = ("id", "name", "command", "args", "output", "enabled")
 
@@ -181,20 +182,6 @@ def _pipe_chunks(proc, acc, get_stop_deadline):
                 yield key.fileobj, chunk
 
 
-def _lines(buffer, chunk):
-    """Split on LF across reads and flush the final partial line at EOF."""
-    start = 0
-    while (end := chunk.find(b"\n", start)) != -1:
-        buffer.extend(chunk[start:end + 1])
-        yield bytes(buffer)
-        buffer.clear()
-        start = end + 1
-    buffer.extend(chunk[start:])
-    if not chunk and buffer:
-        yield bytes(buffer)
-        buffer.clear()
-
-
 def read_output(proc, output, acc, got_output, raw_log, stderr_tail, get_stop_deadline):
     decoder = codecs.getincrementaldecoder("utf-8")()
     stdout_line, stderr_line = bytearray(), bytearray()
@@ -202,7 +189,7 @@ def read_output(proc, output, acc, got_output, raw_log, stderr_tail, get_stop_de
     with proc.stdout, proc.stderr:
         for stream, chunk in _pipe_chunks(proc, acc, get_stop_deadline):
             if stream is proc.stderr:
-                stderr_tail.extend(line.decode("utf-8", "replace").rstrip() for line in _lines(stderr_line, chunk))
+                stderr_tail.extend(line.decode("utf-8", "replace").rstrip() for line in byte_lines(stderr_line, chunk))
                 del stderr_tail[:-40]
                 continue
             if acc.error:
@@ -216,7 +203,7 @@ def read_output(proc, output, acc, got_output, raw_log, stderr_tail, get_stop_de
                         raw_log.write(text)
                     acc.text_delta(text)
                 else:
-                    for line in _lines(stdout_line, chunk):
+                    for line in byte_lines(stdout_line, chunk):
                         number += 1
                         got_output.set()
                         text = line.decode("utf-8")

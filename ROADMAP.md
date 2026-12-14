@@ -62,9 +62,15 @@
 - [ ] token 存主機、只有自己能讀；不經任何 AgentRoom 伺服器
 
 ### D. 權限核准
-- [ ] 支援核准的 agent（Claude Code、ACP 的 permission request）在對話裡跳「允許／拒絕／這次都允許」
-- [ ] 設定頁可切換：每次問／專案內放行／全放行（附警告）
-- [ ] 不支援互動核准的 CLI 清楚標示「這個 agent 只能全放行或唯讀」
+
+- [x] D1．共用權限核准架構及 Claude Code 本機核准（[逐項驗收紀錄](docs/D1-acceptance.zh-TW.md)）
+- [ ] D2．Codex 對話內核准
+- [ ] D3．Hermes 原生及 Docker 核准
+- [ ] D4．Antigravity ACP 接入及核准
+- [ ] D5．自訂 CLI 與舊版 CLI 權限相容性
+- [ ] D6．多 Agent 並行及自動交接核准
+- [ ] D7．專案權限策略與設定頁
+- [ ] D8．SSH 遠端權限核准
 
 ### E. 新手上手
 - [ ] 一行安裝指令（`curl … | sh`）：檢查 Python、安裝服務、印出網址與 QR code

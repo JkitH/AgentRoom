@@ -99,7 +99,7 @@ elif sys.argv[1:] == ["debug", "models"]:
     print(json.dumps({"models":[{"slug":name,"display_name":name,"visibility":"list",
         "supported_reasoning_levels":[{"effort":"low"},{"effort":"xhigh"},{"effort":"ultra"}]},
         {"slug":"internal","visibility":"hide"}]}))
-elif "--input-format" in sys.argv:
+elif "--input-format" in sys.argv and "--permission-prompt-tool" not in sys.argv:
     request = json.loads(sys.stdin.readline())
     assert request["request"]["subtype"] == "initialize"
     data = {"claude_code_version":"2.1.337","models":[{"value":"default","displayName":"Default",
@@ -133,7 +133,14 @@ elif sys.argv[1:] == ["models"]:
 elif sys.argv[1:] == ["--version"]:
     print("Hermes test")
 else:
-    prompt = sys.stdin.read()
+    if "--permission-prompt-tool" in sys.argv:
+        assert sys.argv[sys.argv.index("--permission-mode")+1] == "default"
+        init = json.loads(sys.stdin.readline())
+        assert init["request"]["subtype"] == "initialize"
+        emit({"type":"control_response","response":{"subtype":"success","request_id":init["request_id"],"response":{}}})
+        prompt = json.loads(sys.stdin.readline())["message"]["content"]
+    else:
+        prompt = sys.stdin.read()
     if "-p" in sys.argv:
         Path(__file__).with_suffix(".turn-args").write_text(json.dumps(sys.argv[1:]))
     print(json.dumps({"type":"text","text":"working"}), flush=True)

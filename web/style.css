@@ -741,3 +741,36 @@ body.native .sp-head { padding-left: 84px; }
   .cli-line { gap: 4px; }
   .cli-line .sp-btn { padding-inline: 9px; }
 }
+
+/* Permission requests stay beside their turn while the reply streams. */
+.approval { margin: 10px 0; padding: 16px 18px; border: 1px solid #685039; border-left: 3px solid #e3ac65;
+  border-radius: 10px; background: var(--panel); min-width: 0; overflow-wrap: anywhere; }
+.approval header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.approval-status { color: #eab776; font-size: 13px; font-weight: 650; }
+.approval-status::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px;
+  background: currentColor; border-radius: 50%; vertical-align: 1px; }
+.approval strong { color: var(--text); font-size: 14px; }
+.approval-context, .approval-cwd, .approval-hint, .approval details small { color: var(--muted); font-size: 12px; }
+.approval-context { margin: 5px 0 12px; }
+.approval pre { background: var(--code); color: var(--text); padding: 10px 12px; margin: 5px 0;
+  font: 13px/1.6 ui-monospace, monospace; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval details pre { max-height: 18rem; overflow-y: auto; }
+.approval summary { cursor: pointer; color: var(--text-2); padding: 6px 0; font-size: 13px; }
+.approval-cwd { display: flex; gap: 8px; align-items: baseline; margin: 10px 0 14px; }
+.approval-cwd span { flex: none; }
+.approval-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.approval-actions button { border: 1px solid #515155; padding: 7px 14px; border-radius: 7px; color: var(--text); font-size: 13px; }
+.approval-actions button[data-decision="allow_once"] { background: var(--text); color: var(--ink); border-color: var(--text); }
+.approval-actions button[data-decision="deny"] { color: var(--err); }
+.approval-actions button:hover { filter: brightness(1.2); border-color: var(--muted); }
+.approval-actions button:disabled { opacity: .5; }
+.approval-hint { display: block; margin-top: 9px; }
+.approval-log { margin: 6px 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.approval-log[data-status="allowed"] { color: var(--ok); }
+.approval-log[data-status="denied"] { color: var(--err); }
+.approval-log code { color: var(--muted); font-size: 12px; }
+@media (max-width: 600px) {
+  .approval { padding: 12px; }
+  .approval-actions { gap: 5px; }
+  .approval-actions button { flex: 1 1 auto; padding: 8px; min-height: 44px; }
+}
