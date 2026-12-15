@@ -16,13 +16,14 @@
 
 ## 驗收結果
 
-分批通過 146 項測試，包含 125 項服務與功能測試，以及 21 項 Chrome 測試。測試使用暫存專案、實際 Git worktree、AgentRoom HTTP 與 SSE 服務，以及模擬 CLI 和 gateway。這次未用真實模型帳號或遠端主機執行任務。
+分批通過 150 項測試，包含 126 項服務與功能測試，以及 24 項 Chrome 測試。測試使用暫存專案、實際 Git worktree、AgentRoom HTTP 與 SSE 服務，以及模擬 CLI 和 gateway。這次未用真實模型帳號或遠端主機執行任務。
 
 - **多人並行**。四種內建 agent 的兩到四人獨立改檔組合均能分開核准。三人同時等候時，先核准 Codex，待其送出審查後再停止 Antigravity、拒絕 Claude。只有 Codex 的修改在手動合併後進入原專案。
 - **版本與檔案**。核准前再次核對目錄與起始版本。若等候時已建立 Git 提交，直接改檔許可會失效。未啟動且無變更的工作目錄會自動清理。有手動新增檔案時保留工作目錄，包含被 Git 忽略的檔案。
 - **回合隔離**。混用不同回合的核准 ID、使用不支援的單次選項或重送舊決定都無法啟動寫入者。新一輪重新詢問。服務中斷後各張待核准卡分別失效，復原紀錄不含操作輸入。
 - **中斷復原**。服務在等待核准、拒絕或停止後中斷，重啟時會清理沒有變更且尚未啟動寫入者的本機 worktree 和臨時分支。已記錄放棄但尚未清理的空白 worktree 可接續清理。手動新增或被 Git 忽略的檔案會保留。
 - **Git 暫存內容**。同一檔案暫存後又有修改，或已暫存刪除但檔案再次出現時，一般審查與中斷復原都會保留暫存區和工作目錄。處理差異後可重新讀取審查。系統預先放入的衝突標記仍可正常修正。
+- **手動清理**。合併、放棄並備份以及重試清理時，都會保留工作目錄裡被 Git 忽略的檔案。這些檔案不會進入目標分支或備份。移走檔案後可重新清理，原本的審查決定仍然有效。
 - **自動交接**。原生 Hermes 交給 Docker 實例再接回驗收時，三輪各自詢問。Claude 交給舊版 Hermes 時，拒絕或停止都不會啟動 Hermes。核准後可交回 Claude 驗收。
 - **手機操作**。Chrome 390 × 844 畫面中可從「待核准」清單跳到指定卡片。重整後仍可分別處理。拒絕未啟動且無變更的回合時，畫面不會留下空白審查卡。
 
@@ -32,6 +33,7 @@
 
 ```sh
 python3 -B -m unittest discover -s tests -p 'test_parallel_approvals.py' -v
+python3 -B -m unittest discover -s tests -p 'test_worktree_reviews.py' -v
 python3 -B -m unittest discover -s tests -p 'test_approval_browser.py' -v
 python3 -B -m unittest discover -s tests -v
 ```

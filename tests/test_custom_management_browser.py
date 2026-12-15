@@ -219,17 +219,116 @@ class CustomManagementBrowser(ProjectService):
         page.goto(self.url + "/?lang=zh-TW")
         expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
         page.locator('[data-a="claude"]').click()
+        self.check_renamed_group(pid, "instance:box")
+
+    def test_renamed_mention_cannot_fall_back_to_manually_selected_participants(self):
+        self.cfg["agents"]["hermes"]["nicknames"] = {"native": "小紫"}
+        self.configure()
+        (self.project / "release").touch()
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        self.api("agents/refresh?pid=" + pid, {})
+        page = self.page
+        page.goto(self.url + "/?lang=zh-TW")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator('[data-a="codex"]').click()
+        page.locator(".pair-toggle").click()
+        draft = page.locator("#input")
+        draft.fill("compare")
+        page.locator('[data-a="gemini"]').click()
+        expect(page.locator("#approvalHint")).to_be_hidden()
+        expect(page.locator("#sendBtn")).to_be_enabled()
+        self.check_renamed_group(pid, "native")
+        draft.fill("@claude @小藍 ANALYSIS_TEST")
+        with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
+            draft.press("Enter")
+        self.assertEqual(sent.value.status, 200)
+        self.assertEqual(sent.value.request.post_data_json["agents"], ["claude", "hermes"])
+        self.assertEqual(sent.value.request.post_data_json["expected_recipient"], "native")
+        self.wait_done(pid, 15)
+
+    def check_renamed_group(self, pid, key):
+        page = self.page
         draft = page.locator("#input")
         draft.fill("@claude @小紫 check")
         expect(page.locator("#approvalHint")).to_be_hidden()
-        self.api("agents/hermes/nickname", {"key": "instance:box", "nickname": "小藍"})
+        self.api("agents/hermes/nickname", {"key": key, "nickname": "小藍"})
         page.evaluate('window.dispatchEvent(new Event("focus"))')
         expect(page.locator("#approvalHint")).to_contain_text("收件對象已變更", timeout=20_000)
         draft.press("Enter")
         expect(draft).to_have_value("@claude @小紫 check")
+        draft.fill("@claude @小紫 check again")
+        page.locator("#sendBtn").click()
+        expect(draft).to_have_value("@claude @小紫 check again")
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
         draft.fill("@claude @小藍 check")
         expect(page.locator("#approvalHint")).to_be_hidden()
+
+    def test_late_rejection_preserves_new_draft_and_recovers_old_attachments(self):
+        pid = setup_hermes(self)
+        page = self.page
+        page.goto(self.url + "/?lang=zh-TW")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        draft = page.locator("#input")
+        draft.fill("@小紫 original message")
+        url = f"{self.url}/api/projects/{pid}/send"
+        held = []
+        page.route(url, lambda route: held.append(route))
+
+        def attach(name):
+            page.locator("#fileInput").set_input_files(
+                {"name": name, "mimeType": "text/plain", "buffer": b"attachment"})
+            expect(page.locator("#pending .pend:not(.up):not(.bad)").filter(has_text=name)).to_be_visible()
+
+        attach("first.txt")
+        with page.expect_request(url):
+            draft.press("Enter")
+        expect(draft).to_have_value("")
+        self.api("agents/hermes/nickname", {"key": "instance:box", "nickname": "小藍"})
+        draft.fill("second message")
+        attach("second.txt")
+        with page.expect_response(url) as sent:
+            held[0].continue_()
+        self.assertEqual(sent.value.status, 409)
+        expect(page.locator("#toast")).to_contain_text("暱稱")
+        expect(draft).to_have_value("second message")
+        expect(page.locator("#pending .pend span")).to_have_text(["second.txt"])
+        restore = page.locator("#restoreDraft")
+        expect(restore).to_be_disabled()
+        draft.fill("")
+        expect(restore).to_be_disabled()
+        page.locator("#pending .rm").click()
+        restore.click()
+        expect(draft).to_have_value("@小紫 original message")
+        expect(page.locator("#pending .pend span")).to_have_text(["first.txt"])
+        expect(page.locator("#approvalHint")).to_contain_text("收件對象已變更")
+        expect(restore).to_be_hidden()
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+
+    def test_failed_draft_is_available_only_in_the_original_project(self):
+        other = self.home / "other"
+        other.mkdir()
+        second = self.api("projects", {"host": "local", "path": str(other)})["project"]["id"]
+        first = setup_hermes(self)
+        page = self.page
+        page.goto(self.url + "/?lang=zh-TW")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        url = f"{self.url}/api/projects/{first}/send"
+        held = []
+        page.route(url, lambda route: held.append(route))
+        draft = page.locator("#input")
+        draft.fill("@小紫 original message")
+        with page.expect_request(url):
+            draft.press("Enter")
+        page.locator(f'.proj[data-id="{second}"]').click()
+        expect(page.locator("#pname")).to_have_text("other")
+        with page.expect_response(url):
+            held[0].fulfill(status=409, json={"error": "送出失敗"})
+        expect(draft).to_have_value("")
+        expect(page.locator("#restoreDraft")).to_be_hidden()
+        page.locator(f'.proj[data-id="{first}"]').click()
+        expect(page.locator("#pname")).to_have_text("demo")
+        page.locator("#restoreDraft").click()
+        expect(draft).to_have_value("@小紫 original message")
 
     def test_focus_refresh_does_not_accept_legacy_mode_for_an_existing_draft(self):
         self.check_held_enter("#input")

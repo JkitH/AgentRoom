@@ -107,6 +107,14 @@ def checkout(folder, meta):
     return Path(meta["checkout"]) if "checkout" in meta else folder / "tree"
 
 
+def checkout_is_clean(tree):
+    # Git permits worktree removal with ignored files. They are absent from
+    # both the reviewed commit and its backup, so keep the checkout on disk.
+    status = git(tree, "status", "--porcelain", "--ignored", "--untracked-files=normal",
+                 "--ignore-submodules=none", check=False)
+    return status.returncode == 0 and not status.stdout
+
+
 def prepare(store, project, ids, source=None, *, container_hermes=False):
     if (not isinstance(ids, dict) or not all(supports(agent, "worktree") for agent in ids)
             or (len(ids) != 1 if source else len(ids) < 2) or len(set(ids.values())) != len(ids)):
@@ -156,7 +164,8 @@ def prepare(store, project, ids, source=None, *, container_hermes=False):
         # Workers start only after every checkout is ready. Remove only refs we created.
         for folder, meta in reversed(made):
             tree = checkout(folder, meta)
-            if tree.exists() and git(root, "worktree", "remove", str(tree), check=False).returncode == 0:
+            if (tree.exists() and checkout_is_clean(tree)
+                    and git(root, "worktree", "remove", str(tree), check=False).returncode == 0):
                 git(root, "update-ref", "-d", "refs/heads/" + meta["branch"], base, check=False)
             if not tree.exists():
                 (folder / "state.json").unlink(missing_ok=True)
@@ -238,6 +247,9 @@ def cleanup(folder, meta):
             if (value(tree, "rev-parse", "HEAD") != meta["commit"]
                     or value(tree, "symbolic-ref", "HEAD") != ref):
                 raise ReviewError("工作目錄在審查後已變更，已保留。")
+            if not checkout_is_clean(tree):
+                raise ReviewError("已保留工作目錄。請先檢查未提交或被 Git 忽略的檔案，"
+                                  f"移走需要保留的檔案後再按「重新清理」。工作目錄：{tree}")
             git(root, "worktree", "remove", str(tree))
         if git(root, "show-ref", "--verify", "--quiet", ref, check=False).returncode == 0:
             if ("branch " + ref) in value(root, "worktree", "list", "--porcelain").splitlines():
@@ -294,7 +306,7 @@ def review(store, project, rid, action, *, commit=None, path=None, cancel_unstar
         if (cancel_unstarted and not meta["cleaned"] and meta["status"] in ("ready", "discarded")
                 and meta["commit"] == meta["base"] and not meta.get("backup")):
             tree = checkout(folder, meta)
-            if not tree.exists() or not value(tree, "status", "--porcelain", "--ignored", "--untracked-files=all"):
+            if not tree.exists() or checkout_is_clean(tree):
                 meta["status"] = "discarded"
                 save(folder, meta)
                 cleanup(folder, meta)

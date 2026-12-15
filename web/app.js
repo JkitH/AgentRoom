@@ -384,6 +384,7 @@ function agentMsgHTML(m) {
 }
 
 async function selectWorktrees(initialize = false) {
+  if (!initialize) draftApproval = null;
   if (!initialize && ["worktree", "direct", "nogit"].includes(paired)) { paired = false; renderComposer(); return; }
   const id = cur?.id;
   if (!id || !hasGroup("worktree")) return;
@@ -399,7 +400,7 @@ async function selectWorktrees(initialize = false) {
     if (!repo.target) throw new Error("請先切到要合併的 Git 分支。");
     repoHint = `各自的 worktree 從 ${repo.target} 已提交的版本開始。${repo.dirty ? "目前未提交的變更會留在原專案。" : ""}`;
     paired = "worktree"; selected = participants[0]; renderComposer(); $("#input").focus(); closeSlash();
-  } catch (e) { if (cur?.id === id) { paired = false; renderComposer(); toast(e.message); } }
+  } catch (e) { if (cur?.id === id && paired === "checking") { paired = false; renderComposer(); toast(e.message); } }
 }
 
 const reviewCache = new Map();
@@ -591,6 +592,7 @@ function renderSwitch() {
   if (hasGroup("analysis") || paired === "analysis") {
     sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill pair-toggle" aria-pressed="${paired === "analysis"}" title="選取兩到四位，各自串流回覆">多人唯讀分析</button>`);
     sw.querySelector(".pair-toggle").onclick = () => {
+      draftApproval = null;
       paired = paired === "analysis" ? false : "analysis";
       if (paired) { participants = initialParticipants("analysis"); selected = participants[0]; }
       renderComposer(); $("#input").focus(); closeSlash();
@@ -604,6 +606,7 @@ function renderSwitch() {
     const a = b.dataset.a;
     if (!paired) return pick(a);
     if (!["analysis", "worktree", "nogit"].includes(paired)) return;
+    draftApproval = null;
     participants = participants.includes(a) ? participants.filter(k => k !== a) : [...participants.filter(k => participantType(k) !== participantType(a)), a];
     renderComposer(); $("#input").focus();
   });
@@ -663,7 +666,12 @@ function startsWithHandle(text, name) {
 }
 
 function draftTarget(draft) {
-  if (draft.mode) return {agent: draft.agents.join(","), key: draft.mentionKey, name: draft.address};
+  if (draft.mode) {
+    // Keep the address bound while the repository check is in progress.
+    const group = ["checking", "nogit"].includes(draft.mode) ? "worktree" : draft.mode;
+    return {agent: draft.agents.join(","), key: draft.mentionKey, name: draft.address,
+      group, writer: group === "direct" ? directWriter : undefined};
+  }
   const agent = draftAgent(draft.handle);
   const key = draft.handle?.nicknameKey || AG[agent]?.nickname_key || agent;
   return {agent, key, name: draft.handle?.name || "", mode: AG[agent]?.approval?.mode};
@@ -671,7 +679,9 @@ function draftTarget(draft) {
 
 function changedRecipient(target) {
   return draftApproval && draftApproval.pid === cur?.id &&
-    (draftApproval.agent !== target.agent || draftApproval.key !== target.key || draftApproval.name !== target.name);
+    (draftApproval.agent !== target.agent || draftApproval.key !== target.key ||
+      draftApproval.name !== target.name || draftApproval.group !== target.group ||
+      draftApproval.writer !== target.writer);
 }
 
 // The same text can parse differently after a refresh. Only accept another
@@ -687,7 +697,9 @@ function renderApprovalHint(draft, running) {
   const target = draftTarget(draft);
   const recipient = target.agent;
   const text = $("#input").value.trim();
-  if (!cur || paired || (!text && !pending.length)) {
+  // Manual groups can also have an explicit @address overriding the pills.
+  // Only user selections may reset that binding, never a catalog refresh.
+  if (!cur || (!text && !pending.length)) {
     draftApproval = null;
   } else if (draftApproval?.pid !== cur.id || addressEdited(text, target.name)) {
     draftApproval = {pid: cur.id, text, ...target};
@@ -747,6 +759,12 @@ $("#approvalQueue").onclick = e => {
 function renderComposer() {
   renderSwitch();
   renderRunStatus();
+  const restore = $("#restoreDraft");
+  restore.hidden = !failedDrafts.some(d => d.pid === cur?.id);
+  if (!restore.hidden) {
+    restore.disabled = !composerEmpty();
+    restore.textContent = restore.disabled ? "輸入框和附件清空後可還原未送出的草稿" : "還原未送出的草稿";
+  }
   const hint = $("#worktreeHint");
   hint.hidden = !paired || paired === "analysis";
   hint.textContent = repoHint;
@@ -754,6 +772,7 @@ function renderComposer() {
     const choices = [["初始化 Git 並提交", () => {
       if (confirm("將目前所有未忽略的專案檔案建立為本機起始提交？")) selectWorktrees(true);
     }], ...participants.filter(a => validGroup("direct", participants, a)).map(a => [aname(a) + " 直接改檔", () => {
+      draftApproval = null;
       paired = "direct"; directWriter = a; repoHint = aname(a) + " 直接改原專案，其餘參與者唯讀。"; renderComposer();
     }])];
     for (const [label, click] of choices) {
@@ -2507,7 +2526,8 @@ function addressedDraft(text) {
   if (handles.length > 1) {
     const hermes = handles.find(h => participantType(h.agent) === "hermes");
     if (hermes?.agent === "hermes" && !hermes.nickname) {
-      const available = eligible(paired === "worktree" ? "worktree" : "analysis").filter(a => participantType(a) === "hermes");
+      const operation = ["checking", "nogit", "worktree"].includes(paired) ? "worktree" : "analysis";
+      const available = eligible(operation).filter(a => participantType(a) === "hermes");
       const chosen = paired ? participants.find(a => available.includes(a)) : available.includes(selected) && selected;
       hermes.agent = chosen || (available.length === 1 ? available[0] : "hermes");
     }
@@ -2518,6 +2538,27 @@ function addressedDraft(text) {
   if (paired) return {mode: paired, agents: participants, text};
   return {handle: handles[0], text: rest};
 }
+
+// A slow reply belongs to the submitted draft, never to the next message.
+// Keep displaced drafts in this tab, scoped to their original project.
+const failedDrafts = [];
+let lastSubmission = 0;
+const composerEmpty = () => !$("#input").value && !pending.length;
+
+function restoreDraft(saved) {
+  $("#input").value = saved.raw;
+  pending = saved.attachments;
+  draftApproval = saved.approval;
+  renderPending();
+  autosize();
+}
+
+$("#restoreDraft").onclick = () => {
+  const index = failedDrafts.findIndex(d => d.pid === cur?.id);
+  if (index < 0 || !composerEmpty()) return;
+  restoreDraft(failedDrafts.splice(index, 1)[0]);
+  $("#input").focus();
+};
 
 async function send() {
   if (!cur) return;
@@ -2561,19 +2602,29 @@ async function send() {
       mention: handle?.nickname, expected_recipient: key, expected_approval: mode };
   }
   if (!text.trim() && !files.length) return;
-  const raw = input.value;
-  const submitted = draftApproval;
+  const submission = ++lastSubmission;
+  const project = projectRequest;
+  const saved = {pid: cur.id, raw: input.value, approval: draftApproval,
+    attachments: pending.map(p => ({...p, url: null}))};
+  // Uploaded images can be displayed from their project path on recovery.
+  clearPending();
   input.value = ""; autosize();
   try {
-    await api(`/projects/${cur.id}/send`, { method: "POST", body: { ...target, text, files } });
-    clearPending(); renderComposer();
+    await api(`/projects/${saved.pid}/send`, { method: "POST", body: { ...target, text, files } });
   } catch (e) {
-    toast(e.message); input.value = raw; draftApproval = submitted; autosize();
+    if (cur?.id === saved.pid && project === projectRequest && submission === lastSubmission && composerEmpty()) {
+      restoreDraft(saved);
+    } else {
+      failedDrafts.push(saved);
+      if (cur?.id !== saved.pid) return;
+      renderComposer();
+    }
+    toast(e.message);
     if (e.status === 409) {
       await loadAgents(false);
-      if (e.message === modeChanged && submitted && draftApproval === submitted && input.value === raw) {
-        const current = draftTarget(addressedDraft(raw.trim()));
-        if (!changedRecipient(current)) submitted.mode = current.mode;
+      if (e.message === modeChanged && saved.approval && draftApproval === saved.approval && input.value === saved.raw) {
+        const current = draftTarget(addressedDraft(saved.raw.trim()));
+        if (!changedRecipient(current)) saved.approval.mode = current.mode;
       }
     }
   }

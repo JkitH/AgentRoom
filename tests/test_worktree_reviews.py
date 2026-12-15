@@ -144,6 +144,36 @@ class Worktrees(unittest.TestCase):
         self.assertFalse(wt.checkout(folder, meta).exists())
         self.assertEqual(self.git("branch", "--list", meta["branch"]), "")
 
+    def test_ignored_files_survive_merge_discard_and_cleanup_retries(self):
+        with (self.repo / ".git" / "info" / "exclude").open("a") as rules:
+            rules.write("\nlocal-notes/\n")
+        for agent, action in (("claude", "merge"), ("codex", "discard")):
+            with self.subTest(action=action):
+                with wt.writer(self.store, self.repo, self.ids[agent], agent) as (cwd, _):
+                    note = Path(cwd) / "local-notes" / "private.txt"
+                    if action == "merge":
+                        (Path(cwd) / "shared.txt").write_text("reviewed")
+                if action == "merge":
+                    self.review(agent)  # The ignored file can also arrive after the snapshot.
+                note.parent.mkdir()
+                note.write_text("manual note")
+                if action == "discard":
+                    self.assertFalse(self.review(agent, cancel_unstarted=True)["cleaned"])
+                for _ in range(2):
+                    result = self.decide(agent, action)
+                    self.assertEqual(result["status"], "merged" if action == "merge" else "discarded")
+                    self.assertFalse(result["cleaned"])
+                    self.assertIn("忽略", result["cleanup_error"])
+                    self.assertEqual(note.read_text(), "manual note")
+                    ref = result.get("backup", "HEAD")
+                    self.assertEqual(self.git("ls-tree", ref, "local-notes"), "")
+                note.parent.rename(self.store / agent)
+                retried = self.decide(agent, action)
+                self.assertTrue(retried["cleaned"])
+                self.assertNotIn("cleanup_error", retried)
+        self.assertEqual(self.git("show", "HEAD:shared.txt"), "reviewed")
+        self.assert_cleaned()
+
     def test_edit_scope_and_live_lease(self):
         with wt.writer(self.store, self.repo, self.ids["claude"], "claude") as (cwd, _):
             tree = Path(cwd)
