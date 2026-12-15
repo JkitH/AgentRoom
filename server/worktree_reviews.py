@@ -144,6 +144,7 @@ def prepare(store, project, ids, source=None, *, container_hermes=False):
                 meta["checkout"] = str(container_tree_dir(project) / rid)
             if resolution:
                 meta["resolves"] = source["rid"]
+                meta["resolution_tree"] = resolution
                 meta["check_markers"] = origin.get("conflicts", [])
             save(folder, meta)
             made.append((folder, meta))
@@ -187,25 +188,26 @@ def check_writer(store, project, rid, base):
         raise ReviewError("等待核准期間工作目錄的分支或起始版本已變更，已停止執行。")
 
 
-def freeze(folder, meta, *, cancel_unstarted=False):
+def freeze(folder, meta):
     if meta["status"] != "writing":
         return
     with lock(folder / "writer.lock", block=False):
         tree = checkout(folder, meta)
         if not tree.is_dir() or value(tree, "symbolic-ref", "HEAD") != "refs/heads/" + meta["branch"]:
             raise ReviewError("工作目錄的分支已變更，保留現場供檢查。")
-        if cancel_unstarted or meta.get("unstarted"):
-            # Both Git status columns set means 'add -A' could overwrite a
-            # staged version that exists in neither HEAD nor the working file.
-            status = git(tree, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no").stdout
-            if any(entry and b" " not in entry[:2] for entry in status.split(b"\0")):
-                if not meta.get("unstarted"):
-                    meta["unstarted"] = True
-                    save(folder, meta)  # A later review refresh must preserve the index too.
+        old = value(tree, "rev-parse", "HEAD")
+        # read-tree seeds conflict markers in the index. Compare against that
+        # initial tree so the writer can edit them without losing user staging.
+        baseline = meta.get("resolution_tree", old) if old == meta["base"] else old
+        staged = git(tree, "diff", "--cached", "--name-only", "--no-renames", "-z", baseline, "--").stdout
+        if staged:
+            # A staged deletion followed by a new file at the same path shows
+            # up as untracked. 'add -A' would silently undo the deletion.
+            unstaged = git(tree, "ls-files", "--modified", "--others", "--exclude-standard", "-z").stdout
+            if not set(staged.split(b"\0")[:-1]).isdisjoint(unstaged.split(b"\0")[:-1]):
                 raise ReviewError("工作目錄中有檔案暫存後又被修改，請先處理再重新讀取。")
         git(tree, "add", "-A", "--", ".")
         content = value(tree, "write-tree")
-        old = value(tree, "rev-parse", "HEAD")
         if value(tree, "rev-parse", "HEAD^{tree}") == content:
             commit = old
         else:
@@ -286,14 +288,16 @@ def review(store, project, rid, action, *, commit=None, path=None, cancel_unstar
         raise ReviewError("找不到這次改檔的審查紀錄。")
     with lock(folder / "review.lock"):
         meta = read(folder, project)
-        freeze(folder, meta, cancel_unstarted=cancel_unstarted)
+        freeze(folder, meta)
         # A rejected launch has no agent changes. Keep any edits made while
         # the card was open, including files that Git would otherwise ignore.
-        if (cancel_unstarted and meta["status"] == "ready" and meta["commit"] == meta["base"]
-                and not value(checkout(folder, meta), "status", "--porcelain", "--ignored", "--untracked-files=all")):
-            meta["status"] = "discarded"
-            save(folder, meta)
-            cleanup(folder, meta)
+        if (cancel_unstarted and not meta["cleaned"] and meta["status"] in ("ready", "discarded")
+                and meta["commit"] == meta["base"] and not meta.get("backup")):
+            tree = checkout(folder, meta)
+            if not tree.exists() or not value(tree, "status", "--porcelain", "--ignored", "--untracked-files=all"):
+                meta["status"] = "discarded"
+                save(folder, meta)
+                cleanup(folder, meta)
         if action == "diff":
             if path not in [f["path"] for f in changed(meta)]:
                 raise ReviewError("這個檔案不在本次變更內。")

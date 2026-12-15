@@ -139,6 +139,16 @@ class HermesApprovals(ProjectService):
                 self.assertTrue(msg["error"])
                 self.assertFalse(msg["approvals"])
 
+    def test_reassigned_nickname_rejects_stale_recipient_even_with_same_mode(self):
+        self.api("agents/hermes/nickname", {"key": "instance:box", "nickname": ""})
+        self.api("agents/hermes/nickname", {"key": "native", "nickname": "小紫"})
+        with self.assertRaises(HTTPError) as rejected:
+            self.api(self.base + "send", {"agent": "hermes", "instance": "box", "mention": "小紫",
+                                          "expected_recipient": "instance:box",
+                                          "expected_approval": "interactive", "text": "check"})
+        self.assertEqual(rejected.exception.code, 409)
+        self.assertEqual(self.api(self.base + "messages")["messages"], [])
+
     def test_nickname_handoff_and_return_require_fresh_decisions(self):
         self.start("handoff")
         runs = set()

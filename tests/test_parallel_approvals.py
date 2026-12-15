@@ -1,4 +1,6 @@
 """Run-scoped permissions across group workers and automatic handoffs."""
+from contextlib import ExitStack
+import fcntl
 from pathlib import Path
 import subprocess
 import time
@@ -186,6 +188,45 @@ class ParallelApprovals(ProjectService):
         listing = subprocess.check_output(git + ["worktree", "list", "--porcelain"], text=True)
         self.assertEqual(listing.count("worktree "), 1)
         self.assertEqual(subprocess.check_output(git + ["branch", "--list", "agentroom/*"], text=True), "")
+
+    def test_restart_after_refusal_or_stop_before_cleanup(self):
+        (self.project / "tracked.txt").write_text("original")
+        self.api(self.base + "repository", {})
+        expected = {"codex": "denied", "claude": "cancelled", "gemini": "denied"}
+        msg, cards = self.group(list(expected))
+        tree = Path(cards["gemini"]["cwd"])
+        tracked = tree / "tracked.txt"
+        tracked.write_text("only in the index")
+        subprocess.run(["git", "-C", str(tree), "add", "tracked.txt"], check=True)
+        tracked.write_text("original")
+
+        # Let the decisions reach disk, but interrupt before review can freeze any checkout.
+        with ExitStack() as stack:
+            for card in cards.values():
+                path = self.data / "reviews" / card["run_id"] / "review.lock"
+                lock = stack.enter_context(path.open("a+b"))
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            self.decide(cards["codex"], "deny")
+            self.decide(cards["gemini"], "deny")
+            self.api(self.base + "stop", {"run_id": cards["claude"]["run_id"]})
+            self.wait_for(lambda room: {r["agent"]: a["status"] for r in room["runs"]
+                                        for a in r["approvals"]} == expected)
+            self.srv.kill()
+            self.srv.wait()
+        self.start_service()
+        replies = {m["agent"]: m for m in self.api(self.base + "messages")["messages"]
+                   if m.get("request_id") == msg["id"]}
+        self.assertEqual({a: m["approvals"][0]["status"] for a, m in replies.items()}, expected)
+        for agent in ("codex", "claude"):
+            self.assertTrue(replies[agent]["cancelled_checkout"])
+            self.assertFalse(Path(cards[agent]["cwd"]).exists())
+        self.assertIn("暫存", replies["gemini"]["review_error"])
+        with self.assertRaises(HTTPError) as blocked:
+            self.api(self.base + "reviews/" + cards["gemini"]["run_id"])
+        self.assertEqual(blocked.exception.code, 409)
+        self.assertEqual(tracked.read_text(), "original")
+        self.assertEqual(subprocess.check_output(["git", "-C", str(tree), "show", ":tracked.txt"],
+                                                 text=True), "only in the index")
 
     def test_interrupted_launch_preserves_manual_and_ignored_files(self):
         (self.project / ".gitignore").write_text("ignored.txt\n")

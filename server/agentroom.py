@@ -2368,7 +2368,7 @@ def review_op(project, action, **fields):
 
 
 def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False, worktree=False,
-               participants=None, source=None, direct_writer=None, expected_approval=None):
+               participants=None, source=None, direct_writer=None, expected_approval=None, expected_recipient=None):
     with LOCK:
         pid = project["id"]
         if project_turns(pid):
@@ -2388,7 +2388,9 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
                 target = next((v for n, v in hermes_names(cfg, project).items() if n == mention), None)
                 if not target:
                     return None, "這個 Hermes 暱稱已變更，請重新選擇。"
-                _, item, profile = target
+                key, item, profile = target
+                if expected_recipient is not None and expected_recipient != key:
+                    return None, "這個 Hermes 暱稱已變更，請重新選擇。"
                 expected = "hermes:" + item["id"] if item else "hermes"
                 if expected not in participants:
                     return None, "暱稱和選取的 Hermes 不符。"
@@ -2406,8 +2408,10 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
                 return None, err
             if not turn.custom and not cfg["agents"][turn.agent].get("enabled", True):
                 return None, f"{AGENTS[turn.agent]['name']} 已在設定中關閉，請先到設定開啟。"
-            # A gateway may disappear between displaying the draft and sending it.
-            # Compare against the actual resolved turn, never use the client value to grant access.
+            # A nickname can be reassigned even when both instances have the same
+            # approval mode. Client expectations can only reject the resolved turn.
+            if expected_recipient is not None and expected_recipient != (turn.nickname_key or turn.agent):
+                return None, "收件對象已變更，請重新選擇 agent 或修改開頭的 @點名。"
             if expected_approval is not None and expected_approval != turn.approval()["mode"]:
                 return None, "核准方式已變更，請確認提示後再送出。"
             turns = [turn]
@@ -3106,7 +3110,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "專案資料夾不見了"}, 400)
                 msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), analysis,
                                       worktree, participants=b.get("agents"), direct_writer=direct,
-                                      expected_approval=b.get("expected_approval"))
+                                      expected_approval=b.get("expected_approval"),
+                                      expected_recipient=b.get("expected_recipient"))
                 if err:
                     return self.send_json({"error": err}, 409)
                 return self.send_json({"message": msg})
@@ -3515,11 +3520,13 @@ def recover_interrupted_approvals():
                     rid = receipt["run_id"]
                     if not any(m.get("run_id") == rid for m in messages(pid)):
                         cards = receipt["approvals"]
-                        # Only a matching pending launch proves the writer never started.
+                        # A refusal or cancellation is persisted before run_chain
+                        # can clean the checkout. Never infer this for a delivered grant.
                         card = cards[0] if isinstance(cards, list) and len(cards) == 1 else None
                         if (not is_host(project) and path.name == f"approval-{rid}.json"
                                 and isinstance(card, dict) and card.get("operation_type") == "worktree"
-                                and card.get("status") in ("pending", "responding")
+                                and card.get("status") in ("pending", "responding", "denied", "cancelled", "expired")
+                                and card.get("decision") in (None, "deny")
                                 and card.get("project_id") == pid and card.get("run_id") == rid
                                 and card.get("agent") == receipt.get("agent")
                                 and card.get("request_id") == receipt.get("request_id")):

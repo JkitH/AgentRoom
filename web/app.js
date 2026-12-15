@@ -652,17 +652,47 @@ function draftAgent(handle) {
   return available.length === 1 ? available[0] : "";
 }
 
-// Remember which mode the user started composing under. A background
-// catalog refresh can change the hint without changing the draft.
+// Keep the original destination across catalog refreshes, even if a former
+// @nickname now parses as ordinary text or points to a different instance.
 let draftApproval = null;
+const recipientChanged = "收件對象已變更，請重新選擇 agent 或修改開頭的 @點名。";
+const modeChanged = "核准方式已變更，請確認提示後再送出。";
+function startsWithHandle(text, name) {
+  return text.startsWith("@") && text.slice(1, 1 + name.length).toLowerCase() === name.toLowerCase()
+    && (!text[1 + name.length] || /[\s,:：，]/.test(text[1 + name.length]));
+}
+
+function draftTarget(draft) {
+  if (draft.mode) return {agent: draft.agents.join(","), key: draft.mentionKey, name: draft.address};
+  const agent = draftAgent(draft.handle);
+  const key = draft.handle?.nicknameKey || AG[agent]?.nickname_key || agent;
+  return {agent, key, name: draft.handle?.name || "", mode: AG[agent]?.approval?.mode};
+}
+
+function changedRecipient(target) {
+  return draftApproval && draftApproval.pid === cur?.id &&
+    (draftApproval.agent !== target.agent || draftApproval.key !== target.key || draftApproval.name !== target.name);
+}
+
+// The same text can parse differently after a refresh. Only accept another
+// address when its prefix was actually added, removed or edited by the user.
+function addressEdited(text, name) {
+  const old = draftApproval;
+  return old.name !== name && ((old.name && !startsWithHandle(text, old.name)) ||
+    (name && !startsWithHandle(old.text, name)));
+}
+
 function renderApprovalHint(draft, running) {
   const node = $("#approvalHint");
-  const recipient = draftAgent(draft.handle);
-  const mode = AG[recipient]?.approval?.mode;
-  if (!cur || draft.mode || (!draft.text && !pending.length)) {
+  const target = draftTarget(draft);
+  const recipient = target.agent;
+  const text = $("#input").value.trim();
+  if (!cur || paired || (!text && !pending.length)) {
     draftApproval = null;
-  } else if (mode && (draftApproval?.pid !== cur.id || draftApproval.agent !== recipient)) {
-    draftApproval = {pid: cur.id, agent: recipient, mode};
+  } else if (draftApproval?.pid !== cur.id || addressEdited(text, target.name)) {
+    draftApproval = {pid: cur.id, text, ...target};
+  } else {
+    draftApproval.text = text;
   }
   const agent = running?.agent || recipient;
   const info = running ? running.approval : AG[agent]?.approval;
@@ -676,6 +706,7 @@ function renderApprovalHint(draft, running) {
     } else if (!running?.analysis && (running || ORDER.includes(agent))) {
       html = approvalNotice(info, {agent, name});
     }
+    if (!running && changedRecipient(target)) html += '<div class="approval-mode">' + recipientChanged + '</div>';
   }
   // Avoid repeating the live-region announcement on every keystroke.
   if (node._notice === html) return;
@@ -803,6 +834,7 @@ function zoom(src) {
 
 function pick(a) {
   if (!ORDER.includes(a)) return;
+  draftApproval = null;
   paired = false;
   selected = a;
   store.set("agent", a);
@@ -2292,7 +2324,7 @@ function chooseSlash(x) {
   const pos = x.name.length + 2;
   inp.setSelectionRange(pos, pos);
   closeSlash();
-  autosize(); renderComposer(); inp.focus();
+  autosize(); inp.focus();
 }
 
 function slashKey(e) {
@@ -2458,15 +2490,15 @@ function addressedDraft(text) {
     const aliases = agentOrder.filter(a => !allAgents[a].custom).flatMap(agent => [agent, allAgents[agent].name].map(name => ({name, agent})));
     for (const agent of ORDER) {
       const name = AG[agent].nickname;
-      if (name) aliases.push({name, agent, nickname: name});
+      if (name) aliases.push({name, agent, nickname: name, nicknameKey: AG[agent].nickname_key});
     }
     for (const profile of AG.hermes.profiles || []) {
-      if (profile.nickname) aliases.push({name: profile.nickname, agent: "hermes", nickname: profile.nickname});
+      if (profile.nickname) aliases.push({name: profile.nickname, agent: "hermes", nickname: profile.nickname,
+        nicknameKey: profile.nickname_key});
     }
     aliases.sort((a, b) => b.name.length - a.name.length);
     while (rest.startsWith("@")) {
-      const handle = aliases.find(({name}) => rest.slice(1, 1 + name.length).toLowerCase() === name.toLowerCase()
-        && (!rest[1 + name.length] || /[\s,:：，]/.test(rest[1 + name.length])));
+      const handle = aliases.find(({name}) => startsWithHandle(rest, name));
       if (!handle) break;
       handles.push(handle);
       rest = rest.slice(1 + handle.name.length).replace(/^[\s,:：，]+/, "");
@@ -2479,7 +2511,9 @@ function addressedDraft(text) {
       const chosen = paired ? participants.find(a => available.includes(a)) : available.includes(selected) && selected;
       hermes.agent = chosen || (available.length === 1 ? available[0] : "hermes");
     }
-    return {mode: paired || "analysis", agents: handles.map(h => h.agent), mention: hermes?.nickname, text: rest};
+    const address = text.slice(1, text.length - rest.length).replace(/[\s,:：，]+$/, "");
+    return {mode: paired || "analysis", agents: handles.map(h => h.agent), mention: hermes?.nickname,
+      mentionKey: hermes?.nicknameKey, address, text: rest};
   }
   if (paired) return {mode: paired, agents: participants, text};
   return {handle: handles[0], text: rest};
@@ -2502,39 +2536,45 @@ async function send() {
   if (hostOffline(cur)) { toast("請先重新配對這個專案的遠端主機。"); return; }
   if (["checking", "nogit"].includes(paired)) return;
   const draft = addressedDraft(text);
+  const destination = draftTarget(draft);
+  if (changedRecipient(destination)) return toast(recipientChanged);
   let target;
   if (draft.mode) {
     if (!validGroup(draft.mode, draft.agents, directWriter)) return toast("請選擇目前專案中可執行這項操作的參與者。");
-    target = { agents: draft.agents, mode: draft.mode, writer: directWriter, mention: draft.mention };
+    target = { agents: draft.agents, mode: draft.mode, writer: directWriter, mention: draft.mention,
+      expected_recipient: draft.mentionKey };
     text = draft.text;
   } else {
     const handle = draft.handle;
+    const {agent, key, mode} = destination;
+    if (!agent) return toast("請選擇要呼叫的 Hermes，或使用它的暱稱。");
+    if (!ORDER.includes(agent)) return toast("這個 agent 在目前的專案中無法使用。");
+    if (draftApproval?.pid === cur.id && draftApproval.mode !== mode) {
+      draftApproval.mode = mode;
+      return toast(modeChanged);
+    }
     if (handle) {
-      const agent = draftAgent(handle);
-      if (!agent) return toast("請選擇要呼叫的 Hermes，或使用它的暱稱。");
-      if (!ORDER.includes(agent)) return toast("這個 agent 在目前的專案中無法使用。");
       pick(agent);
       text = draft.text;
     }
-    const mode = AG[selected]?.approval?.mode;
-    if (draftApproval?.pid === cur.id && draftApproval.agent === selected && draftApproval.mode !== mode) {
-      draftApproval.mode = mode;
-      return toast("核准方式已變更，請確認提示後再送出。");
-    }
-    target = { agent: AG[selected]?.instance ? "hermes" : selected, instance: AG[selected]?.instance,
-      mention: handle?.nickname, expected_approval: mode };
+    target = { agent: AG[agent]?.instance ? "hermes" : agent, instance: AG[agent]?.instance,
+      mention: handle?.nickname, expected_recipient: key, expected_approval: mode };
   }
   if (!text.trim() && !files.length) return;
   const raw = input.value;
+  const submitted = draftApproval;
   input.value = ""; autosize();
   try {
     await api(`/projects/${cur.id}/send`, { method: "POST", body: { ...target, text, files } });
     clearPending(); renderComposer();
   } catch (e) {
-    toast(e.message); input.value = raw; autosize();
+    toast(e.message); input.value = raw; draftApproval = submitted; autosize();
     if (e.status === 409) {
-      draftApproval = null;
-      loadAgents(false);
+      await loadAgents(false);
+      if (e.message === modeChanged && submitted && draftApproval === submitted && input.value === raw) {
+        const current = draftTarget(addressedDraft(raw.trim()));
+        if (!changedRecipient(current)) submitted.mode = current.mode;
+      }
     }
   }
 }
@@ -2692,6 +2732,10 @@ $("#addProject").onclick = askFolder;
 $("#emptyAdd").onclick = askFolder;
 $("#resetBtn").onclick = resetChat;
 $("#sendBtn").onclick = send;
+$("#sendBtn").addEventListener("keydown", e => {
+  // A button dispatches another native click for every repeated Enter.
+  if (e.key === "Enter" && e.repeat) e.preventDefault();
+});
 $("#menuBtn").onclick = () => document.body.classList.toggle("drawer");
 $("#scrim").onclick = () => document.body.classList.remove("drawer");
 $("#ppath").onclick = () => { if (cur) reveal(cur.path); };

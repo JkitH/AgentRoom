@@ -180,7 +180,64 @@ class CustomManagementBrowser(ProjectService):
         self.assertEqual(sent.value.status, 200)
         self.assertEqual(self.wait_done(pid)["text"], "1")
 
+    def test_focus_refresh_does_not_retarget_a_renamed_hermes_draft(self):
+        pid = setup_hermes(self)
+        del self.cfg["agents"]["hermes"]["native_gateway"]
+        self.configure()
+        self.api("agents/refresh?pid=" + pid, {})
+        page = self.page
+        page.goto(self.url + "/?lang=zh-TW")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator('[data-a="hermes"]').click()
+        hint, draft = page.locator("#approvalHint"), page.locator("#input")
+        expect(hint).to_contain_text("略過核准")
+        draft.fill("@小紫 HERMES_ENV_TEST")
+        expect(hint).to_contain_text("Hermes TUI gateway")
+        self.api("agents/hermes/nickname", {"key": "instance:box", "nickname": "小藍"})
+        page.evaluate('window.dispatchEvent(new Event("focus"))')
+        expect(hint).to_contain_text("收件對象已變更", timeout=20_000)
+        draft.press("Enter")
+        expect(draft).to_have_value("@小紫 HERMES_ENV_TEST")
+        # Editing the body or trying again must not send the literal @name to legacy Hermes.
+        draft.fill("@小紫 HERMES_ENV_TEST again")
+        page.locator("#sendBtn").click()
+        expect(draft).to_have_value("@小紫 HERMES_ENV_TEST again")
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+        (self.project / "d3-mode").write_text("restricted")
+        draft.fill("@小藍 HERMES_ENV_TEST")
+        expect(hint).to_contain_text("Hermes TUI gateway")
+        with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
+            draft.press("Enter")
+        self.assertEqual(sent.value.status, 200)
+        self.assertEqual(sent.value.request.post_data_json["expected_recipient"], "instance:box")
+        page.locator(".approval").get_by_role("button", name="拒絕").click()
+        self.assertEqual(self.wait_done(pid)["approvals"][0]["status"], "denied")
+
+    def test_renamed_mention_cannot_turn_a_group_draft_into_a_single_send(self):
+        pid = setup_hermes(self)
+        page = self.page
+        page.goto(self.url + "/?lang=zh-TW")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator('[data-a="claude"]').click()
+        draft = page.locator("#input")
+        draft.fill("@claude @小紫 check")
+        expect(page.locator("#approvalHint")).to_be_hidden()
+        self.api("agents/hermes/nickname", {"key": "instance:box", "nickname": "小藍"})
+        page.evaluate('window.dispatchEvent(new Event("focus"))')
+        expect(page.locator("#approvalHint")).to_contain_text("收件對象已變更", timeout=20_000)
+        draft.press("Enter")
+        expect(draft).to_have_value("@claude @小紫 check")
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+        draft.fill("@claude @小藍 check")
+        expect(page.locator("#approvalHint")).to_be_hidden()
+
     def test_focus_refresh_does_not_accept_legacy_mode_for_an_existing_draft(self):
+        self.check_held_enter("#input")
+
+    def test_held_enter_on_send_button_does_not_confirm_mode_change(self):
+        self.check_held_enter("#sendBtn")
+
+    def check_held_enter(self, focus):
         pid = setup_hermes(self)
         page = self.page
         page.goto(self.url + "/?lang=zh-TW")
@@ -194,6 +251,7 @@ class CustomManagementBrowser(ProjectService):
         page.evaluate('window.dispatchEvent(new Event("focus"))')
         expect(hint).to_contain_text("略過核准", timeout=20_000)
         # Neither a background refresh nor keyboard auto-repeat confirms a downgrade.
+        page.locator(focus).focus()
         page.keyboard.down("Enter")
         page.keyboard.down("Enter")
         page.keyboard.up("Enter")
