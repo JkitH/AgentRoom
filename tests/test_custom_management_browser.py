@@ -180,6 +180,32 @@ class CustomManagementBrowser(ProjectService):
         self.assertEqual(sent.value.status, 200)
         self.assertEqual(self.wait_done(pid)["text"], "1")
 
+    def test_focus_refresh_does_not_accept_legacy_mode_for_an_existing_draft(self):
+        pid = setup_hermes(self)
+        page = self.page
+        page.goto(self.url + "/?lang=zh-TW")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator('[data-a="hermes"]').click()
+        hint, draft = page.locator("#approvalHint"), page.locator("#input")
+        expect(hint).to_contain_text("Hermes TUI gateway")
+        draft.fill("HERMES_ENV_TEST")
+        del self.cfg["agents"]["hermes"]["native_gateway"]
+        self.configure()
+        page.evaluate('window.dispatchEvent(new Event("focus"))')
+        expect(hint).to_contain_text("略過核准", timeout=20_000)
+        # Neither a background refresh nor keyboard auto-repeat confirms a downgrade.
+        page.keyboard.down("Enter")
+        page.keyboard.down("Enter")
+        page.keyboard.up("Enter")
+        expect(page.locator("#toast")).to_contain_text("核准方式已變更")
+        expect(draft).to_have_value("HERMES_ENV_TEST")
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+        with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
+            page.locator("#sendBtn").click()
+        self.assertEqual(sent.value.status, 200)
+        self.assertEqual(sent.value.request.post_data_json["expected_approval"], "legacy_hermes")
+        self.assertEqual(self.wait_done(pid)["text"], "1")
+
     def test_stop_while_output_is_unavailable(self):
         polls, starts = self.interrupt_stream()
         self.stop_button.click()

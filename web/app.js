@@ -652,9 +652,19 @@ function draftAgent(handle) {
   return available.length === 1 ? available[0] : "";
 }
 
+// Remember which mode the user started composing under. A background
+// catalog refresh can change the hint without changing the draft.
+let draftApproval = null;
 function renderApprovalHint(draft, running) {
   const node = $("#approvalHint");
-  const agent = running?.agent || draftAgent(draft.handle);
+  const recipient = draftAgent(draft.handle);
+  const mode = AG[recipient]?.approval?.mode;
+  if (!cur || draft.mode || (!draft.text && !pending.length)) {
+    draftApproval = null;
+  } else if (mode && (draftApproval?.pid !== cur.id || draftApproval.agent !== recipient)) {
+    draftApproval = {pid: cur.id, agent: recipient, mode};
+  }
+  const agent = running?.agent || recipient;
   const info = running ? running.approval : AG[agent]?.approval;
   const name = running ? speaker(running) : draft.handle?.nickname || (agent !== selected ? aname(agent) : "");
   let html = "";
@@ -2506,8 +2516,13 @@ async function send() {
       pick(agent);
       text = draft.text;
     }
+    const mode = AG[selected]?.approval?.mode;
+    if (draftApproval?.pid === cur.id && draftApproval.agent === selected && draftApproval.mode !== mode) {
+      draftApproval.mode = mode;
+      return toast("核准方式已變更，請確認提示後再送出。");
+    }
     target = { agent: AG[selected]?.instance ? "hermes" : selected, instance: AG[selected]?.instance,
-      mention: handle?.nickname, expected_approval: AG[selected]?.approval?.mode };
+      mention: handle?.nickname, expected_approval: mode };
   }
   if (!text.trim() && !files.length) return;
   const raw = input.value;
@@ -2517,7 +2532,10 @@ async function send() {
     clearPending(); renderComposer();
   } catch (e) {
     toast(e.message); input.value = raw; autosize();
-    if (e.status === 409) loadAgents(false);
+    if (e.status === 409) {
+      draftApproval = null;
+      loadAgents(false);
+    }
   }
 }
 
@@ -2744,7 +2762,10 @@ $("#input").addEventListener("click", () => updateSlash());
 $("#input").addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== $("#input")) closeSlash(); }, 120));
 $("#input").addEventListener("keydown", (e) => {
   if (slashKey(e)) return;
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+    e.preventDefault();
+    if (!e.repeat) send();
+  }
 });
 document.addEventListener("pointerdown", (e) => {
   if (popState.agent && !e.target.closest("#agentPopover, #agentStatus .ag")) closeAgentPopover();

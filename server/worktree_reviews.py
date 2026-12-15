@@ -187,13 +187,22 @@ def check_writer(store, project, rid, base):
         raise ReviewError("等待核准期間工作目錄的分支或起始版本已變更，已停止執行。")
 
 
-def freeze(folder, meta):
+def freeze(folder, meta, *, cancel_unstarted=False):
     if meta["status"] != "writing":
         return
     with lock(folder / "writer.lock", block=False):
         tree = checkout(folder, meta)
         if not tree.is_dir() or value(tree, "symbolic-ref", "HEAD") != "refs/heads/" + meta["branch"]:
             raise ReviewError("工作目錄的分支已變更，保留現場供檢查。")
+        if cancel_unstarted or meta.get("unstarted"):
+            # Both Git status columns set means 'add -A' could overwrite a
+            # staged version that exists in neither HEAD nor the working file.
+            status = git(tree, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no").stdout
+            if any(entry and b" " not in entry[:2] for entry in status.split(b"\0")):
+                if not meta.get("unstarted"):
+                    meta["unstarted"] = True
+                    save(folder, meta)  # A later review refresh must preserve the index too.
+                raise ReviewError("工作目錄中有檔案暫存後又被修改，請先處理再重新讀取。")
         git(tree, "add", "-A", "--", ".")
         content = value(tree, "write-tree")
         old = value(tree, "rev-parse", "HEAD")
@@ -277,11 +286,11 @@ def review(store, project, rid, action, *, commit=None, path=None, cancel_unstar
         raise ReviewError("找不到這次改檔的審查紀錄。")
     with lock(folder / "review.lock"):
         meta = read(folder, project)
-        freeze(folder, meta)
+        freeze(folder, meta, cancel_unstarted=cancel_unstarted)
         # A rejected launch has no agent changes. Keep any edits made while
         # the card was open, including files that Git would otherwise ignore.
         if (cancel_unstarted and meta["status"] == "ready" and meta["commit"] == meta["base"]
-                and not value(checkout(folder, meta), "status", "--porcelain", "--ignored")):
+                and not value(checkout(folder, meta), "status", "--porcelain", "--ignored", "--untracked-files=all")):
             meta["status"] = "discarded"
             save(folder, meta)
             cleanup(folder, meta)

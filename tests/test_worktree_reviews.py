@@ -105,6 +105,20 @@ class Worktrees(unittest.TestCase):
         self.assertEqual((self.repo / "shared.txt").read_text(), "local change")
         self.assertEqual(self.review("claude")["status"], "ready")
 
+    def test_cancel_unstarted_keeps_partially_staged_edits_across_refresh(self):
+        with wt.writer(self.store, self.repo, self.ids["codex"], "codex") as (cwd, _):
+            path = Path(cwd) / "shared.txt"
+            path.write_text("staged edit\n")
+            wt.git(cwd, "add", "shared.txt")
+            path.write_text("original\n")
+        for cancelling in (True, False):
+            with self.assertRaisesRegex(wt.ReviewError, "暫存"):
+                self.review("codex", cancel_unstarted=cancelling)
+            self.assertEqual(path.read_text(), "original\n")
+            self.assertEqual(wt.value(cwd, "show", ":shared.txt"), "staged edit")
+        wt.git(cwd, "restore", "--worktree", "shared.txt")
+        self.assertEqual(self.review("codex")["files"], [{"path": "shared.txt", "status": "M"}])
+
     def test_edit_scope_and_live_lease(self):
         with wt.writer(self.store, self.repo, self.ids["claude"], "claude") as (cwd, _):
             tree = Path(cwd)

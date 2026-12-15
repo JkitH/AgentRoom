@@ -2458,6 +2458,17 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
     return user_msg, None
 
 
+def finish_worktree(project, rid, msg, *, unstarted):
+    try:
+        if unstarted and not is_host(project):
+            review = wt.review(DATA, project["path"], rid, "info", cancel_unstarted=True)
+            msg.update(review=review, cancelled_checkout=review["cleaned"])
+        else:
+            msg["review"] = review_op(project, "info", rid=rid)
+    except (wt.ReviewError, OSError) as exc:
+        msg["review_error"] = str(exc)
+
+
 def run_chain(turn):
     try:
         while turn:
@@ -2475,14 +2486,7 @@ def run_chain(turn):
                 msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": turn.agent,
                        "text": turn.live_text.strip(), "tools": turn.tools, "error": f"AgentRoom 內部錯誤：{e}"}
             if turn.worktree:
-                try:
-                    if not turn.host and turn.proc is None:
-                        msg["review"] = wt.review(DATA, turn.project["path"], turn.run_id, "info", cancel_unstarted=True)
-                        msg["cancelled_checkout"] = msg["review"]["cleaned"]
-                    else:
-                        msg["review"] = review_op(turn.project, "info", rid=turn.run_id)
-                except (wt.ReviewError, OSError) as exc:
-                    msg["review_error"] = str(exc)
+                finish_worktree(turn.project, turn.run_id, msg, unstarted=turn.proc is None)
             turn = turn.finish(msg, acc)
     finally:
         with LOCK:
@@ -3510,7 +3514,17 @@ def recover_interrupted_approvals():
                     receipt = json.load(stream)
                     rid = receipt["run_id"]
                     if not any(m.get("run_id") == rid for m in messages(pid)):
-                        for a in receipt["approvals"]:
+                        cards = receipt["approvals"]
+                        # Only a matching pending launch proves the writer never started.
+                        card = cards[0] if isinstance(cards, list) and len(cards) == 1 else None
+                        if (not is_host(project) and path.name == f"approval-{rid}.json"
+                                and isinstance(card, dict) and card.get("operation_type") == "worktree"
+                                and card.get("status") in ("pending", "responding")
+                                and card.get("project_id") == pid and card.get("run_id") == rid
+                                and card.get("agent") == receipt.get("agent")
+                                and card.get("request_id") == receipt.get("request_id")):
+                            finish_worktree(project, rid, receipt, unstarted=True)
+                        for a in cards:
                             if a["status"] in ("pending", "responding"):
                                 a["status"] = "expired"
                         receipt.pop("owner", None)  # legacy PID-only receipt

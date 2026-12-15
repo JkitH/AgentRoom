@@ -151,6 +151,16 @@ class AntigravityApprovals(ProjectService):
         self.assertEqual(msg["phase"], "nickname_work")
         self.assertEqual(msg["approvals"][0]["status"], "denied")
 
+    def test_non_default_mode_while_setting_up_blocks_prompt(self):
+        for mode in ("setup-mode", "setup-config"):
+            with self.subTest(mode=mode):
+                self.start(mode)
+                msg = self.wait_done(self.pid, timeout=10)
+                self.assertIn("已離開預設核准模式", msg.get("error", ""))
+                methods = [method for method, _ in self.calls()]
+                self.assertEqual(methods[-1], "session/set_mode")
+                self.assertNotIn("session/prompt", methods)
+
     def test_bad_requests_and_mode_fail_closed(self):
         for mode in ("unsupported", "unsafe", "duplicate", "malformed"):
             with self.subTest(mode=mode):

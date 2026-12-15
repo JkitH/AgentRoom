@@ -51,6 +51,12 @@ def run():
             if mode == "unsupported":
                 send(id=req, error={"code": -32601, "message": "unsupported"})
                 return
+            if mode == "setup-config":
+                update("config_option_update", configOptions=[dict(id="mode", currentValue="auto")])
+            elif mode == "setup-mode":
+                update("current_mode_update", currentModeId="auto")
+            else:
+                update("current_mode_update", currentModeId="default")
             result = {}
         elif method in ("session/set_model", "session/set_config_option"):
             assert params["sessionId"] == sid
@@ -89,7 +95,7 @@ def run():
         return cancel()
     if "RELAY_TEST" in prompt and not mode:
         text("@Codex\nRELAY_TEST check this")
-    elif mode in ("", "load", "gone"):
+    elif mode in ("", "load", "gone", "setup-mode", "setup-config"):
         text("continued" if mode else "done")
     elif mode == "unsafe":
         update("current_mode_update", currentModeId="auto")

@@ -176,5 +176,35 @@ class ParallelApprovals(ProjectService):
             receipt, = reply["approvals"]
             self.assertEqual(receipt["status"], "expired")
             self.assertNotIn("tool_input", receipt)
+            self.assertTrue(reply["cancelled_checkout"])
+            self.assertTrue(reply["review"]["cleaned"])
+            self.assertEqual(reply["review"]["status"], "discarded")
+            self.assertFalse(Path(cards[reply["agent"]]["cwd"]).exists())
             with self.assertRaises(HTTPError):
                 self.decide(cards[reply["agent"]], "allow_run")
+        git = ["git", "-C", str(self.project)]
+        listing = subprocess.check_output(git + ["worktree", "list", "--porcelain"], text=True)
+        self.assertEqual(listing.count("worktree "), 1)
+        self.assertEqual(subprocess.check_output(git + ["branch", "--list", "agentroom/*"], text=True), "")
+
+    def test_interrupted_launch_preserves_manual_and_ignored_files(self):
+        (self.project / ".gitignore").write_text("ignored.txt\n")
+        self.api(self.base + "repository", {})
+        msg, cards = self.group(["codex", "claude", "gemini"])
+        note = Path(cards["claude"]["cwd"]) / "note.txt"
+        ignored = Path(cards["gemini"]["cwd"]) / "ignored.txt"
+        note.write_text("manual change")
+        ignored.write_text("ignored change")
+        self.srv.kill()
+        self.srv.wait()
+        self.start_service()
+        replies = {m["agent"]: m for m in self.api(self.base + "messages")["messages"]
+                   if m.get("request_id") == msg["id"]}
+        self.assertTrue(replies["codex"]["cancelled_checkout"])
+        self.assertFalse(Path(cards["codex"]["cwd"]).exists())
+        for agent in ("claude", "gemini"):
+            self.assertFalse(replies[agent]["cancelled_checkout"])
+            self.assertEqual(replies[agent]["approvals"][0]["status"], "expired")
+        self.assertEqual(note.read_text(), "manual change")
+        self.assertEqual(ignored.read_text(), "ignored change")
+        self.assertEqual(replies["claude"]["review"]["files"], [{"path": "note.txt", "status": "A"}])

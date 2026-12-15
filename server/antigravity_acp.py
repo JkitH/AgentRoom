@@ -129,7 +129,7 @@ class Channel(rpc_stdio.Channel):
                 self.permission(rid, params)
         elif method == "session/update" and params.get("sessionId") == self.session and not self.interrupting:
             # session/load may replay an entire conversation, including tool calls.
-            checking_mode = (self.method in ("session/set_model", "session/set_config_option")
+            checking_mode = (self.method in ("session/set_mode", "session/set_model", "session/set_config_option")
                              and params["update"]["sessionUpdate"] in ("current_mode_update", "config_option_update"))
             if self.method == "session/prompt" or checking_mode:
                 self.update(params["update"])
