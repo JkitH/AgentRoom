@@ -1648,7 +1648,10 @@ class Turn:
                     pass
                 return
             try:
-                os.killpg(p.pid, signal.SIGKILL if self.parallel else signal.SIGTERM)
+                # The local Codex driver sends turn/interrupt. The watchdog still
+                # reaps an unresponsive process group after the stop deadline.
+                if self.agent != "codex" or self.parallel or self.host or self.custom:
+                    os.killpg(p.pid, signal.SIGKILL if self.parallel else signal.SIGTERM)
             except ProcessLookupError:
                 return
             if not self.parallel:
@@ -1870,8 +1873,10 @@ class Turn:
             raw_log = open(d / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.agent}.log", "w", encoding="utf-8")
             raw_log.write("ARGV " + json.dumps(argv[:-1] if stdin_text is None else argv, ensure_ascii=False) + "\n")
         if driver:
+            options = ({"session": session, "model": cfg["agents"]["codex"].get("model"),
+                        "effort": cfg["agents"]["codex"].get("effort")} if self.agent == "codex" else {})
             driver(proc, prompt, self.approvals, acc, ADAPTERS[self.agent][1],
-                   cfg["first_output_seconds"], lambda: self.stopped, stderr_tail, raw_log)
+                   cfg["first_output_seconds"], lambda: self.stopped, stderr_tail, raw_log, **options)
         elif self.custom:
             custom_agents.read_output(proc, self.custom["output"], acc, got_output, raw_log,
                                       stderr_tail, lambda: self.stop_deadline)

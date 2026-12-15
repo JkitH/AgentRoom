@@ -10,6 +10,7 @@ import antigravity_cli
 import claude_cli
 import claude_stdio
 import codex_cli
+import codex_stdio
 import handoff
 
 import base64
@@ -356,7 +357,10 @@ def gemini_model_from_log(started_s: float) -> str:
 
 def codex_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     name = cfg.get("bin") or "codex"
-    return codex_cli.command(codex_cli.executable(name) or name, session, cfg.get("model"), cfg.get("effort"), cfg.get("analysis"), cfg.get("worktree")), prompt
+    binary = codex_cli.executable(name) or name
+    if not cfg.get("analysis"):
+        return [binary, "app-server"], prompt
+    return codex_cli.command(binary, session, cfg.get("model"), cfg.get("effort"), cfg.get("analysis"), cfg.get("worktree")), prompt
 
 
 def codex_parse(ev: dict, acc: Acc):
@@ -396,7 +400,7 @@ def raw_default(line: str, acc: Acc):
     pass
 
 
-APPROVAL_DRIVERS = {"claude": claude_stdio.run}
+APPROVAL_DRIVERS = {"claude": claude_stdio.run, "codex": codex_stdio.run}
 
 ADAPTERS = {
     "claude": (claude_cmd, claude_parse, raw_default),

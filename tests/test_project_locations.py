@@ -37,6 +37,10 @@ if sys.argv[1:] == ["app-server"]:
         if method == "initialized":
             continue
         if method == "initialize":
+            if params.get("capabilities", {}).get("experimentalApi"):
+                from codex_peer import run
+                run(req)
+                sys.exit(0)
             result = {}
         elif method == "config/read":
             result = {"config":{"mcp_servers":{"demo":{"command":"test"}}}}
@@ -224,6 +228,7 @@ class ProjectService(unittest.TestCase):
         self.data.mkdir(parents=True)
         self.cli = self.root / "cli"
         self.cli.write_text(CLI)
+        shutil.copy2(ROOT / "tests" / "codex_peer.py", self.root / "codex_peer.py")
         self.cli.chmod(0o700)
         self.ssh = self.root / "ssh"
         self.ssh.write_text("#!/bin/sh\nexit 42\n")
@@ -778,14 +783,14 @@ else:
         self.assertEqual(agents["codex"]["effort"], "xhigh")
         self.assertTrue(agents["claude"]["ultracode"])
         argv = turn_args("codex")
-        self.assertIn("laptop-test", argv)
-        self.assertIn('model_reasoning_effort="xhigh"', argv)
-        self.assertIn("resume", turn_args("codex"))
+        self.assertEqual(argv["thread"]["model"], "laptop-test")
+        self.assertEqual(argv["turn"]["effort"], "xhigh")
+        self.assertEqual(turn_args("codex")["method"], "thread/resume")
         self.api("agents/codex/model", {"model":""})
         argv = turn_args("codex")
-        self.assertNotIn("resume", argv)
-        self.assertNotIn("--model", argv)
-        self.assertNotIn("-c", argv)
+        self.assertEqual(argv["method"], "thread/start")
+        self.assertNotIn("model", argv["thread"])
+        self.assertIsNone(argv["turn"]["effort"])
         argv = turn_args("claude")
         self.assertEqual(argv[argv.index("--effort")+1], "xhigh")
         self.assertEqual(json.loads(argv[argv.index("--settings")+1]), {"ultracode":True})

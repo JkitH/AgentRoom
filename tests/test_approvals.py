@@ -39,7 +39,7 @@ class InboxTests(unittest.TestCase):
             for remote in (False, True):
                 for parallel in (False, True):
                     capability = approval_capabilities(agent, remote=remote, parallel=parallel)
-                    self.assertEqual(capability["enabled"], agent == "claude" and not (remote or parallel))
+                    self.assertEqual(capability["enabled"], agent in ("claude", "codex") and not (remote or parallel))
                     self.assertFalse(capability["remote"])
 
     def test_withdrawn_grants_preserve_independent_requests(self):

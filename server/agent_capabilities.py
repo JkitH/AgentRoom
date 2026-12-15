@@ -18,5 +18,7 @@ def supports(agent, operation):
 
 def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True):
     decisions = ("allow_once", "deny", "allow_run") if agent == "claude" else ()
+    if agent == "codex":
+        decisions = ("allow_once", "deny", "allow_run", "allow_permissions")
     return {"interactive": bool(decisions), "decisions": decisions, "local": bool(decisions),
             "remote": False, "enabled": enabled and bool(decisions) and not (remote or parallel)}

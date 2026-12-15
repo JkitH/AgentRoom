@@ -64,7 +64,7 @@
 ### D. 權限核准
 
 - [x] D1．共用權限核准架構及 Claude Code 本機核准（[逐項驗收紀錄](docs/D1-acceptance.zh-TW.md)）
-- [ ] D2．Codex 對話內核准
+- [x] D2．Codex 對話內核准（[逐項驗收紀錄](docs/D2-acceptance.zh-TW.md)）
 - [ ] D3．Hermes 原生及 Docker 核准
 - [ ] D4．Antigravity ACP 接入及核准
 - [ ] D5．自訂 CLI 與舊版 CLI 權限相容性
