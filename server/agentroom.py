@@ -1648,7 +1648,10 @@ class Turn:
                     pass
                 return
             try:
-                os.killpg(p.pid, signal.SIGKILL if self.parallel else signal.SIGTERM)
+                # The local Codex driver sends turn/interrupt. The watchdog still
+                # reaps an unresponsive process group after the stop deadline.
+                if self.agent != "codex" or self.parallel or self.host or self.custom:
+                    os.killpg(p.pid, signal.SIGKILL if self.parallel else signal.SIGTERM)
             except ProcessLookupError:
                 return
             if not self.parallel:
@@ -1870,8 +1873,10 @@ class Turn:
             raw_log = open(d / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.agent}.log", "w", encoding="utf-8")
             raw_log.write("ARGV " + json.dumps(argv[:-1] if stdin_text is None else argv, ensure_ascii=False) + "\n")
         if driver:
+            options = ({"session": session, "model": cfg["agents"]["codex"].get("model"),
+                        "effort": cfg["agents"]["codex"].get("effort")} if self.agent == "codex" else {})
             driver(proc, prompt, self.approvals, acc, ADAPTERS[self.agent][1],
-                   cfg["first_output_seconds"], lambda: self.stopped, stderr_tail, raw_log)
+                   cfg["first_output_seconds"], lambda: self.stopped, stderr_tail, raw_log, **options)
         elif self.custom:
             custom_agents.read_output(proc, self.custom["output"], acc, got_output, raw_log,
                                       stderr_tail, lambda: self.stop_deadline)
@@ -1998,14 +2003,16 @@ class Turn:
             msg["error"] = f"{AGENTS[self.agent]['name']} 沒有回傳結果，自動交接已停止。"
         return msg, acc
 
-    def followup(self, msg, assignment, completed):
+    def followup(self, msg, acc):
         if self.custom or self.parallel or self.stopped or msg.get("error"):
             return None
-        if not completed:
+        if not acc.completed or not self.proc or self.proc.returncode != 0:
             return None
         cfg = load_config()
+        assignment = acc.delegation
         if not assignment:
-            first, _, body = msg["text"].strip().partition("\n")
+            reply = msg["text"] if acc.handoff_text is None else acc.handoff_text
+            first, _, body = reply.strip().partition("\n")
             # Only an addressed final reply can dispatch. Tool output and quoted mentions cannot.
             match = re.fullmatch(r"@(.+?)(?:\s+((?:請|请|please\b).+))?", first.strip(), re.I)
             if match:
@@ -2068,7 +2075,7 @@ class Turn:
             if self.phase:
                 msg["phase"] = self.phase
             msg.update(self.identity)
-            following = self.followup(msg, acc.delegation, acc.completed and self.proc and self.proc.returncode == 0)
+            following = self.followup(msg, acc)
             if following:
                 if self.hops >= self.limit:
                     msg["limit_reached"], following = True, None

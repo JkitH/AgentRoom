@@ -251,6 +251,14 @@ Antigravity 的模型名稱若已帶強度（如 `gemini-4-hydrogen-high`），�
 - Antigravity：`--dangerously-skip-permissions`，所有指令自動核准（放行清單只留作備援）
 - 上述 Claude、Hermes、Antigravity 的執行權限由各自的 CLI 控制。
 
+### Codex 單人對話與自動交接
+
+本機 Codex 使用 App Server（實測 0.177.4）。在 `workspace-write` 內可執行的操作會照常進行。當 Codex 要求核准時，先核對工作目錄、指令、原因，或逐檔展開新增、修改、刪除的內容。工具完成後，卡片可顯示原生工具回報的結果。
+
+- 「允許一次」與「拒絕」只回應目前請求。一般指令或檔案修改可選「這次都允許」，效力限同一輪符合條件的操作。
+- 額外讀寫權或網路權使用「允許本輪使用此權限」。核對所有路徑與讀寫類型。全域網路請求會明示涵蓋所有目的地。指定目的地的連線核准會顯示主機、協議及可取得的連接埠，可能同時涵蓋對該目的地排隊的連線。
+- 重新整理可找回待核准卡。按「停止」會取消本輪請求。下一則訊息、恢復同一 Thread、Agent 交接及服務重啟都會重新判定權限。多人分析、獨立 worktree 與 SSH 使用既有路徑。
+
 ## 檔案
 
 - `server/agentroom.py` 服務（Python 內建模組）、`server/adapters.py` 各 agent 的呼叫方式、`server/syncstate.py` 同步比對、`server/skillpack.py` skill 的讀取／安裝（筆電和主機門衛共用）

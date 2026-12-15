@@ -17,6 +17,19 @@ def summary(record):
         path = record.get("tool_input", {}).get("file_path")
         if isinstance(path, str):
             result["target"] = path
+    inputs = record.get("tool_input", {})
+    if record["operation_type"] == "file_change" and inputs.get("changes"):
+        changes = inputs["changes"]
+        result["target"] = changes[0]["path"] if len(changes) == 1 else f'{len(changes)} 個檔案'
+    if record["operation_type"] == "network" and inputs.get("networkApprovalContext"):
+        dest = inputs["networkApprovalContext"]
+        result["target"] = f'{dest["protocol"]} · {dest["host"]}' + (f' · {dest["port"]}' if dest.get("port") else "")
+    if record["operation_type"] == "permissions" and inputs.get("permissions"):
+        profile = inputs["permissions"]
+        scopes = ["檔案系統"] if profile.get("fileSystem") else []
+        if (profile.get("network") or {}).get("enabled"):
+            scopes.append("網路")
+        result["target"] = "、".join(scopes)
     return result
 
 
@@ -41,20 +54,27 @@ class RunApprovals:
                     if aid in self.deferred or (aid in self.waiters and self.waiters[aid].done()) else record
                     for aid, record in self.records.items()]
 
-    def request(self, tool_name, operation_type, tool_input, description):
+    def request(self, tool_name, operation_type, tool_input, description, *, decisions=None, scope=None, native=None,
+                require_confirmation=False):
         """The adapter can await the future or multiplex it with other protocol traffic."""
         with self.lock:
-            if self.closed or not self.decisions:
+            choices = self.decisions if decisions is None else tuple(decisions)
+            if self.closed or not choices or not set(choices).issubset(self.decisions):
                 raise DecisionError("本輪核准通道已關閉")
             aid = uuid.uuid4().hex
             record = dict(self.context, approval_id=aid, tool_name=tool_name, operation_type=operation_type,
-                          tool_input=tool_input, description=description, supported_decisions=self.decisions,
+                          tool_input=tool_input, description=description, supported_decisions=choices,
                           created_at=int(time.time() * 1000), status="pending")
+            if scope:
+                record["scope"] = scope
+            if native:
+                record["native"] = native
             self.records[aid] = record
             future = self.waiters[aid] = Future()
-            if self.allow_run:
+            eligible = "allow_run" in choices and not require_confirmation
+            if self.allow_run and eligible:
                 future.set_result("allow_run")
-            elif self.grants_in_flight:
+            elif self.grants_in_flight and eligible:
                 # Only grants chosen before this request may cover it.
                 self.deferred[aid] = self.grants_in_flight.copy()
             else:
@@ -72,6 +92,8 @@ class RunApprovals:
             waiter = self.waiters.get(aid)
             if self.closed or waiter is None or waiter.done() or aid in self.deferred:
                 raise DecisionError("這筆請求已處理或失效")
+            if decision not in self.records[aid]["supported_decisions"]:
+                raise DecisionError("這筆請求不支援此選項", 400)
             if decision == "allow_run":
                 self.grants_in_flight.add(aid)
             waiter.set_result(decision)
@@ -108,6 +130,17 @@ class RunApprovals:
                 self.allow_run = True
                 self._settle_grant(aid, delivered=True)
             self._finish(aid, "denied" if decision == "deny" else "allowed", decision)
+            return self.records[aid]
+
+    def tool_finished(self, aid, outcome):
+        """Record the native item's result separately from delivery of its decision."""
+        with self.lock:
+            record = self.records[aid]
+            if record["status"] in ("allowed", "denied"):
+                if record["status"] == "denied":
+                    outcome = "declined"
+                record = self.records[aid] = dict(record, tool_outcome=outcome)
+                self.emit("approval_resolved", record)
 
     def cancel(self, aid):
         with self.lock:
