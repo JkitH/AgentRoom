@@ -40,6 +40,10 @@ class InboxTests(unittest.TestCase):
                 for parallel in (False, True):
                     capability = approval_capabilities(agent, remote=remote, parallel=parallel)
                     self.assertEqual(capability["enabled"], agent in ("claude", "codex", "gemini") and not (remote or parallel))
+                    self.assertEqual(bool(capability["decisions"]), capability["enabled"])
+                    self.assertEqual(capability["interactive"], capability["mode"] == "interactive")
+                    if remote or parallel:
+                        self.assertEqual(capability["mode"], "parallel" if parallel else "ssh")
                     self.assertFalse(capability["remote"])
 
     def test_withdrawn_grants_preserve_independent_requests(self):

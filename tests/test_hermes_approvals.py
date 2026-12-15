@@ -155,6 +155,19 @@ class HermesApprovals(ProjectService):
         self.decide(self.pending(), "allow_once")
         self.finish(["allowed"])
 
+    def test_native_and_named_gateway_advertise_chat_approvals(self):
+        catalog = self.api("agents?pid=" + self.pid)
+        native = catalog["agents"]["hermes"]["local"]["approval"]
+        box = next(i for i in catalog["hermes_instances"] if i["id"] == "box")
+        self.assertEqual(native["mode"], "interactive")
+        self.assertEqual(native["protocol"], "Hermes TUI gateway")
+        self.assertEqual(box["approval"], native)
+        self.start("one")
+        card = self.pending()
+        self.assertEqual(self.api(self.base + "messages")["running"]["approval"], native)
+        self.decide(card, "deny")
+        self.finish(["denied"])
+
     def test_stop_with_pending_request(self):
         self.start("one")
         a = self.pending()

@@ -9,6 +9,7 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 
 from test_custom_agents import cli
+from test_hermes_approvals import setup_hermes
 from test_project_locations import ProjectService, ROOT
 
 try:
@@ -98,6 +99,86 @@ class CustomManagementBrowser(ProjectService):
         self.assertEqual(len(starts), 1)
         self.assertEqual(self.output.text_content(), expected)
         self.assertEqual(self.api("custom-agents/tests/" + starts[0])["output"], expected)
+
+    def test_approval_notice_in_settings_draft_and_test_directory(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        self.seed(cli("plain", "text", "-u", self.script, "0"), cli("events", "jsonl"))
+        cards = self.page.locator(".cli-card .approval-mode")
+        expect(cards).to_have_count(2)
+        expect(cards.first).to_contain_text("無聊天室核准")
+        expect(cards.last).to_contain_text("可能直接改檔")
+        self.page.locator(".cli-edit").first.click()
+        expect(self.page.locator("#cliSetupApproval")).to_contain_text("JSON 事件流只回傳輸出")
+        self.page.locator("#cliTestTab").click()
+        warning = self.page.locator("#cliTestApproval")
+        expect(warning).to_contain_text("暫存目錄只指定起始位置")
+        self.page.locator("#cliProject").select_option(pid)
+        expect(warning).to_contain_text("專案內執行")
+        expect(self.page.locator("#cliCwd")).to_have_text(str(self.project))
+        expect(self.run_button).to_be_enabled()
+        self.assertEqual(self.api("custom-agents")["running"], [])
+        self.run_button.click()
+        expect(self.status).to_have_text("測試成功")
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+
+    def test_approval_notice_follows_mobile_selection_and_mentions(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        self.cfg["custom_agents"] = [cli("plain", "text", "-c", "import sys; print(sys.stdin.read())")]
+        self.cfg["agents"]["hermes"]["nicknames"] = {"native": "阿紫"}
+        self.configure()
+        self.page.set_viewport_size({"width": 390, "height": 844})
+        self.page.goto(self.url + "/?lang=zh-CN")
+        page = self.page
+        hint = page.locator("#approvalHint")
+        text = page.locator("#input")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator('[data-a="claude"]').click()
+        expect(hint).to_contain_text("Claude Code stdio")
+        text.fill("@阿紫 check")
+        expect(hint).to_contain_text("跳过批准")
+        expect(hint).to_contain_text("Hermes")
+        text.fill("@claude @gemini compare")
+        expect(hint).to_be_hidden()
+        text.fill("@hermes keep this literal")
+        page.locator('[data-a="plain"]').click()
+        expect(hint).to_contain_text("无聊天室批准")
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+        page.locator("#sendBtn").click()
+        expect(page.locator("#input")).to_have_value("")
+        self.assertEqual(self.wait_done(pid)["text"].strip(), "@hermes keep this literal")
+        page.locator('[data-a="hermes"]').click()
+        expect(hint).to_contain_text("跳过批准")
+        page.locator('[data-a="codex"]').click()
+        expect(hint).to_contain_text("Codex App Server")
+
+    def test_approval_change_preserves_draft_before_legacy_execution(self):
+        pid = setup_hermes(self)
+        page = self.page
+        page.goto(self.url)
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator('[data-a="hermes"]').click()
+        hint = page.locator("#approvalHint")
+        expect(hint).to_contain_text("Hermes TUI gateway")
+        draft = page.locator("#input")
+        draft.fill("HERMES_ENV_TEST")
+        # The local gateway disappears before the client refreshes its catalog.
+        del self.cfg["agents"]["hermes"]["native_gateway"]
+        self.configure()
+        with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
+            page.locator("#sendBtn").click()
+        self.assertEqual(sent.value.status, 409)
+        expect(hint).to_contain_text("略過核准")
+        expect(draft).to_have_value("HERMES_ENV_TEST")
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+        draft.fill("@小紫 check")
+        expect(hint).to_contain_text("Hermes TUI gateway")
+        draft.fill("HERMES_ENV_TEST")
+        expect(hint).to_contain_text("略過核准")
+        with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
+            draft.press("Enter")
+        self.assertEqual(sent.value.status, 200)
+        self.assertEqual(self.wait_done(pid)["text"], "1")
 
     def test_stop_while_output_is_unavailable(self):
         polls, starts = self.interrupt_stream()

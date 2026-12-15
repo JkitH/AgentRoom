@@ -675,6 +675,19 @@ body.native .sp-head { padding-left: 84px; }
 
 .worktree-toggle[aria-pressed="true"] { background: var(--soft); color: var(--text); }
 #worktreeHint { color: var(--muted); font-size: 12px; padding: 8px 12px 0; }
+.approval-mode {
+  display: flex; align-items: flex-start; gap: 7px; min-width: 0;
+  color: var(--text-2); font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.approval-mode svg { flex: none; margin-top: 2px; color: #efbf79; }
+.approval-mode strong { color: var(--text); font-weight: 600; margin-right: 8px; white-space: nowrap; }
+.approval-mode[data-mode="interactive"] { color: var(--muted); }
+.approval-mode[data-mode="interactive"] svg { color: var(--text-2); }
+.approval-mode[data-mode="interactive"] strong { color: var(--text-2); }
+#approvalHint { padding: 4px 15px 3px; }
+#approvalHint .approval-mode { padding-block: 3px; }
+.sp-subrows > .approval-mode { padding: 9px 0; }
+#cliEditor .approval-mode { background: var(--panel); border-radius: 9px; padding: 10px 12px; }
 .review { margin: -8px 0 22px 20px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
 .review header, .review footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .review header span, .review footer span, .review-files span { color: var(--muted); font-size: 12px; }

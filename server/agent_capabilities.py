@@ -17,9 +17,22 @@ def supports(agent, operation):
 
 
 def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, hermes_gateway=False):
-    interactive = agent in ("claude", "gemini") or (agent == "hermes" and hermes_gateway)
-    decisions = ("allow_once", "deny", "allow_run") if interactive else ()
+    """Describe the selected launch path, independently of executable availability."""
+    protocol = {"claude": "Claude Code stdio", "gemini": "Antigravity ACP", "codex": "Codex App Server"}.get(agent)
+    if agent == "hermes" and hermes_gateway:
+        protocol = "Hermes TUI gateway"
+    decisions = ("allow_once", "deny", "allow_run") if protocol else ()
     if agent == "codex":
-        decisions = ("allow_once", "deny", "allow_run", "allow_permissions")
-    return {"interactive": bool(decisions), "decisions": decisions, "local": bool(decisions),
-            "remote": False, "enabled": enabled and bool(decisions) and not (remote or parallel)}
+        decisions += ("allow_permissions",)
+    if parallel:
+        mode = "parallel"
+    elif remote:
+        mode = "ssh"
+    elif protocol:
+        mode = "interactive"
+    else:
+        mode = "legacy_hermes" if agent == "hermes" else "custom_cli"
+    interactive = mode == "interactive"
+    return {"mode": mode, "protocol": protocol if interactive else None,
+            "interactive": interactive, "decisions": decisions if interactive and enabled else (),
+            "local": bool(protocol), "remote": False, "enabled": enabled and interactive}

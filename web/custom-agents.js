@@ -63,6 +63,7 @@ const customManager = (function manager() {
         <div class="sp-inline"><span class="sp-tag">${agent.output === "text" ? "純文字" : "JSON 事件流"} · ${agent.output}</span>
         <span class="cli-status ${executable.available ? "ok" : "err"}">${executable.available ? "執行檔可用" : esc(executable.hint)}</span>
         <code>${esc(executable.path)}</code></div>
+        ${approvalNotice(row.approval)}
         <div class="cli-actions"><button class="sp-btn cli-edit">編輯</button><button class="sp-btn cli-try" ${agent.enabled ? "" : 'disabled title="請先啟用 Agent"'}>測試執行</button>
         <button class="sp-btn ghost-danger cli-remove">移除</button></div>`;
       card.querySelector(".cli-edit").onclick = () => openEditor(row, false);
@@ -126,6 +127,9 @@ const customManager = (function manager() {
   function tab(testTab) {
     $("#cliSetup").hidden = testTab;
     $("#cliTest").hidden = !testTab;
+    $("#cliSetupApproval").innerHTML = approvalNotice({mode: "custom_cli"}, {
+      detail: "純文字與 JSON 事件流只回傳輸出，請先確認 CLI 自身的權限設定。"
+    });
     for (const [id, active] of [["#cliSetupTab", !testTab], ["#cliTestTab", testTab]]) {
       $(id).classList.toggle("on", active);
       $(id).setAttribute("aria-pressed", active);
@@ -177,6 +181,10 @@ const customManager = (function manager() {
     $("#cliPreview").textContent = agent.command ? [agent.command, ...agent.args].map(quoteArg).join(" ") : "—";
     const project = data?.projects.find(p => p.id === $("#cliProject").value);
     $("#cliCwd").textContent = project?.path || (data?.temp_prefix || "") + testId;
+    $("#cliTestApproval").innerHTML = approvalNotice({mode: "custom_cli"}, {
+      detail: project ? "測試會在專案內執行，CLI 可能直接修改檔案或執行指令。"
+        : "暫存目錄只指定起始位置，CLI 仍可能存取其他檔案或執行指令。"
+    });
   }
 
   function showCheck(result) {

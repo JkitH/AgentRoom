@@ -32,7 +32,11 @@ Claude 需要權限時，聊天室會顯示指令、目標檔案或工具參數�
 
 本機 Antigravity 單人對話與交接使用 `agy acp --stdio`，已在 CLI **1.5.31** 實測。Antigravity 在 `default` 模式下套用既有規則，需要詢問時會在聊天室顯示指令、工作目錄或檔案變更。「這次都允許」只涵蓋該輪後續符合條件的指令、寫檔與編輯。AgentRoom 逐筆回覆，不建立永久規則。[D4 驗收紀錄與版本限制](docs/D4-acceptance.zh-TW.md)
 
+送出前，請看輸入框下方的核准提示。它會跟著選取的 agent 或開頭的 `@暱稱` 切換。舊版 Hermes CLI 會略過指令核准。若撰寫訊息期間核准方式已變更，AgentRoom 會保留草稿，等你確認新提示後再送出。[D5 驗收紀錄與限制](docs/D5-acceptance.zh-TW.md)
+
 ## 在本機專案使用自訂 CLI
+
+**自訂 CLI 無法在聊天室逐筆核准。** 純文字和 JSON 事件流都只回傳輸出。CLI 可能依自身設定直接執行指令或修改檔案。測試前請核對執行檔、參數及工作目錄。暫存目錄只指定起始位置，CLI 仍有原本的檔案存取權。
 
 1. 在執行 AgentRoom 的 Mac 開啟 **設定 → 自訂 Agent → ＋ 新增 Agent**。輸入顯示名稱，執行檔填 `python3`，按「檢查」查看找到的位置。
 2. 按兩次「新增參數」，依序填入 `-u` 和 [demo_text.py](examples/custom_agents/demo_text.py) 的完整路徑。路徑含空格也放在同一格。選「純文字（text）」。要試 JSON 事件流，改用 [demo_events.py](examples/custom_agents/demo_events.py) 並選「JSON 事件流（jsonl）」。

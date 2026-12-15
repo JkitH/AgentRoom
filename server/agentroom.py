@@ -658,10 +658,12 @@ def agents_payload(project=None) -> dict:
             if item.get("enabled", True):
                 out[key] = {"name": item["name"], "custom": True, "color": "#709DCF", "capabilities": []}
     native = cfg["agents"]["hermes"].get("native_gateway") or NATIVE_GATEWAY
-    local_gateway = bool(native and not hermes_remote(cfg, project))
+    out["hermes"]["local"]["approval"] = approval_capabilities(
+        "hermes", enabled=out["hermes"]["enabled"], hermes_gateway=bool(native))
     for key, item in out.items():
-        item["approval"] = approval_capabilities(key, remote=is_host(project or {}), enabled=item.get("enabled", True),
-                                                 hermes_gateway=local_gateway)
+        remote = is_host(project or {}) or (key == "hermes" and bool(hermes_remote(cfg, project)))
+        item["approval"] = approval_capabilities(key, remote=remote, enabled=item.get("enabled", True),
+                                                 hermes_gateway=bool(native) and not remote)
     return {"order": list(out), "agents": out, "custom_agent_errors": errors + invalid,
             "operations": operations, "project_id": (project or {}).get("id"),
             "hermes_instances": [{**item, **identity("instance:" + item["id"]),
@@ -1555,10 +1557,13 @@ class Turn:
     def stopped(self):
         return self.stop_deadline is not None
 
+    def approval(self):
+        return approval_capabilities(self.agent, remote=self.host or bool(self.remote), parallel=self.parallel,
+                                     hermes_gateway=bool(self.gateway))
+
     def snapshot(self):
         return {**self.identity, "approvals": self.approvals.snapshot() if self.approvals else [],
-                "approval": approval_capabilities(self.agent, remote=self.host, parallel=self.parallel,
-                                                  hermes_gateway=bool(self.gateway)),
+                "approval": self.approval(),
                 "run_id": self.run_id, "analysis": self.parallel, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
 
@@ -1838,8 +1843,7 @@ class Turn:
             return acc, session, stderr_tail
 
         proc = self.proc
-        capability = approval_capabilities(self.agent, remote=self.host, parallel=self.parallel,
-                                            hermes_gateway=bool(gateway))
+        capability = self.approval()
         driver = APPROVAL_DRIVERS.get(self.agent) if capability["enabled"] else None
         if driver:
             with LOCK:
@@ -2235,6 +2239,7 @@ def custom_management():
         fields = {k: item[k] for k in custom_agents.FIELDS if k in item}
         fields.setdefault("enabled", True)
         rows.append({"agent": fields, "revision": custom_agents.revision(item),
+                     "approval": approval_capabilities(item["id"], enabled=fields["enabled"]),
                      "executable": custom_agents.executable(item["command"], path)})
     return {"rows": rows, "errors": errors + invalid, "temp_prefix": test_dir_prefix(),
             "projects": [p for p in projects() if is_local(p)],
@@ -2299,7 +2304,8 @@ def review_op(project, action, **fields):
     return wt.review(DATA, project["path"], fields["rid"], action, commit=fields.get("commit"), path=fields.get("path"))
 
 
-def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False, worktree=False, participants=None, source=None, direct_writer=None):
+def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False, worktree=False,
+               participants=None, source=None, direct_writer=None, expected_approval=None):
     with LOCK:
         pid = project["id"]
         if project_turns(pid):
@@ -2337,6 +2343,10 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
                 return None, err
             if not turn.custom and not cfg["agents"][turn.agent].get("enabled", True):
                 return None, f"{AGENTS[turn.agent]['name']} 已在設定中關閉，請先到設定開啟。"
+            # A gateway may disappear between displaying the draft and sending it.
+            # Compare against the actual resolved turn, never use the client value to grant access.
+            if expected_approval is not None and expected_approval != turn.approval()["mode"]:
+                return None, "核准方式已變更，請確認提示後再送出。"
             turns = [turn]
 
         first = turns[0]
@@ -3018,7 +3028,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "訊息是空的"}, 400)
                 if not is_host(pr) and not os.path.isdir(pr["path"]):
                     return self.send_json({"error": "專案資料夾不見了"}, 400)
-                msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), analysis, worktree, participants=b.get("agents"), direct_writer=direct)
+                msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), analysis,
+                                      worktree, participants=b.get("agents"), direct_writer=direct,
+                                      expected_approval=b.get("expected_approval"))
                 if err:
                     return self.send_json({"error": err}, 409)
                 return self.send_json({"message": msg})

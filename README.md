@@ -26,7 +26,11 @@ Local Hermes chats and handoffs support the native and Docker TUI gateways. Chec
 
 Local Antigravity chats and handoffs use the Agent Client Protocol (ACP) with `agy acp --stdio`, verified with **1.5.31**. Antigravity applies its configured rules in `default` mode. When it asks for permission, review the command, working directory or file changes in the room. **Allow for this run** covers eligible commands, writes and edits until the current turn ends. AgentRoom sends a one-time reply for each request and never selects a persistent grant. [D4 verification and compatibility notes](docs/D4-acceptance.zh-TW.md)
 
+Before sending a message, check the permission notice beside the agent picker. It follows the selected agent or an `@` mention. The legacy local Hermes CLI skips command approvals. If the approval mode changes while you are drafting, AgentRoom keeps your draft and asks you to review the new notice before sending again. [D5 verification and limits](docs/D5-acceptance.zh-TW.md)
+
 ## Use a custom CLI in a local project
+
+**Custom CLIs cannot request approval in chat.** Both text and JSONL carry output only. A CLI can run commands or modify files under its own settings. Review the executable, arguments and working directory before testing. A temporary directory changes the starting location and leaves the CLI's file access unchanged.
 
 1. Open **設定 → 自訂 Agent → ＋ 新增 Agent** on the Mac running AgentRoom. Enter a display name and `python3` as the executable. Click **檢查** to see the executable AgentRoom found.
 2. Add two separate arguments, `-u` and the full path to [demo_text.py](examples/custom_agents/demo_text.py). Paste the path as one argument, including any spaces. Choose **純文字（text）**. For a JSON event agent, use [demo_events.py](examples/custom_agents/demo_events.py) and **JSON 事件流（jsonl）**.

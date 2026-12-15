@@ -594,6 +594,55 @@ function renderSwitch() {
     : paired === "worktree" ? "選取兩到四位，各自在獨立 worktree 改檔…" : paired === "analysis" ? "選取兩到四位，分析同一個問題…" : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
 }
 
+function approvalNotice(info, {agent, name, detail} = {}) {
+  if (!info || info.mode === "parallel") return "";
+  const interactive = info.mode === "interactive";
+  let label, explanation;
+  if (interactive) {
+    label = "聊天室核准";
+    explanation = `需支援 ${info.protocol}。只有 CLI 要求核准時才會顯示卡片。`;
+  } else if (info.mode === "legacy_hermes") {
+    label = "略過核准";
+    explanation = "舊版 Hermes 會直接執行指令，無法在聊天室逐筆拒絕。";
+  } else if (info.mode === "custom_cli") {
+    label = "無聊天室核准";
+    explanation = "自訂 CLI 依自身設定執行，可能直接改檔或執行指令。";
+  } else if (info.mode === "ssh") {
+    label = "SSH 無聊天室核准";
+    explanation = agent === "codex" ? "遠端 Codex 在工作區沙盒中執行。" : "遠端 CLI 可能直接修改檔案或執行指令。";
+  } else return "";
+  const icon = interactive
+    ? '<path d="M5 8l2 2 4-4"/><circle cx="8" cy="8" r="6"/>'
+    : '<path d="M7 2.7a1.15 1.15 0 0 1 2 0l5.3 9.2a1.15 1.15 0 0 1-1 1.7H2.7a1.15 1.15 0 0 1-1-1.7zM8 6v3m0 2v.2"/>';
+  return `<div class="approval-mode" data-mode="${esc(info.mode)}">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">${icon}</svg>
+    <div>${name ? `<span class="no-i18n">${esc(name)}</span> · ` : ""}<strong>${label}</strong> <span>${esc(detail || explanation)}</span></div></div>`;
+}
+
+// Resolve @Hermes exactly as send() does, including a selected local instance.
+function draftAgent(handle) {
+  if (!handle) return selected;
+  if (handle.agent !== "hermes" || handle.nickname) return handle.agent;
+  if (AG[selected]?.instance) return selected;
+  if (ORDER.includes("hermes")) return "hermes";
+  const available = ORDER.filter(a => AG[a]?.instance && AG[a].state === "ok");
+  return available.length === 1 ? available[0] : "";
+}
+
+function renderApprovalHint(draft, running) {
+  const node = $("#approvalHint");
+  const agent = running?.agent || draftAgent(draft.handle);
+  const info = running ? running.approval : AG[agent]?.approval;
+  const name = running ? speaker(running) : draft.handle?.nickname || (agent !== selected ? aname(agent) : "");
+  const html = hostOffline(cur) || (!running && (draft.mode || !ORDER.includes(agent)))
+    ? "" : approvalNotice(info, {agent, name});
+  // Avoid repeating the live-region announcement on every keystroke.
+  if (node._notice === html) return;
+  node._notice = html;
+  node.hidden = !html;
+  node.innerHTML = html;
+}
+
 function renderComposer() {
   renderSwitch();
   const hint = $("#worktreeHint");
@@ -611,11 +660,12 @@ function renderComposer() {
   }
   const btn = $("#sendBtn");
   const running = runs[0];
+  const draft = addressedDraft($("#input").value.trim());
+  renderApprovalHint(draft, running);
   if (running?.analysis) {
     btn.textContent = runs.some(r => r.worktree || r.direct_writer) ? "改檔中" : "分析中"; btn.classList.remove("stop"); btn.disabled = true;
   } else if (running) { btn.textContent = running.hops ? "停止整條交接" : "停止 " + speaker(running); btn.classList.add("stop"); btn.disabled = false; btn.style.setProperty("--c", color(running.agent)); }
   else {
-    const draft = addressedDraft($("#input").value.trim());
     const invalid = draft.mode && !validGroup(draft.mode, draft.agents, directWriter);
     btn.textContent = "送出"; btn.classList.remove("stop"); btn.style.removeProperty("--c");
     btn.disabled = invalid || !selected || hostOffline(cur) || (!draft.text && !pending.some(p => p.status === "ok"));
@@ -808,7 +858,7 @@ async function chooseProfile(id, lab) {
     const j = await api(`/projects/${cur.id}/hermes-profile`, { method: "POST", body: { profile: id } });
     hermesProfile = j.hermes_profile || "";
     sl.cache = {};
-    selectAgentStatuses(); renderAgentStatus(); renderSwitch();
+    selectAgentStatuses(); renderAgentStatus(); renderComposer();
     toast(`這個專案的 Hermes 改用 ${lab}，下一則訊息起由它接手（會把前面的對話交接過去）`);
   } catch (e) { toast(e.message); renderAgentStatus(); }
 }
@@ -874,7 +924,7 @@ function renderAgentPopoverContent(a) {
   const act = s.state === "login"
     ? `<button type="button" class="ag-act" ${hostAgent ? "data-pop-host-login" : "data-pop-login"}="${esc(a)}">登入</button>` : "";
 
-  let body = "";
+  let body = approvalNotice(s.approval, {agent: a});
   if (bad && s.hint) {
     body += `<div class="pop-hint">${esc(s.hint)}</div>`;
   }
@@ -1190,6 +1240,8 @@ function renderSettingsPage() {
     let cfgRows = "";
     if (cfgA.enabled) {
       if (a === "hermes") {
+        cfgRows += approvalNotice(st.local?.approval, {agent: a, name: LN});
+        if (dual) cfgRows += approvalNotice({mode: "ssh"}, {agent: a, name: HN});
         const mod = st.model || st.local?.model || "由各 Hermes 設定檔決定";
         if (dual && st.local.state !== "ok") {
           cfgRows += `<div class="sp-subrow">` +
@@ -1209,6 +1261,7 @@ function renderSettingsPage() {
             `</select></div></div>`;
         }
       } else {
+        cfgRows += approvalNotice(st.approval, {agent: a, name: onHost() ? HN : LN});
         cfgRows += settingsModelBlock(a, HOST_SSH && (a === "claude" || a === "codex") ? `${LN} ` : "", st, "local");
         if (HOST_SSH && (a === "claude" || a === "codex") && st.host) {
           cfgRows += settingsModelBlock(a, `${HN} `, st.host, "host");
@@ -2385,20 +2438,14 @@ async function send() {
   } else {
     const handle = draft.handle;
     if (handle) {
-      let agent = handle.agent;
-      if (agent === "hermes" && !handle.nickname) {
-        if (AG[selected]?.instance) agent = selected;
-        else if (!ORDER.includes("hermes")) {
-          const available = ORDER.filter(a => AG[a]?.instance && AG[a].state === "ok");
-          if (available.length !== 1) return toast("請選擇要呼叫的 Hermes，或使用它的暱稱。");
-          agent = available[0];
-        }
-      }
+      const agent = draftAgent(handle);
+      if (!agent) return toast("請選擇要呼叫的 Hermes，或使用它的暱稱。");
       if (!ORDER.includes(agent)) return toast("這個 agent 在目前的專案中無法使用。");
       pick(agent);
       text = draft.text;
     }
-    target = { agent: AG[selected]?.instance ? "hermes" : selected, instance: AG[selected]?.instance, mention: handle?.nickname };
+    target = { agent: AG[selected]?.instance ? "hermes" : selected, instance: AG[selected]?.instance,
+      mention: handle?.nickname, expected_approval: AG[selected]?.approval?.mode };
   }
   if (!text.trim() && !files.length) return;
   const raw = input.value;
@@ -2408,6 +2455,7 @@ async function send() {
     clearPending(); renderComposer();
   } catch (e) {
     toast(e.message); input.value = raw; autosize();
+    if (e.status === 409) loadAgents(false);
   }
 }
 

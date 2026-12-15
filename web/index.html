@@ -41,7 +41,8 @@
       <div class="box">
         <div id="slashMenu" role="listbox" aria-label="skills" hidden></div>
         <div id="worktreeHint" hidden></div>
-        <textarea id="input" rows="1" aria-label="訊息"></textarea>
+        <textarea id="input" rows="1" aria-label="訊息" aria-describedby="approvalHint"></textarea>
+        <div id="approvalHint" role="status" hidden></div>
         <div class="bar">
           <button id="attachBtn" class="clip" title="附加圖片或檔案（也可以直接貼上，或拖進視窗）" aria-label="附加檔案">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11.5 12.6 19.4a5 5 0 0 1-7.1-7.1l8.3-8.3a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg>
@@ -49,7 +50,7 @@
           <input type="file" id="fileInput" multiple hidden>
           <div id="switch" role="group" aria-label="誰來回答"></div>
           <span class="bar-gap"></span>
-          <button id="sendBtn" title="Enter 送出，Shift+Enter 換行">送出</button>
+          <button id="sendBtn" aria-describedby="approvalHint" title="Enter 送出，Shift+Enter 換行">送出</button>
         </div>
       </div>
     </footer>
@@ -191,12 +192,14 @@
         <div id="cliArgs"></div><button class="sp-btn" id="cliAddArg">＋ 新增參數</button></div>
       <label>輸出格式<select class="sp-select" id="cliFormat"><option value="text">純文字（text）</option><option value="jsonl">JSON 事件流（jsonl）</option></select></label>
       <div><label for="cliEnabled">啟用狀態</label><div class="sp-inline"><label class="sp-switch"><input id="cliEnabled" type="checkbox"><span></span></label><span id="cliEnabledText"></span></div></div>
+      <div id="cliSetupApproval" class="cli-wide"></div>
     </div>
     <div id="cliTest" hidden>
       <label>測試訊息<textarea id="cliPrompt" class="sp-in" rows="2"></textarea></label>
       <label>工作目錄<select id="cliProject" class="sp-select"></select></label>
       <div class="cli-preview"><small>即將執行的指令</small><code id="cliPreview"></code><small>工作目錄</small><code id="cliCwd"></code></div>
-      <div class="sp-inline"><button class="sp-btn" id="cliRun">測試執行</button><button class="sp-btn ghost-danger" id="cliStop" hidden>停止測試</button><span class="cli-status" id="cliStatus" role="status"></span></div>
+      <div id="cliTestApproval" role="status"></div>
+      <div class="sp-inline"><button class="sp-btn" id="cliRun" aria-describedby="cliTestApproval cliTestHint">測試執行</button><button class="sp-btn ghost-danger" id="cliStop" hidden>停止測試</button><span class="cli-status" id="cliStatus" role="status"></span></div>
       <small id="cliTestHint" role="status" hidden></small>
       <div><label for="cliOutput">測試輸出</label><pre id="cliOutput" tabindex="0"></pre><small>結果只顯示在此處，獨立於專案對話。</small></div>
     </div>
