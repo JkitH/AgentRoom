@@ -14,7 +14,7 @@ AgentRoom 讓 Claude Code、Codex、Antigravity 和 Hermes 在同一個專案裡
 
 下次從個人專屬資料夾的「應用程式」打開 AgentRoom 即可。關閉 App 視窗後，仍可用瀏覽器操作。按 **⌘Q** 會停止服務。重開 App、點回原專案，就能繼續原本的對話。
 
-## 在聊天室核准本機 Claude Code 與 Codex 的操作
+## 在聊天室核准本機 Claude Code、Codex、Hermes 與 Antigravity 的操作
 
 Claude 需要權限時，聊天室會顯示指令、目標檔案或工具參數。按「檢視操作內容」可展開長指令、寫入內容或修改前後的文字。
 
@@ -28,7 +28,17 @@ Claude 需要權限時，聊天室會顯示指令、目標檔案或工具參數�
 
 本機 Codex 單人對話與自動交接使用 App Server，已在 CLI **0.177.4** 實測。Codex 以 `workspace-write` 沙盒啟動。核准指令前可核對完整內容，檔案修改可逐檔展開差異。「這次都允許」適用於該輪後續符合條件的操作。額外檔案與網路權限另以「允許本輪使用此權限」確認。新訊息或交接建立新的核准範圍。[D2 逐項驗收與截圖](docs/D2-acceptance.zh-TW.md)
 
+本機 Hermes 單人對話與交接支援原生及 Docker 版 TUI gateway。核准前請核對實例名稱、工作目錄和操作原因。若容器內的路徑不同，卡片會同時列出本機目錄。可選「允許一次」或「拒絕」，部分請求也能選「這次都允許」。AgentRoom 只會逐筆回覆，不會將選擇存成 Hermes 的永久規則。[D3 驗收紀錄與版本限制](docs/D3-acceptance.zh-TW.md)
+
+本機 Antigravity 單人對話與交接使用 `agy acp --stdio`，已在 CLI **1.5.31** 實測。Antigravity 在 `default` 模式下套用既有規則，需要詢問時會在聊天室顯示指令、工作目錄或檔案變更。「這次都允許」只涵蓋該輪後續符合條件的指令、寫檔與編輯。AgentRoom 逐筆回覆，不建立永久規則。[D4 驗收紀錄與版本限制](docs/D4-acceptance.zh-TW.md)
+
+送出前，請看輸入框下方的核准提示。它會跟著選取的 agent 或開頭的 `@暱稱` 切換。舊版 Hermes CLI 會略過指令核准。若撰寫訊息期間核准方式已變更，AgentRoom 會保留草稿，等你確認新提示後再送出。[D5 驗收紀錄與限制](docs/D5-acceptance.zh-TW.md)
+
+本機多人改檔時，從輸入框上方的「待核准」清單**逐一核准寫入者**。先核對任務、工作目錄及起始版本。每次只允許該位 agent 在本輪工具限制內改檔，過程中不逐筆詢問。直接改檔會修改原專案。唯讀分析可繼續進行。自動交接與交回驗收各自判定權限，交給本機舊版 Hermes 時會先詢問是否啟動。[D6 驗收紀錄與限制](docs/D6-acceptance.zh-TW.md)
+
 ## 在本機專案使用自訂 CLI
+
+**自訂 CLI 無法在聊天室逐筆核准。** 純文字和 JSON 事件流都只回傳輸出。CLI 可能依自身設定直接執行指令或修改檔案。測試前請核對執行檔、參數及工作目錄。暫存目錄只指定起始位置，CLI 仍有原本的檔案存取權。
 
 1. 在執行 AgentRoom 的 Mac 開啟 **設定 → 自訂 Agent → ＋ 新增 Agent**。輸入顯示名稱，執行檔填 `python3`，按「檢查」查看找到的位置。
 2. 按兩次「新增參數」，依序填入 `-u` 和 [demo_text.py](examples/custom_agents/demo_text.py) 的完整路徑。路徑含空格也放在同一格。選「純文字（text）」。要試 JSON 事件流，改用 [demo_events.py](examples/custom_agents/demo_events.py) 並選「JSON 事件流（jsonl）」。
@@ -57,7 +67,7 @@ Claude 需要權限時，聊天室會顯示指令、目標檔案或工具參數�
 
 選「多人唯讀分析」，從 Claude、Codex、Antigravity、Hermes 任選兩到四位回答同一個問題。每張回覆卡獨立串流、可個別停止，重新整理後會接回進度。
 
-選「獨立改檔」，從 Claude、Codex、Antigravity、Hermes 選兩到四位，各自從同一個提交開一個 Git worktree。在各自的審查卡點檔名看 diff，再選擇合併或「放棄並備份」。合併若有衝突，可請一位可用的 agent在新 worktree 提出修正版，由你確認後合併。審查卡也會保留放棄版本的找回指令。
+選「獨立改檔」，從 Claude、Codex、Antigravity、Hermes 選兩到四位，各自從同一個提交開一個 Git worktree。在各自的審查卡點檔名看 diff，再選擇合併或「放棄並備份」。合併若有衝突，可請一位可用的 agent 在新 worktree 提出修正版，由你確認後合併。審查卡也會保留放棄版本的找回指令。
 
 Claude、Codex、Antigravity 和已綁定的 Hermes 都能接手工作。每則使用者訊息預設最多交接三次，交回驗收也計一次。可在設定調整，或按「停止整條交接」結束後續步驟。
 
@@ -85,7 +95,7 @@ Claude、Codex、Antigravity 和已綁定的 Hermes 都能接手工作。每則�
 - **使用多個 Hermes。** 開啟 Docker Desktop，再按「重新檢查」。使用既有容器時，把專案資料夾掛入容器，讓 Hermes 能修改檔案。已有 `hermes-data` 資料卷和官方映像時也可直接使用。每個實例會分別記住自己的工作階段。
 - **移除單一 Hermes。** 先在側欄解除綁定，再展開「已解除綁定的 Hermes」。選「重新綁定」可繼續使用，選「永久刪除」會從 AgentRoom 移除這筆記錄，重新檢查或重開 App 都會略過它。Hermes 安裝、Docker 資料和原有對話都會保留。
 - **中斷 Mac mini 連線。** 從「加入專案資料夾」選「解除遠端主機綁定」。專案對話、主機原有的 SSH 金鑰授權和 Claude Code、Codex 等 CLI 的登入狀態都會保留。
-- **執行權限。** Codex 使用 `workspace-write` 沙盒。本機 Claude Code 與 Codex 的單人對話在聊天室核准。SSH Claude、Antigravity 和舊版 Hermes CLI 可以直接執行命令。原生與 Docker Hermes gateway 採用各實例的核准設定。請選擇你信任的專案。
+- **執行權限。** Codex 使用 `workspace-write` 沙盒。本機 Claude Code、Codex 與 Antigravity 的單人對話在聊天室核准。透過 SSH 執行的 Claude 和 Antigravity，以及舊版 Hermes CLI，都可以直接執行命令。原生與 Docker Hermes gateway 依各實例的設定決定何時詢問，支援的本機請求會顯示在聊天室。請選擇你信任的專案。
 
 ![滑鼠移到側欄的 agent 上，快速切換模型與推理強度](docs/images/sidebar-hover.png)
 

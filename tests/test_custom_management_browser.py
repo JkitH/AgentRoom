@@ -9,6 +9,7 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 
 from test_custom_agents import cli
+from test_hermes_approvals import setup_hermes
 from test_project_locations import ProjectService, ROOT
 
 try:
@@ -98,6 +99,269 @@ class CustomManagementBrowser(ProjectService):
         self.assertEqual(len(starts), 1)
         self.assertEqual(self.output.text_content(), expected)
         self.assertEqual(self.api("custom-agents/tests/" + starts[0])["output"], expected)
+
+    def test_approval_notice_in_settings_draft_and_test_directory(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        self.seed(cli("plain", "text", "-u", self.script, "0"), cli("events", "jsonl"))
+        cards = self.page.locator(".cli-card .approval-mode")
+        expect(cards).to_have_count(2)
+        expect(cards.first).to_contain_text("無聊天室核准")
+        expect(cards.last).to_contain_text("可能直接改檔")
+        self.page.locator(".cli-edit").first.click()
+        expect(self.page.locator("#cliSetupApproval")).to_contain_text("JSON 事件流只回傳輸出")
+        self.page.locator("#cliTestTab").click()
+        warning = self.page.locator("#cliTestApproval")
+        expect(warning).to_contain_text("暫存目錄只指定起始位置")
+        self.page.locator("#cliProject").select_option(pid)
+        expect(warning).to_contain_text("專案內執行")
+        expect(self.page.locator("#cliCwd")).to_have_text(str(self.project))
+        expect(self.run_button).to_be_enabled()
+        self.assertEqual(self.api("custom-agents")["running"], [])
+        self.run_button.click()
+        expect(self.status).to_have_text("測試成功")
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+
+    def test_approval_notice_follows_mobile_selection_and_mentions(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        self.cfg["custom_agents"] = [cli("plain", "text", "-c", "import sys; print(sys.stdin.read())")]
+        self.cfg["agents"]["hermes"]["nicknames"] = {"native": "阿紫"}
+        self.configure()
+        self.page.set_viewport_size({"width": 390, "height": 844})
+        self.page.goto(self.url + "/?lang=zh-CN")
+        page = self.page
+        hint = page.locator("#approvalHint")
+        text = page.locator("#input")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator('[data-a="claude"]').click()
+        expect(hint).to_contain_text("Claude Code stdio")
+        text.fill("@阿紫 check")
+        expect(hint).to_contain_text("跳过批准")
+        expect(hint).to_contain_text("Hermes")
+        text.fill("@claude @gemini compare")
+        expect(hint).to_be_hidden()
+        text.fill("@hermes keep this literal")
+        page.locator('[data-a="plain"]').click()
+        expect(hint).to_contain_text("无聊天室批准")
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+        page.locator("#sendBtn").click()
+        expect(page.locator("#input")).to_have_value("")
+        self.assertEqual(self.wait_done(pid)["text"].strip(), "@hermes keep this literal")
+        page.locator('[data-a="hermes"]').click()
+        expect(hint).to_contain_text("跳过批准")
+        page.locator('[data-a="codex"]').click()
+        expect(hint).to_contain_text("Codex App Server")
+
+    def test_approval_change_preserves_draft_before_legacy_execution(self):
+        pid = setup_hermes(self)
+        page = self.page
+        page.goto(self.url)
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator('[data-a="hermes"]').click()
+        hint = page.locator("#approvalHint")
+        expect(hint).to_contain_text("Hermes TUI gateway")
+        draft = page.locator("#input")
+        draft.fill("HERMES_ENV_TEST")
+        # The local gateway disappears before the client refreshes its catalog.
+        del self.cfg["agents"]["hermes"]["native_gateway"]
+        self.configure()
+        with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
+            page.locator("#sendBtn").click()
+        self.assertEqual(sent.value.status, 409)
+        expect(hint).to_contain_text("略過核准")
+        expect(draft).to_have_value("HERMES_ENV_TEST")
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+        draft.fill("@小紫 check")
+        expect(hint).to_contain_text("Hermes TUI gateway")
+        draft.fill("HERMES_ENV_TEST")
+        expect(hint).to_contain_text("略過核准")
+        with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
+            draft.press("Enter")
+        self.assertEqual(sent.value.status, 200)
+        self.assertEqual(self.wait_done(pid)["text"], "1")
+
+    def test_focus_refresh_does_not_retarget_a_renamed_hermes_draft(self):
+        pid = setup_hermes(self)
+        del self.cfg["agents"]["hermes"]["native_gateway"]
+        self.configure()
+        self.api("agents/refresh?pid=" + pid, {})
+        page = self.page
+        page.goto(self.url + "/?lang=zh-TW")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator('[data-a="hermes"]').click()
+        hint, draft = page.locator("#approvalHint"), page.locator("#input")
+        expect(hint).to_contain_text("略過核准")
+        draft.fill("@小紫 HERMES_ENV_TEST")
+        expect(hint).to_contain_text("Hermes TUI gateway")
+        self.api("agents/hermes/nickname", {"key": "instance:box", "nickname": "小藍"})
+        page.evaluate('window.dispatchEvent(new Event("focus"))')
+        expect(hint).to_contain_text("收件對象已變更", timeout=20_000)
+        draft.press("Enter")
+        expect(draft).to_have_value("@小紫 HERMES_ENV_TEST")
+        # Editing the body or trying again must not send the literal @name to legacy Hermes.
+        draft.fill("@小紫 HERMES_ENV_TEST again")
+        page.locator("#sendBtn").click()
+        expect(draft).to_have_value("@小紫 HERMES_ENV_TEST again")
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+        (self.project / "d3-mode").write_text("restricted")
+        draft.fill("@小藍 HERMES_ENV_TEST")
+        expect(hint).to_contain_text("Hermes TUI gateway")
+        with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
+            draft.press("Enter")
+        self.assertEqual(sent.value.status, 200)
+        self.assertEqual(sent.value.request.post_data_json["expected_recipient"], "instance:box")
+        page.locator(".approval").get_by_role("button", name="拒絕").click()
+        self.assertEqual(self.wait_done(pid)["approvals"][0]["status"], "denied")
+
+    def test_renamed_mention_cannot_turn_a_group_draft_into_a_single_send(self):
+        pid = setup_hermes(self)
+        page = self.page
+        page.goto(self.url + "/?lang=zh-TW")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator('[data-a="claude"]').click()
+        self.check_renamed_group(pid, "instance:box")
+
+    def test_renamed_mention_cannot_fall_back_to_manually_selected_participants(self):
+        self.cfg["agents"]["hermes"]["nicknames"] = {"native": "小紫"}
+        self.configure()
+        (self.project / "release").touch()
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        self.api("agents/refresh?pid=" + pid, {})
+        page = self.page
+        page.goto(self.url + "/?lang=zh-TW")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator('[data-a="codex"]').click()
+        page.locator(".pair-toggle").click()
+        draft = page.locator("#input")
+        draft.fill("compare")
+        page.locator('[data-a="gemini"]').click()
+        expect(page.locator("#approvalHint")).to_be_hidden()
+        expect(page.locator("#sendBtn")).to_be_enabled()
+        self.check_renamed_group(pid, "native")
+        draft.fill("@claude @小藍 ANALYSIS_TEST")
+        with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
+            draft.press("Enter")
+        self.assertEqual(sent.value.status, 200)
+        self.assertEqual(sent.value.request.post_data_json["agents"], ["claude", "hermes"])
+        self.assertEqual(sent.value.request.post_data_json["expected_recipient"], "native")
+        self.wait_done(pid, 15)
+
+    def check_renamed_group(self, pid, key):
+        page = self.page
+        draft = page.locator("#input")
+        draft.fill("@claude @小紫 check")
+        expect(page.locator("#approvalHint")).to_be_hidden()
+        self.api("agents/hermes/nickname", {"key": key, "nickname": "小藍"})
+        page.evaluate('window.dispatchEvent(new Event("focus"))')
+        expect(page.locator("#approvalHint")).to_contain_text("收件對象已變更", timeout=20_000)
+        draft.press("Enter")
+        expect(draft).to_have_value("@claude @小紫 check")
+        draft.fill("@claude @小紫 check again")
+        page.locator("#sendBtn").click()
+        expect(draft).to_have_value("@claude @小紫 check again")
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+        draft.fill("@claude @小藍 check")
+        expect(page.locator("#approvalHint")).to_be_hidden()
+
+    def test_late_rejection_preserves_new_draft_and_recovers_old_attachments(self):
+        pid = setup_hermes(self)
+        page = self.page
+        page.goto(self.url + "/?lang=zh-TW")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        draft = page.locator("#input")
+        draft.fill("@小紫 original message")
+        url = f"{self.url}/api/projects/{pid}/send"
+        held = []
+        page.route(url, lambda route: held.append(route))
+
+        def attach(name):
+            page.locator("#fileInput").set_input_files(
+                {"name": name, "mimeType": "text/plain", "buffer": b"attachment"})
+            expect(page.locator("#pending .pend:not(.up):not(.bad)").filter(has_text=name)).to_be_visible()
+
+        attach("first.txt")
+        with page.expect_request(url):
+            draft.press("Enter")
+        expect(draft).to_have_value("")
+        self.api("agents/hermes/nickname", {"key": "instance:box", "nickname": "小藍"})
+        draft.fill("second message")
+        attach("second.txt")
+        with page.expect_response(url) as sent:
+            held[0].continue_()
+        self.assertEqual(sent.value.status, 409)
+        expect(page.locator("#toast")).to_contain_text("暱稱")
+        expect(draft).to_have_value("second message")
+        expect(page.locator("#pending .pend span")).to_have_text(["second.txt"])
+        restore = page.locator("#restoreDraft")
+        expect(restore).to_be_disabled()
+        draft.fill("")
+        expect(restore).to_be_disabled()
+        page.locator("#pending .rm").click()
+        restore.click()
+        expect(draft).to_have_value("@小紫 original message")
+        expect(page.locator("#pending .pend span")).to_have_text(["first.txt"])
+        expect(page.locator("#approvalHint")).to_contain_text("收件對象已變更")
+        expect(restore).to_be_hidden()
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+
+    def test_failed_draft_is_available_only_in_the_original_project(self):
+        other = self.home / "other"
+        other.mkdir()
+        second = self.api("projects", {"host": "local", "path": str(other)})["project"]["id"]
+        first = setup_hermes(self)
+        page = self.page
+        page.goto(self.url + "/?lang=zh-TW")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        url = f"{self.url}/api/projects/{first}/send"
+        held = []
+        page.route(url, lambda route: held.append(route))
+        draft = page.locator("#input")
+        draft.fill("@小紫 original message")
+        with page.expect_request(url):
+            draft.press("Enter")
+        page.locator(f'.proj[data-id="{second}"]').click()
+        expect(page.locator("#pname")).to_have_text("other")
+        with page.expect_response(url):
+            held[0].fulfill(status=409, json={"error": "送出失敗"})
+        expect(draft).to_have_value("")
+        expect(page.locator("#restoreDraft")).to_be_hidden()
+        page.locator(f'.proj[data-id="{first}"]').click()
+        expect(page.locator("#pname")).to_have_text("demo")
+        page.locator("#restoreDraft").click()
+        expect(draft).to_have_value("@小紫 original message")
+
+    def test_focus_refresh_does_not_accept_legacy_mode_for_an_existing_draft(self):
+        self.check_held_enter("#input")
+
+    def test_held_enter_on_send_button_does_not_confirm_mode_change(self):
+        self.check_held_enter("#sendBtn")
+
+    def check_held_enter(self, focus):
+        pid = setup_hermes(self)
+        page = self.page
+        page.goto(self.url + "/?lang=zh-TW")
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator('[data-a="hermes"]').click()
+        hint, draft = page.locator("#approvalHint"), page.locator("#input")
+        expect(hint).to_contain_text("Hermes TUI gateway")
+        draft.fill("HERMES_ENV_TEST")
+        del self.cfg["agents"]["hermes"]["native_gateway"]
+        self.configure()
+        page.evaluate('window.dispatchEvent(new Event("focus"))')
+        expect(hint).to_contain_text("略過核准", timeout=20_000)
+        # Neither a background refresh nor keyboard auto-repeat confirms a downgrade.
+        page.locator(focus).focus()
+        page.keyboard.down("Enter")
+        page.keyboard.down("Enter")
+        page.keyboard.up("Enter")
+        expect(page.locator("#toast")).to_contain_text("核准方式已變更")
+        expect(draft).to_have_value("HERMES_ENV_TEST")
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
+        with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
+            page.locator("#sendBtn").click()
+        self.assertEqual(sent.value.status, 200)
+        self.assertEqual(sent.value.request.post_data_json["expected_approval"], "legacy_hermes")
+        self.assertEqual(self.wait_done(pid)["text"], "1")
 
     def test_stop_while_output_is_unavailable(self):
         polls, starts = self.interrupt_stream()

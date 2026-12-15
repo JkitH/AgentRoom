@@ -16,9 +16,37 @@ def supports(agent, operation):
     return isinstance(agent, str) and operation in AGENTS.get(agent, {}).get("capabilities", ())
 
 
-def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True):
-    decisions = ("allow_once", "deny", "allow_run") if agent == "claude" else ()
+LAUNCH_APPROVALS = ("worktree", "direct", "legacy_handoff")
+
+
+def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, hermes_gateway=False,
+                          writer=None, handoff=False):
+    """Describe the selected launch path, independently of executable availability."""
+    protocol = {"claude": "Claude Code stdio", "gemini": "Antigravity ACP", "codex": "Codex App Server"}.get(agent)
+    if agent == "hermes" and hermes_gateway:
+        protocol = "Hermes TUI gateway"
+    decisions = ("allow_once", "deny", "allow_run") if protocol else ()
     if agent == "codex":
-        decisions = ("allow_once", "deny", "allow_run", "allow_permissions")
-    return {"interactive": bool(decisions), "decisions": decisions, "local": bool(decisions),
-            "remote": False, "enabled": enabled and bool(decisions) and not (remote or parallel)}
+        decisions += ("allow_permissions",)
+    # Group processes keep their restricted adapters. Authorize the writer
+    # before launch without enabling native sandbox escalation in those adapters.
+    if not remote and parallel and writer in ("worktree", "direct") and supports(agent, writer):
+        mode = writer
+    elif parallel:
+        mode = "parallel"
+    elif remote:
+        mode = "ssh"
+    elif protocol:
+        mode = "interactive"
+    elif agent == "hermes" and handoff:
+        mode = "legacy_handoff"
+    else:
+        mode = "legacy_hermes" if agent == "hermes" else "custom_cli"
+    interactive = mode == "interactive"
+    launch = mode in LAUNCH_APPROVALS
+    if launch:
+        decisions = ("deny", "allow_run")
+    enabled = enabled and (interactive or launch)
+    return {"mode": mode, "protocol": protocol if interactive else None,
+            "interactive": interactive, "decisions": decisions if enabled else (),
+            "local": bool(protocol) or launch, "remote": False, "enabled": enabled}

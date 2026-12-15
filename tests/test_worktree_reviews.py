@@ -105,6 +105,75 @@ class Worktrees(unittest.TestCase):
         self.assertEqual((self.repo / "shared.txt").read_text(), "local change")
         self.assertEqual(self.review("claude")["status"], "ready")
 
+    def test_cancel_unstarted_keeps_partially_staged_edits_across_refresh(self):
+        self.check_partial_staging(cancel_unstarted=True)
+
+    def test_ordinary_review_keeps_partially_staged_edits_across_refresh(self):
+        self.check_partial_staging(cancel_unstarted=False)
+
+    def check_partial_staging(self, cancel_unstarted):
+        with wt.writer(self.store, self.repo, self.ids["codex"], "codex") as (cwd, _):
+            path = Path(cwd) / "shared.txt"
+            path.write_text("staged edit\n")
+            wt.git(cwd, "add", "shared.txt")
+            path.write_text("original\n")
+        for cancelling in (cancel_unstarted, False):
+            with self.assertRaisesRegex(wt.ReviewError, "暫存"):
+                self.review("codex", cancel_unstarted=cancelling)
+            self.assertEqual(path.read_text(), "original\n")
+            self.assertEqual(wt.value(cwd, "show", ":shared.txt"), "staged edit")
+        wt.git(cwd, "restore", "--worktree", "shared.txt")
+        self.assertEqual(self.review("codex")["files"], [{"path": "shared.txt", "status": "M"}])
+
+    def test_staged_deletion_with_recreated_path_survives_cleanup(self):
+        with wt.writer(self.store, self.repo, self.ids["codex"], "codex") as (cwd, _):
+            wt.git(cwd, "update-index", "--force-remove", "--", "shared.txt")
+        with self.assertRaisesRegex(wt.ReviewError, "暫存"):
+            self.review("codex", cancel_unstarted=True)
+        self.assertEqual(wt.value(cwd, "ls-files", "shared.txt"), "")
+        self.assertEqual((Path(cwd) / "shared.txt").read_text(), "original\n")
+
+    def test_retry_cleanup_after_discard_was_saved(self):
+        rid = self.ids["codex"]
+        folder = wt.location(self.store, rid)
+        meta = wt.read(folder, self.repo)
+        meta.update(status="discarded", commit=meta["base"])
+        wt.save(folder, meta)
+        for _ in range(2):
+            self.assertTrue(self.review("codex", cancel_unstarted=True)["cleaned"])
+        self.assertFalse(wt.checkout(folder, meta).exists())
+        self.assertEqual(self.git("branch", "--list", meta["branch"]), "")
+
+    def test_ignored_files_survive_merge_discard_and_cleanup_retries(self):
+        with (self.repo / ".git" / "info" / "exclude").open("a") as rules:
+            rules.write("\nlocal-notes/\n")
+        for agent, action in (("claude", "merge"), ("codex", "discard")):
+            with self.subTest(action=action):
+                with wt.writer(self.store, self.repo, self.ids[agent], agent) as (cwd, _):
+                    note = Path(cwd) / "local-notes" / "private.txt"
+                    if action == "merge":
+                        (Path(cwd) / "shared.txt").write_text("reviewed")
+                if action == "merge":
+                    self.review(agent)  # The ignored file can also arrive after the snapshot.
+                note.parent.mkdir()
+                note.write_text("manual note")
+                if action == "discard":
+                    self.assertFalse(self.review(agent, cancel_unstarted=True)["cleaned"])
+                for _ in range(2):
+                    result = self.decide(agent, action)
+                    self.assertEqual(result["status"], "merged" if action == "merge" else "discarded")
+                    self.assertFalse(result["cleaned"])
+                    self.assertIn("忽略", result["cleanup_error"])
+                    self.assertEqual(note.read_text(), "manual note")
+                    ref = result.get("backup", "HEAD")
+                    self.assertEqual(self.git("ls-tree", ref, "local-notes"), "")
+                note.parent.rename(self.store / agent)
+                retried = self.decide(agent, action)
+                self.assertTrue(retried["cleaned"])
+                self.assertNotIn("cleanup_error", retried)
+        self.assertEqual(self.git("show", "HEAD:shared.txt"), "reviewed")
+        self.assert_cleaned()
+
     def test_edit_scope_and_live_lease(self):
         with wt.writer(self.store, self.repo, self.ids["claude"], "claude") as (cwd, _):
             tree = Path(cwd)

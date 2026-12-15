@@ -107,6 +107,14 @@ def checkout(folder, meta):
     return Path(meta["checkout"]) if "checkout" in meta else folder / "tree"
 
 
+def checkout_is_clean(tree):
+    # Git permits worktree removal with ignored files. They are absent from
+    # both the reviewed commit and its backup, so keep the checkout on disk.
+    status = git(tree, "status", "--porcelain", "--ignored", "--untracked-files=normal",
+                 "--ignore-submodules=none", check=False)
+    return status.returncode == 0 and not status.stdout
+
+
 def prepare(store, project, ids, source=None, *, container_hermes=False):
     if (not isinstance(ids, dict) or not all(supports(agent, "worktree") for agent in ids)
             or (len(ids) != 1 if source else len(ids) < 2) or len(set(ids.values())) != len(ids)):
@@ -144,6 +152,7 @@ def prepare(store, project, ids, source=None, *, container_hermes=False):
                 meta["checkout"] = str(container_tree_dir(project) / rid)
             if resolution:
                 meta["resolves"] = source["rid"]
+                meta["resolution_tree"] = resolution
                 meta["check_markers"] = origin.get("conflicts", [])
             save(folder, meta)
             made.append((folder, meta))
@@ -155,7 +164,8 @@ def prepare(store, project, ids, source=None, *, container_hermes=False):
         # Workers start only after every checkout is ready. Remove only refs we created.
         for folder, meta in reversed(made):
             tree = checkout(folder, meta)
-            if tree.exists() and git(root, "worktree", "remove", str(tree), check=False).returncode == 0:
+            if (tree.exists() and checkout_is_clean(tree)
+                    and git(root, "worktree", "remove", str(tree), check=False).returncode == 0):
                 git(root, "update-ref", "-d", "refs/heads/" + meta["branch"], base, check=False)
             if not tree.exists():
                 (folder / "state.json").unlink(missing_ok=True)
@@ -177,6 +187,16 @@ def writer(store, project, rid, agent):
         yield str(cwd), lease.fileno()
 
 
+def check_writer(store, project, rid, base):
+    """Recheck the checkout under the existing writer lease after approval."""
+    folder = location(store, rid)
+    meta = read(folder, project)
+    tree = checkout(folder, meta)
+    if (meta["status"] != "writing" or value(tree, "symbolic-ref", "HEAD") != "refs/heads/" + meta["branch"]
+            or value(tree, "rev-parse", "HEAD") != base):
+        raise ReviewError("等待核准期間工作目錄的分支或起始版本已變更，已停止執行。")
+
+
 def freeze(folder, meta):
     if meta["status"] != "writing":
         return
@@ -184,9 +204,19 @@ def freeze(folder, meta):
         tree = checkout(folder, meta)
         if not tree.is_dir() or value(tree, "symbolic-ref", "HEAD") != "refs/heads/" + meta["branch"]:
             raise ReviewError("工作目錄的分支已變更，保留現場供檢查。")
+        old = value(tree, "rev-parse", "HEAD")
+        # read-tree seeds conflict markers in the index. Compare against that
+        # initial tree so the writer can edit them without losing user staging.
+        baseline = meta.get("resolution_tree", old) if old == meta["base"] else old
+        staged = git(tree, "diff", "--cached", "--name-only", "--no-renames", "-z", baseline, "--").stdout
+        if staged:
+            # A staged deletion followed by a new file at the same path shows
+            # up as untracked. 'add -A' would silently undo the deletion.
+            unstaged = git(tree, "ls-files", "--modified", "--others", "--exclude-standard", "-z").stdout
+            if not set(staged.split(b"\0")[:-1]).isdisjoint(unstaged.split(b"\0")[:-1]):
+                raise ReviewError("工作目錄中有檔案暫存後又被修改，請先處理再重新讀取。")
         git(tree, "add", "-A", "--", ".")
         content = value(tree, "write-tree")
-        old = value(tree, "rev-parse", "HEAD")
         if value(tree, "rev-parse", "HEAD^{tree}") == content:
             commit = old
         else:
@@ -217,6 +247,9 @@ def cleanup(folder, meta):
             if (value(tree, "rev-parse", "HEAD") != meta["commit"]
                     or value(tree, "symbolic-ref", "HEAD") != ref):
                 raise ReviewError("工作目錄在審查後已變更，已保留。")
+            if not checkout_is_clean(tree):
+                raise ReviewError("已保留工作目錄。請先檢查未提交或被 Git 忽略的檔案，"
+                                  f"移走需要保留的檔案後再按「重新清理」。工作目錄：{tree}")
             git(root, "worktree", "remove", str(tree))
         if git(root, "show-ref", "--verify", "--quiet", ref, check=False).returncode == 0:
             if ("branch " + ref) in value(root, "worktree", "list", "--porcelain").splitlines():
@@ -261,13 +294,22 @@ def integrate(folder, meta):
     return True
 
 
-def review(store, project, rid, action, *, commit=None, path=None):
+def review(store, project, rid, action, *, commit=None, path=None, cancel_unstarted=False):
     folder = location(store, rid)
     if not folder.is_dir():
         raise ReviewError("找不到這次改檔的審查紀錄。")
     with lock(folder / "review.lock"):
         meta = read(folder, project)
         freeze(folder, meta)
+        # A rejected launch has no agent changes. Keep any edits made while
+        # the card was open, including files that Git would otherwise ignore.
+        if (cancel_unstarted and not meta["cleaned"] and meta["status"] in ("ready", "discarded")
+                and meta["commit"] == meta["base"] and not meta.get("backup")):
+            tree = checkout(folder, meta)
+            if not tree.exists() or checkout_is_clean(tree):
+                meta["status"] = "discarded"
+                save(folder, meta)
+                cleanup(folder, meta)
         if action == "diff":
             if path not in [f["path"] for f in changed(meta)]:
                 raise ReviewError("這個檔案不在本次變更內。")

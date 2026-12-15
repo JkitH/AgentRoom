@@ -174,6 +174,15 @@ def mounted_cwd(mounts, cwd, *, readonly=False):
 
 
 def gateway_command(item, prompt, session, cwd, env, *, worktree=False, readonly=False):
+    request = gateway_request(item, prompt, session, cwd, env, worktree=worktree, readonly=readonly)
+    return bridge_command(request)
+
+
+def bridge_command(request):
+    return [sys.executable, "-I", "-B", str(Path(__file__).with_name("hermes_gateway.py"))], json.dumps(request)
+
+
+def gateway_request(item, prompt, session, cwd, env, *, worktree=False, readonly=False, interactive=False):
     work = cwd
     home = item.get("home") or ""
     cleanup = []
@@ -218,7 +227,11 @@ def gateway_command(item, prompt, session, cwd, env, *, worktree=False, readonly
             cleanup = [docker, "rm", "-f", name]
         if item.get("container"):
             cmd.append("python")
-    if readonly and not item.get("python"):
+    if interactive:
+        if readonly or worktree:
+            raise ValueError("多人模式無法使用單人核准通道。")
+        cmd += ["-I", "-B", "-c", Path(__file__).with_name("hermes_approval_scope.py").read_text(encoding="utf-8")]
+    elif readonly and not item.get("python"):
         if not item.get("readonly_tools"):
             raise ValueError("這個 Hermes 容器未提供唯讀分析工具。")
         cmd += ["-I", "-B", "-c", CONTAINER_SCOPE.read_text()]
@@ -232,4 +245,4 @@ def gateway_command(item, prompt, session, cwd, env, *, worktree=False, readonly
         request["verify_file_tools"] = "analysis"
     elif worktree and item.get("container"):
         request["verify_file_tools"] = "worktree"
-    return [sys.executable, "-I", "-B", str(Path(__file__).with_name("hermes_gateway.py"))], json.dumps(request)
+    return request

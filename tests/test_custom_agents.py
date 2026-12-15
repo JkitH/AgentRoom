@@ -229,6 +229,40 @@ if "WAIT" in prompt:
                 self.submit(pid, "hermes", "HERMES_ENV_TEST")
                 self.assertEqual(self.wait_done(pid)["text"], "1")
 
+    def test_approval_modes_follow_the_launch_path(self):
+        self.cfg["agents"]["hermes"]["remote"] = "test@mini"
+        self.install(cli("plain", "text", "-c", "print('plain')"), cli("events", "jsonl"))
+        pid = self.open_local(self.project)
+        catalog = self.api("agents?pid=" + pid)["agents"]
+        rows = self.api("custom-agents")["rows"]
+        for row in rows:
+            info = catalog[row["agent"]["id"]]["approval"]
+            self.assertEqual(row["approval"], info)
+            self.assertEqual(info["mode"], "custom_cli")
+            self.assertFalse(info["enabled"])
+            self.assertEqual(info["decisions"], [])
+        self.assertEqual(catalog["hermes"]["approval"]["mode"], "legacy_hermes")
+        self.assertEqual(catalog["hermes"]["local"]["approval"], catalog["hermes"]["approval"])
+        for agent in ("claude", "codex", "gemini"):
+            self.assertEqual(catalog[agent]["approval"]["mode"], "interactive")
+            self.assertTrue(catalog[agent]["approval"]["protocol"])
+        mixed = self.api("agents")["agents"]
+        self.assertEqual(mixed["hermes"]["approval"]["mode"], "ssh")
+        self.assertEqual(mixed["hermes"]["local"]["approval"]["mode"], "legacy_hermes")
+        self.assertEqual(mixed["claude"]["approval"]["mode"], "interactive")
+
+    def test_stale_approval_mode_stops_before_launch(self):
+        pid = self.open_local(self.project)
+        route = f"projects/{pid}/"
+        body = {"agent": "hermes", "text": "HERMES_ENV_TEST", "expected_approval": "interactive"}
+        with self.assertRaises(urllib.error.HTTPError) as rejected:
+            self.api(route + "send", body)
+        self.assertEqual(rejected.exception.code, 409)
+        self.assertIn("核准方式已變更", json.load(rejected.exception)["error"])
+        self.assertEqual(self.api(route + "messages")["messages"], [])
+        self.api(route + "send", dict(body, expected_approval="legacy_hermes"))
+        self.assertEqual(self.wait_done(pid)["text"], "1")
+
     def test_stop_escalates_for_child_after_group_leader_exits(self):
         # The worker keeps stdout open after SIGTERM ends its parent.
         worker = ("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
