@@ -286,10 +286,11 @@ function approvalHTML(a) {
   const previewField = {hermes: "command", bash: "command", read: "file_path", write: "file_path", edit: "file_path"}[a.operation_type];
   const preview = previewField && typeof input[previewField] === "string" ? input[previewField] : a.tool_name;
   const codex = a.agent === "codex";
+  const acp = a.agent === "gemini";
   const more = previewField && (preview.length > 180 || preview.split("\n").length > 3);
   const fields = {...input};
   if (previewField && !more) delete fields[previewField];
-  if (hermes) delete fields.cwd;
+  if (hermes || acp) delete fields.cwd;
   const changes = codex && Array.isArray(input.changes) ? input.changes : [];
   const changeLabels = {add: "新增", update: "修改", delete: "刪除"};
   const files = changes.map(c => `<details><summary>${changeLabels[c.kind.type] || "修改"} <code>${esc(c.path)}</code></summary>${c.kind.move_path ? `<pre>${esc(c.kind.move_path)}</pre>` : ""}<pre>${esc(c.diff)}</pre></details>`).join("");
@@ -328,13 +329,13 @@ function approvalHTML(a) {
     <header><span class="approval-status">等待操作核准</span><strong>${op}</strong></header>
     <div class="approval-context"><span class="no-i18n">${esc(who)}</span> · <span>${esc(LN)}</span> · <span class="no-i18n">${esc(cur.name)}</span></div>
     <pre class="approval-preview">${esc(more ? preview.split("\n").slice(0, 3).join("\n").slice(0, 180) + "…" : primary)}</pre>
-    ${hermes && a.description ? `<div>要求原因 <code>${esc(a.description)}</code></div>` : ""}
+    ${(hermes || acp && a.description !== preview) && a.description ? `<div>要求原因 <code>${esc(a.description)}</code></div>` : ""}
     ${codex && input.reason ? `<div>要求原因 <code>${esc(input.reason)}</code></div>` : ""}
     ${files}${access}
     ${codex && a.scope ? `<div>有效期限 · ${esc(scope[a.scope] || a.scope)}</div>` : ""}
     ${detail ? `<details><summary>檢視操作內容</summary>${detail}</details>` : ""}
-    <div class="approval-cwd"><span>工作目錄</span><code>${esc((codex || hermes) && input.cwd || a.cwd)}</code></div>
-    ${hermes && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.cwd)}</code></div>` : ""}
+    <div class="approval-cwd"><span>工作目錄</span><code>${esc((codex || hermes || acp) && input.cwd || a.cwd)}</code></div>
+    ${(hermes || acp) && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.cwd)}</code></div>` : ""}
     <div class="approval-actions">${choices.map(([k,label]) => `<button type="button" data-decision="${k}">${label}</button>`).join("")}</div>
     ${a.supported_decisions.includes("allow_run") ? '<small class="approval-hint">「這次都允許」僅限目前這次執行，下一則訊息會重新詢問。</small>' : ""}
   </section>`;

@@ -17,7 +17,7 @@ def supports(agent, operation):
 
 
 def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, hermes_gateway=False):
-    interactive = agent == "claude" or (agent == "hermes" and hermes_gateway)
+    interactive = agent in ("claude", "gemini") or (agent == "hermes" and hermes_gateway)
     decisions = ("allow_once", "deny", "allow_run") if interactive else ()
     if agent == "codex":
         decisions = ("allow_once", "deny", "allow_run", "allow_permissions")

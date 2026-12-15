@@ -2,19 +2,11 @@
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass
-import json
 import os
-import select
-import signal
-import subprocess
-import time
 from typing import Optional
 
-from stream_io import byte_lines
-
-
-class ProtocolError(ValueError):
-    pass
+import rpc_stdio
+from rpc_stdio import ProtocolError, require
 
 
 @dataclass
@@ -23,11 +15,6 @@ class PendingApproval:
     method: str
     params: dict
     future: Optional[Future]
-
-
-def require(ok, message):
-    if not ok:
-        raise ProtocolError(message)
 
 
 def identifier(value):
@@ -162,13 +149,12 @@ def approval(method, p, item):
     return "bash", fields, choices, "operation"
 
 
-class Channel:
+class Channel(rpc_stdio.Channel):
     def __init__(self, proc, inbox, acc, prompt, session, model, effort):
-        self.proc, self.inbox, self.acc = proc, inbox, acc
+        super().__init__(proc, inbox, acc)
         self.prompt, self.session, self.model, self.effort = prompt, session, model, effort
         self.cwd = inbox.context["cwd"]
         self.thread = self.turn = None
-        self.finished = self.interrupting = False
         self.pending_rpc = set()
         self.before_turn_ack = []
         self.requests = {}
@@ -179,13 +165,8 @@ class Channel:
         self.streams = {}
         self.acc.handoff_text = ""
         self.has_final_answer = False
-        self.outgoing = deque()
-        self.partial = False
         self.call("initialize", {"clientInfo": {"name": "agentroom", "version": "1"},
                                  "capabilities": {"experimentalApi": True, "requiredHumanApproval": True}})
-
-    def enqueue(self, frame, rid=None):
-        self.outgoing.append((rid, memoryview((json.dumps(frame, ensure_ascii=False) + "\n").encode())))
 
     def call(self, method, params):
         self.pending_rpc.add(method)
@@ -400,97 +381,15 @@ class Channel:
         self.call("turn/interrupt", {"threadId": self.thread, "turnId": self.turn})
         return True
 
-    def write(self):
-        with self.inbox.lock:
-            if self.inbox.closed and not self.interrupting:
-                return
-            rid, data = self.outgoing[0]
-            try:
-                n = os.write(self.proc.stdin.fileno(), data[:65536])
-            except BlockingIOError:
-                return
-            self.partial = n < len(data)
-            if self.partial:
-                self.outgoing[0] = rid, data[n:]
-            else:
-                self.outgoing.popleft()
-                if rid is not None:
-                    request = self.requests.pop(rid)
-                    record = self.inbox.delivered(request.aid)
-                    # Permission grants and managed checkpoints do not execute
-                    # the command whose item they reference.
-                    if record["operation_type"] in ("file_change", "bash") and request.params.get("kind", "command") == "command":
-                        self.delivered_items.setdefault(request.params["itemId"], []).append(record)
+    def delivered(self, rid):
+        request = self.requests.pop(rid)
+        record = self.inbox.delivered(request.aid)
+        # Permission grants and managed checkpoints do not execute
+        # the command whose item they reference.
+        if record["operation_type"] in ("file_change", "bash") and request.params.get("kind", "command") == "command":
+            self.delivered_items.setdefault(request.params["itemId"], []).append(record)
 
 
 def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *, session, model, effort):
     channel = Channel(proc, inbox, acc, prompt, session, model, effort)
-    out, err, inp = (s.fileno() for s in (proc.stdout, proc.stderr, proc.stdin))
-    buffers = {out: bytearray(), err: bytearray()}
-    poller = select.poll()
-    for fd in (out, err, inp):
-        os.set_blocking(fd, False)
-        poller.register(fd, select.POLLIN)
-    deadline = time.monotonic() + limit
-    try:
-        while not channel.finished:
-            if stopped() and not channel.interrupting:
-                if not channel.interrupt():
-                    break
-                deadline = time.monotonic() + 2
-            if deadline and time.monotonic() >= deadline:
-                raise ProtocolError("Codex App Server 未在期限內回應")
-            if not channel.interrupting:
-                channel.queue_decisions()
-            poller.modify(inp, select.POLLOUT if channel.outgoing else select.POLLIN)
-            events = poller.poll(80)
-            stdout_ready = any(fd == out for fd, _ in events)
-            if not stdout_ready and proc.poll() is not None:
-                raise ProtocolError("Codex App Server 在回合完成前退出")
-            for fd, flags in sorted(events, key=lambda event: event[0] == inp):
-                if channel.finished:
-                    break
-                if fd == inp:
-                    # Drain pending native withdrawals before sending a decision.
-                    if stdout_ready and not channel.interrupting and (
-                            flags & (select.POLLERR | select.POLLHUP)
-                            or (channel.outgoing and channel.outgoing[0][0] is not None)):
-                        continue
-                    require(not flags & (select.POLLERR | select.POLLHUP), "Codex 核准通道中斷")
-                    if channel.outgoing:
-                        channel.write()
-                else:
-                    chunk = os.read(fd, 65536)
-                    for line in byte_lines(buffers[fd], chunk):
-                        if fd == out:
-                            channel.receive(json.loads(line))
-                        else:
-                            stderr_tail.append(line.decode("utf-8", "replace").rstrip())
-                            del stderr_tail[:-20]
-                    if channel.turn and not channel.interrupting:
-                        deadline = None
-                    if not chunk:
-                        poller.unregister(fd)
-                        require(fd != out or channel.finished, "Codex App Server 在回合完成前中斷")
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
-        if not stopped():
-            acc.error = str(exc) if isinstance(exc, ProtocolError) else "Codex 核准通道收到無效資料或傳送失敗"
-    finally:
-        inbox.close("cancelled" if stopped() else "expired")
-        proc.stdin.close()
-        try:
-            if channel.finished:
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    pass
-            # The group can outlive a crashed or interrupted App Server.
-            if not channel.finished or stopped() or acc.error or proc.poll() != 0:
-                os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            proc.kill()
-        proc.stdout.close()
-        proc.stderr.close()
-        proc.wait()
+    rpc_stdio.drive(channel, "Codex App Server", limit, stopped, stderr_tail)

@@ -132,6 +132,9 @@ elif sys.argv[1:2] == ["exec"]:
     if "WAIT_FOR_STOP" in prompt:
         time.sleep(15)
     print(json.dumps({"type":"turn.completed","usage":{}}))
+elif sys.argv[1:] == ["acp", "--stdio"]:
+    from acp_peer import run
+    run()
 elif sys.argv[1:] == ["models"]:
     print("gemini-test")
 elif sys.argv[1:] == ["--version"]:
@@ -229,6 +232,7 @@ class ProjectService(unittest.TestCase):
         self.cli = self.root / "cli"
         self.cli.write_text(CLI)
         shutil.copy2(ROOT / "tests" / "codex_peer.py", self.root / "codex_peer.py")
+        shutil.copy2(ROOT / "tests" / "acp_peer.py", self.root / "acp_peer.py")
         self.cli.chmod(0o700)
         self.ssh = self.root / "ssh"
         self.ssh.write_text("#!/bin/sh\nexit 42\n")
@@ -1168,9 +1172,12 @@ for line in sys.stdin:
         self.api(f"projects/{pid}/send", {"agent": "gemini", "text": "續聊"})
         self.assertFalse(self.wait_done(pid).get("error"))
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"][:2], saved)
-        args = json.loads(self.cli.with_suffix(".turn-args").read_text())
-        for flag, value in [("--conversation", "old-conversation"), ("--model", "gemini-test"), ("--effort", "low")]:
-            self.assertEqual(args[args.index(flag) + 1], value)
+        calls = dict(json.loads(line) for line in (self.project / "d4-calls").read_text().splitlines())
+        self.assertEqual(calls["session/resume"]["sessionId"], "old-conversation")
+        self.assertEqual(calls["session/set_mode"]["modeId"], "default")
+        self.assertEqual(calls["session/set_model"]["modelId"], "gemini-test")
+        self.assertEqual(calls["session/set_config_option"]["configId"], "thought_level")
+        self.assertEqual(calls["session/set_config_option"]["value"], "low")
 
     def enable_pairing_transport(self):
         # Stand in for the SSH login only. Run the bundled installer and the actual

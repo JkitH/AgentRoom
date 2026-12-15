@@ -1658,9 +1658,9 @@ class Turn:
                     pass
                 return
             try:
-                # The local Codex driver sends turn/interrupt. The watchdog still
+                # Local RPC drivers send their native cancellation. The watchdog still
                 # reaps an unresponsive process group after the stop deadline.
-                if self.agent != "codex" or self.parallel or self.host or self.custom:
+                if self.agent not in ("codex", "gemini") or self.parallel or self.host or self.custom:
                     os.killpg(p.pid, signal.SIGKILL if self.parallel else signal.SIGTERM)
             except ProcessLookupError:
                 return
@@ -1890,8 +1890,10 @@ class Turn:
             raw_log = open(d / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.agent}.log", "w", encoding="utf-8")
             raw_log.write("ARGV " + json.dumps(argv[:-1] if stdin_text is None else argv, ensure_ascii=False) + "\n")
         if driver:
-            options = ({"session": session, "model": cfg["agents"]["codex"].get("model"),
-                        "effort": cfg["agents"]["codex"].get("effort")} if self.agent == "codex" else {})
+            options = {}
+            if self.agent in ("codex", "gemini"):
+                ac = cfg["agents"][self.agent]
+                options.update(session=session, model=ac.get("model"), effort=ac.get("effort"))
             if gateway:
                 options["request"] = gateway
             driver(proc, prompt, self.approvals, acc, ADAPTERS[self.agent][1],
@@ -2009,7 +2011,7 @@ class Turn:
         msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": self.agent,
                "text": text if self.custom else (text or "").strip(), "tools": self.tools, "ms": now_ms() - self.started}
         chosen = self.configured.get("model", "") if self.agent == "hermes" else cfg["agents"].get(self.agent, {}).get("model") or ""
-        if self.agent == "gemini" and not acc.model and not self.host:
+        if self.agent == "gemini" and self.parallel and not acc.model and not self.host:
             acc.model = gemini_model_from_log(self.started / 1000)
         if self.profile:
             msg["profile"] = self.profile

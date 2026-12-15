@@ -6,6 +6,7 @@ streamed text, tool activity, and the final answer plus the session id to resume
 """
 from __future__ import annotations
 
+import antigravity_acp
 import antigravity_cli
 import claude_cli
 import claude_stdio
@@ -21,15 +22,6 @@ import re
 
 from agent_capabilities import AGENTS, ORDER
 
-# Antigravity fallback for CLI versions that require an explicit command list.
-# Keep this list identical to the one in remote/host_gate.py.
-ALLOWED_COMMANDS = ["ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "tree", "diff", "cmp",
-                    "ps", "pgrep", "pkill", "kill", "lsof", "which", "stat", "file", "du", "df", "find",
-                    "sed", "awk", "sort", "uniq", "cut", "tr", "xargs", "jq", "echo", "printf", "date", "env",
-                    "mkdir", "cp", "mv", "rm", "touch", "chmod", "ln", "tar", "zip", "unzip",
-                    "python3", "python", "pip3", "pip", "uv", "node", "npm", "npx", "swift", "swiftc", "make",
-                    "sqlite3", "curl", "ssh", "scp", "rsync", "open", "osascript", "launchctl", "docker",
-                    "git", "gh", "bash", "sh", "zsh"]
 # How hard Claude and Antigravity think (low|medium|high|xhigh|max). The CLIs' headless default is lighter
 # than their own apps, which made AgentRoom answers quick but shallow. Override per agent: config "effort".
 DEFAULT_EFFORT = "high"
@@ -43,9 +35,6 @@ WORK_STANDARD = ("你在 AgentRoom 裡替使用者做正式工作，不是快問
                  "改完要實際執行、測試或截圖驗證，確認做完才回報；做不到或沒驗證的部分直接說明。"
                  "不要因為在背景（非互動）模式就縮短思考或省略步驟。")
 TURN_REMINDER = "（提醒：照你在自己 App 裡的標準完整做完——看懂、動手、驗證後再回報，不要因為在背景模式就縮短。）"
-# Antigravity's rule format: command(<binary and subcommand>); kept as a fallback to the skip switch
-GEMINI_ALLOW = [f"command({c})" for c in ALLOWED_COMMANDS]
-
 # Model choices shown in the app ("" = the CLI's own default). Antigravity's list comes from `agy models`.
 CLAUDE_MODELS = [["", "預設"], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]]
 
@@ -239,8 +228,10 @@ def hermes_parse(ev: dict, acc: Acc):
 # ---------------------------------------------------------------- Antigravity CLI
 
 def gemini_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
+    if not cfg.get("analysis") and not cfg.get("worktree"):
+        return [cfg.get("bin") or "agy", "acp", "--stdio"], ""
     argv = [cfg.get("bin") or "agy", "--output-format", "stream-json"]
-    argv += antigravity_cli.permission_flags(cfg.get("analysis"), cfg.get("worktree"), cfg.get("allow", GEMINI_ALLOW))
+    argv += antigravity_cli.permission_flags(cfg.get("analysis"), cfg.get("worktree"), [])
     if not re.search(r"-(low|medium|high|xhigh|max)$", cfg.get("model") or ""):
         argv += ["--effort", cfg.get("effort") or DEFAULT_EFFORT]  # a model like gemini-4-x-high already says it
     if cfg.get("model"):
@@ -402,7 +393,8 @@ def raw_default(line: str, acc: Acc):
     pass
 
 
-APPROVAL_DRIVERS = {"claude": claude_stdio.run, "codex": codex_stdio.run, "hermes": hermes_stdio.run}
+APPROVAL_DRIVERS = {"claude": claude_stdio.run, "codex": codex_stdio.run,
+                    "hermes": hermes_stdio.run, "gemini": antigravity_acp.run}
 
 ADAPTERS = {
     "claude": (claude_cmd, claude_parse, raw_default),

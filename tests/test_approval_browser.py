@@ -16,6 +16,29 @@ except ModuleNotFoundError as exc:
 
 @unittest.skipUnless(sync_playwright, "Browser tests require Python Playwright and Google Chrome")
 class ApprovalBrowser(ProjectService):
+    def test_antigravity_command_on_mobile_after_reload(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        (self.project / "d4-mode").write_text("deny")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True)
+            page.goto(self.url + "/?lang=zh-CN")
+            expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+            self.api(f"projects/{pid}/send", {"agent": "gemini", "text": "check"})
+            card = page.locator(".approval")
+            expect(card.locator(".approval-context")).to_contain_text("Antigravity")
+            aid = card.get_attribute("data-approval")
+            page.reload()
+            expect(card).to_have_attribute("data-approval", aid, timeout=30_000)
+            expect(card.locator(".approval-preview")).to_contain_text("繁體檔名")
+            expect(card.locator(".approval-cwd code")).to_have_text([str(self.project / "sub"), str(self.project)])
+            self.assertFalse(page.evaluate("!!window.injected"))
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            card.get_by_role("button", name="拒绝").click()
+            expect(page.locator(".approval-log")).to_contain_text("已拒绝")
+            self.assertEqual(self.wait_done(pid)["approvals"][0]["tool_outcome"], "declined")
+            browser.close()
+
     def test_hermes_docker_instance_and_mapped_path_after_reload(self):
         pid = setup_hermes(self)
         (self.project / "d3-mode").write_text("restricted")

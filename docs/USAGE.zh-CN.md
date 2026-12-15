@@ -233,9 +233,9 @@
 
 ## 思考强度
 
-Claude、Antigravity 默认用 `--effort high`（CLI 背景模式原本的默认比各家 App 轻，回答快但浅）。
+Claude 和 Antigravity 默认使用 `high`。本机 Antigravity 单人对话通过 ACP 的 `thought_level` 设置支持的强度。
 要改就在 `config.json` 的 `agents.claude` / `agents.gemini` 加 `"effort": "xhigh"`（low|medium|high|xhigh|max）。
-Antigravity 的模型名称若已带强度（如 `gemini-4-hydrogen-high`），就以模型为准，不另加 `--effort`。
+Antigravity 的模型名称若已带强度（如 `gemini-4-hydrogen-high`），就以模型为准。
 
 ## 权限
 
@@ -247,7 +247,7 @@ Antigravity 的模型名称若已带强度（如 `gemini-4-hydrogen-high`），�
 - 本机单人对话及交接支持此功能。实测版本为 Claude Code 2.1.153，需要支持双向 stream JSON 和 stdio 批准回调。若显示协议错误，请检查设置中的本机 CLI 路径与版本。
 - SSH Claude 沿用远端门卫的 `bypassPermissions`。多人只读及 worktree 保留各自的工具限制。Codex 使用 `workspace-write` 沙盒。
 - 本机 Hermes 的 TUI gateway 根据各实例的设置决定何时询问。支持的批准请求会显示在聊天室。旧版 Hermes 流式输出 CLI 带 `HERMES_YOLO_MODE=1` 启动。
-- Antigravity：`--dangerously-skip-permissions`，所有命令自动核准（放行清单只留作备援）
+- 本机 Antigravity 单人对话和交接通过 ACP 批准。SSH 远程单人对话与交接仍使用 `--dangerously-skip-permissions`，可以直接执行命令。
 - 上述 Claude、Hermes、Antigravity 的运行权限由各自的 CLI 控制。
 
 ### Codex 单人对话与自动交接
@@ -265,6 +265,14 @@ Antigravity 的模型名称若已带强度（如 `gemini-4-hydrogen-high`），�
 - “允许一次”和“拒绝”只回应选中的操作。两张卡可以分开处理，刷新后仍能找回等待中的请求。
 - 只有 gateway 明确提供相应选项时，才显示“本次全部允许”。它只覆盖同一轮后续符合条件的请求。新消息、交接、交回验收或停止都会结束授权。原有的 Hermes 批准规则保持不变。
 - 超时或已撤回的请求无法再批准。若版本不支持逐笔识别，或要求输入密码等其他交互，该轮会停止并提示原因。SSH、多人分析、独立改文件及旧版 CLI 保留原有的运行方式。
+
+### Antigravity 单人对话与自动交接
+
+本机需要安装支持 `agy acp --stdio` 的 Antigravity CLI 并登录，实测版本为 1.5.31。每轮开始会切换到 `default` 模式。CLI 根据自己的权限设置决定何时询问。若无法建立 ACP 连接或设置模式，本轮会停止。
+
+- 先核对工作目录和完整命令。写入或编辑文件时，展开“查看操作内容”查看路径、写入内容或修改前后的文本。
+- “允许一次”和“拒绝”只处理当前这笔。若 CLI 只提供永久选项，卡片只能拒绝。“本次全部允许”适用于本轮后续可识别的命令、写入和编辑，其他工具仍须逐笔确认。
+- 刷新可找回等待中的卡片。停止后不能再提交决定。下一条消息、点名交接和交回验收都会重新批准，续接原对话也一样。多人分析、独立改文件及 SSH 保留原有流程。
 
 ## 文件
 

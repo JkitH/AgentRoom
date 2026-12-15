@@ -14,7 +14,7 @@ Install AgentRoom on the Mac you work from. It serves the interface to its own w
 
 For daily use, launch AgentRoom from the Applications folder in your home directory. Closing its window keeps the browser session available. **⌘Q** stops the service. Open the app again and select the same project to return to its conversation.
 
-## Approve local Claude Code, Codex and Hermes operations
+## Approve local Claude Code, Codex, Hermes and Antigravity operations
 
 When Claude needs permission, the room shows the command, file path or tool parameters. Expand the card to read a long command, file contents or an edit. **Allow once** approves that request. **Deny** lets Claude continue with the refusal. **Allow for this run** covers subsequent requests in the same execution. A new message, a handoff back to Claude, a stop or a service restart ends that grant, even when the Claude session continues.
 
@@ -23,6 +23,8 @@ Refresh the page or open the project in a second tab to see the same pending req
 Local Codex chats and handoffs use Codex App Server over stdio, verified with **0.177.4**. The turn starts in a `workspace-write` sandbox. Command and file-change requests show the command or the proposed changes. **Allow for this run** covers eligible later requests in that run. Additional filesystem and network permissions have a separate **Allow this permission for the turn** decision. The card shows the paths or network scope before you decide. A resumed thread and each handoff start with a fresh grant. [D2 acceptance results](docs/D2-acceptance.zh-TW.md)
 
 Local Hermes chats and handoffs support the native and Docker TUI gateways. Check the instance, operation, reason and working directory on the card. If Docker maps a different path, the card shows both directories. Use **Allow once** or **Deny**. Eligible requests also offer **Allow for this run**. AgentRoom sends individual decisions without changing Hermes session or permanent rules. [D3 verification and compatibility notes](docs/D3-acceptance.zh-TW.md)
+
+Local Antigravity chats and handoffs use the Agent Client Protocol (ACP) with `agy acp --stdio`, verified with **1.5.31**. Antigravity applies its configured rules in `default` mode. When it asks for permission, review the command, working directory or file changes in the room. **Allow for this run** covers eligible commands, writes and edits until the current turn ends. AgentRoom sends a one-time reply for each request and never selects a persistent grant. [D4 verification and compatibility notes](docs/D4-acceptance.zh-TW.md)
 
 ## Use a custom CLI in a local project
 
@@ -81,7 +83,7 @@ Return to the folder picker and select a folder on the mini. The agents run ther
 - **Multiple Hermes instances.** Start Docker Desktop and click **Recheck**. For an existing container, mount the project directory so Hermes can edit it. AgentRoom can also use an existing `hermes-data` volume with the official image. Each instance keeps its own agent session.
 - **Removing a Hermes instance.** Unbind it in the sidebar, then expand the unbound list. Choose **重新綁定** (Rebind) to use it again, or **永久刪除** (Delete permanently) to keep it out of AgentRoom after rescans and restarts. Its installation, Docker data, and past conversations are preserved.
 - **Disconnecting a Mac mini.** Disconnect the remote Mac from the project picker. Project history, the host’s SSH key authorization, and CLI sign-ins such as Claude Code and Codex are preserved.
-- **Execution permissions.** Codex uses a `workspace-write` sandbox. Local Claude Code and Codex chats surface permission requests in the room. SSH Claude, Antigravity and the legacy Hermes CLI can run commands without individual approval. Native and Docker Hermes gateways use their instance’s approval settings. Choose projects you trust.
+- **Execution permissions.** Codex uses a `workspace-write` sandbox. Local Claude Code, Codex and Antigravity chats surface permission requests in the room. Claude and Antigravity over SSH and the legacy Hermes CLI can run commands without individual approval. Native and Docker Hermes gateways use their instance’s approval settings. Choose projects you trust.
 
 ![Hover a sidebar row to switch the model and reasoning effort](docs/images/sidebar-hover.png)
 
