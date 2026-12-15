@@ -1,6 +1,7 @@
 """Codex approvals through the same API, SSE and stdio paths used by the room."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import sys
 import time
 import unittest
@@ -25,12 +26,12 @@ class CodexApprovals(ProjectService):
         (self.project / "d2-mode").write_text(mode)
         self.api(self.base + "send", {"agent":"codex", "text":"check"})
 
-    def pending(self, kind):
+    def pending(self, kind, *, exclude=None):
         for _ in range(120):
             room = self.api(self.base + "messages")
             for run in room["runs"]:
                 for a in run["approvals"]:
-                    if a["status"] == "pending" and a["operation_type"] == kind:
+                    if a["status"] == "pending" and a["operation_type"] == kind and a["approval_id"] != exclude:
                         return a
             self.assertTrue(room["runs"], room["messages"][-1])
             time.sleep(.025)
@@ -38,6 +39,74 @@ class CodexApprovals(ProjectService):
 
     def decide(self, a, decision):
         return self.api(self.base + f'runs/{a["run_id"]}/approvals/{a["approval_id"]}', {"decision":decision})
+
+    def test_malformed_command_cannot_inherit_grant(self):
+        self.start("malformed")
+        self.decide(self.pending("bash"), "allow_run")
+        msg = self.wait_done(self.pid)
+        self.assertFalse((self.project / "unexpected-accept").exists())
+        self.assertIn("格式錯誤", msg["error"])
+        self.assertEqual(len(msg["approvals"]), 1)
+
+    def test_patch_updates_replace_pending_preview_and_expire_old_id(self):
+        self.start("patch_update")
+        before = self.pending("file_change")
+        (self.project / "release").touch()
+        self.assertEqual(before["tool_input"]["changes"][0]["path"], "before")
+        after = self.pending("file_change", exclude=before["approval_id"])
+        self.assertEqual(after["native"], before["native"])
+        self.assertEqual(after["tool_input"]["changes"][0]["diff"], "+after")
+        with self.assertRaises(HTTPError) as err:
+            self.decide(before, "allow_run")
+        self.assertEqual(err.exception.code, 409)
+        self.decide(after, "allow_once")
+        msg = self.wait_done(self.pid)
+        self.assertFalse(msg.get("error"))
+        self.assertEqual([a["status"] for a in msg["approvals"]], ["cancelled", "allowed"])
+        self.assertEqual(msg["approvals"][1]["tool_outcome"], "completed")
+        self.assertTrue((self.project / "after").exists())
+
+    def test_only_final_answer_invokes_nickname_handoff(self):
+        self.api("settings", {"general": {"handoff_limit": 1}})
+        for mode, agents in [("progress_mention", ["codex"]), ("progress_only", ["codex"]),
+                             ("final_mention", ["codex", "claude"])]:
+            with self.subTest(mode=mode):
+                offset = len(self.api(self.base + "messages")["messages"])
+                self.start(mode)
+                self.wait_done(self.pid)
+                turns = self.api(self.base + "messages")["messages"][offset + 1:]
+                self.assertEqual([m["agent"] for m in turns], agents)
+                self.assertFalse(any(m.get("error") for m in turns))
+                self.assertIn("@Claude", turns[0]["text"])
+                if mode == "final_mention":
+                    self.assertEqual(turns[0]["assignment"], "Please check the report.")
+                else:
+                    self.assertNotIn("assignment", turns[0])
+
+    def test_shared_item_keeps_distinct_results(self):
+        self.start("shared_result")
+        first = self.pending("bash")
+        self.decide(first, "deny")
+        self.decide(self.pending("bash", exclude=first["approval_id"]), "allow_once")
+        msg = self.wait_done(self.pid)
+        self.assertFalse(msg.get("error"))
+        self.assertEqual([(a["decision"], a.get("tool_outcome")) for a in msg["approvals"]],
+                         [("deny", "declined"), ("allow_once", "completed")])
+
+    def test_crashed_server_reaps_children_with_inherited_pipes(self):
+        self.start("orphan")
+        self.assertTrue(self.wait_done(self.pid, timeout=5)["error"])
+        child = int((self.project / "child.pid").read_text())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(.02)
+        else:
+            self.fail("Codex helper still alive after its parent crashed")
+        self.start("chat")
+        self.assertTrue(self.wait_done(self.pid)["text"])
 
     def test_concurrent_ids_per_request_choices_and_scopes(self):
         self.start("mixed")
@@ -150,16 +219,64 @@ class CodexApprovals(ProjectService):
 
 
 class CodexTransport(unittest.TestCase):
+    def setUp(self):
+        self.box = RunApprovals("p", "r", "codex", "codex", "/work", ["allow_once", "deny", "allow_run"], lambda *_: None)
+        self.channel = Channel(Mock(), self.box, Mock(), "demo", None, None, None)
+        self.channel.outgoing.clear()
+        self.channel.thread, self.channel.turn = "thread", "turn"
+
+    def test_invalid_fields_do_not_fall_back_to_item(self):
+        method = "item/commandExecution/requestApproval"
+        item = {"type": "commandExecution", "command": "pwd", "cwd": "/workspace"}
+        for key in ("command", "cwd"):
+            for invalid in ([], {}, False, 0, "", "   "):
+                with self.subTest(field=key, value=invalid), self.assertRaises(ProtocolError):
+                    approval(method, {key: invalid}, item)
+        fields = approval(method, {"command": None}, item)[1]
+        self.assertEqual((fields["command"], fields["cwd"]), ("pwd", "/workspace"))
+        for params in ({"approvalId": "child"}, {"availableDecisions": ["accept", False]},
+                       {"availableDecisions": ["accept", {"acceptWithExecpolicyAmendment": {}}]}):
+            with self.subTest(params=params), self.assertRaises(ProtocolError):
+                approval(method, params, item)
+
+    def test_parent_result_is_not_copied_to_ambiguous_callbacks(self):
+        channel, box = self.channel, self.box
+        for rid in (1, 2):
+            params = {"threadId": "thread", "turnId": "turn", "itemId": "shared", "cwd": "/work",
+                      "command": f"echo {rid}", "approvalId": str(rid)}
+            channel.native_request(rid, "item/commandExecution/requestApproval", params)
+            box.decide(channel.requests[rid].aid, "allow_once")
+            channel.queue_decisions()
+            with patch("codex_stdio.os.write", side_effect=lambda fd, data: len(data)):
+                channel.write()
+        channel.item({"type": "commandExecution", "id": "shared", "command": "parent", "status": "completed"}, True)
+        self.assertEqual([r["status"] for r in box.snapshot()], ["allowed", "allowed"])
+        self.assertTrue(all("tool_outcome" not in r for r in box.snapshot()))
+
+    def test_revised_patch_with_queued_grant_needs_fresh_decision(self):
+        channel, box = self.channel, self.box
+        params = {"threadId": "thread", "turnId": "turn", "itemId": "patch"}
+        change = {"path": "report", "diff": "+first", "kind": {"type": "add"}}
+        channel.item({"type": "fileChange", "id": "patch", "changes": [change]}, False)
+        channel.native_request(1, "item/fileChange/requestApproval", params)
+        box.decide(box.snapshot()[0]["approval_id"], "allow_run")
+        channel.queue_decisions()
+        update = {"method": "item/fileChange/patchUpdated",
+                  "params": dict(params, changes=[dict(change, diff="+second")])}
+        channel.receive(update)
+        channel.receive(update)
+        channel.queue_decisions()
+        self.assertFalse(channel.outgoing)
+        self.assertFalse(box.allow_run)
+        self.assertEqual([a["status"] for a in box.snapshot()], ["cancelled", "pending"])
+        self.assertEqual(box.snapshot()[1]["tool_input"]["changes"][0]["diff"], "+second")
+
     def test_partial_reply_cannot_grant_future_operations(self):
-        box = RunApprovals("p", "r", "codex", "codex", "/work", ["allow_once","deny","allow_run"], lambda *_: None)
-        channel = Channel(Mock(), box, Mock(), "demo", None, None, None)
-        channel.outgoing.clear()
-        channel.thread, channel.turn = "thread", "turn"
+        channel, box = self.channel, self.box
         method = "item/commandExecution/requestApproval"
         params = {"threadId":"thread","turnId":"turn","itemId":"item","command":"touch a","cwd":"/work"}
         channel.native_request(1, method, params)
-        aid, _, _, _ = channel.requests[1]
-        box.decide(aid, "allow_run")
+        box.decide(channel.requests[1].aid, "allow_run")
         channel.queue_decisions()
         with patch("codex_stdio.os.write", return_value=1):
             channel.write()

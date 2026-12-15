@@ -74,6 +74,7 @@ class Acc:
         self._emit_tool = emit_tool
         self.session_id = None
         self.final = None
+        self.handoff_text = None  # A phase-aware adapter can restrict nickname dispatch to a terminal answer.
         self.completed = False
         self.handoff_requests = {}
         self.handoff_rejected = False

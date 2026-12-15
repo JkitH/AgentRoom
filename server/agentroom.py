@@ -2003,14 +2003,16 @@ class Turn:
             msg["error"] = f"{AGENTS[self.agent]['name']} 沒有回傳結果，自動交接已停止。"
         return msg, acc
 
-    def followup(self, msg, assignment, completed):
+    def followup(self, msg, acc):
         if self.custom or self.parallel or self.stopped or msg.get("error"):
             return None
-        if not completed:
+        if not acc.completed or not self.proc or self.proc.returncode != 0:
             return None
         cfg = load_config()
+        assignment = acc.delegation
         if not assignment:
-            first, _, body = msg["text"].strip().partition("\n")
+            reply = msg["text"] if acc.handoff_text is None else acc.handoff_text
+            first, _, body = reply.strip().partition("\n")
             # Only an addressed final reply can dispatch. Tool output and quoted mentions cannot.
             match = re.fullmatch(r"@(.+?)(?:\s+((?:請|请|please\b).+))?", first.strip(), re.I)
             if match:
@@ -2073,7 +2075,7 @@ class Turn:
             if self.phase:
                 msg["phase"] = self.phase
             msg.update(self.identity)
-            following = self.followup(msg, acc.delegation, acc.completed and self.proc and self.proc.returncode == 0)
+            following = self.followup(msg, acc)
             if following:
                 if self.hops >= self.limit:
                     msg["limit_reached"], following = True, None

@@ -1,6 +1,7 @@
 """Local Codex App Server fixture. Only fixture-owned files are mutated after a wire reply."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import time
 
@@ -55,6 +56,47 @@ def run(initialize):
     result(req, {"turn": {"id": turn}})
     event("turn/started", turn={"id": turn})
     status = "completed"
+    if mode in ("final_mention", "progress_mention", "progress_only"):
+        mention = "@Claude\nPlease check the report."
+        progress = "Working now." if mode == "final_mention" else mention
+        parts = [("commentary", progress)]
+        if mode != "progress_only":
+            parts.append(("final_answer", mention if mode == "final_mention" else "Done."))
+        for phase, text in parts:
+            event("item/started", item={"type": "agentMessage", "id": phase, "phase": phase, "text": ""})
+            event("item/agentMessage/delta", itemId=phase, delta=text)
+            event("item/completed", item={"type": "agentMessage", "id": phase, "phase": phase, "text": text})
+    if mode == "malformed":
+        approval(1, "commandExecution", command="echo ok", cwd=str(cwd))
+        respond(1, {"decision": "accept"})
+        event("item/started", item={"id": "next", "type": "commandExecution", "command": "echo cached", "cwd": str(cwd)})
+        approval(2, "commandExecution", item="next", command=[], cwd=False)
+        if read()["result"]["decision"] == "accept":
+            (cwd / "unexpected-accept").touch()
+    if mode == "patch_update":
+        def patch(name):
+            return [{"kind": {"type": "add"}, "path": name, "diff": "+" + name}]
+
+        event("item/started", item={"type": "fileChange", "id": "patch", "changes": patch("initial")})
+        event("item/fileChange/patchUpdated", itemId="patch", changes=patch("before"))
+        approval(7, "fileChange", item="patch", reason="updated diff")
+        while not (cwd / "release").exists():
+            time.sleep(.02)
+        event("item/fileChange/patchUpdated", itemId="patch", changes=patch("after"))
+        respond(7, {"decision": "accept"})
+        (cwd / "after").touch(exist_ok=False)
+        event("item/completed", item={"type": "fileChange", "id": "patch", "changes": patch("after"), "status": "completed"})
+    if mode == "shared_result":
+        approval(1, "commandExecution", command="echo denied", cwd=str(cwd), approvalId="child")
+        respond(1, {"decision": "decline"})
+        approval(2, "commandExecution", command="echo ok", cwd=str(cwd))
+        respond(2, {"decision": "accept"})
+        event("item/completed", item={"id": "shared", "type": "commandExecution", "status": "completed",
+                                      "command": "echo ok", "exitCode": 0})
+    if mode == "orphan":
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(8)"])
+        (cwd / "child.pid").write_text(str(child.pid))
+        sys.exit(12)
     if mode == "chat":
         event("item/started", item={"type": "commandExecution", "id": "tool", "command": "pwd"})
         text = "continued" if route == "thread/resume" else str(cwd)

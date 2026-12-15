@@ -54,7 +54,8 @@ class RunApprovals:
                     if aid in self.deferred or (aid in self.waiters and self.waiters[aid].done()) else record
                     for aid, record in self.records.items()]
 
-    def request(self, tool_name, operation_type, tool_input, description, *, decisions=None, scope=None, native=None):
+    def request(self, tool_name, operation_type, tool_input, description, *, decisions=None, scope=None, native=None,
+                require_confirmation=False):
         """The adapter can await the future or multiplex it with other protocol traffic."""
         with self.lock:
             choices = self.decisions if decisions is None else tuple(decisions)
@@ -70,9 +71,10 @@ class RunApprovals:
                 record["native"] = native
             self.records[aid] = record
             future = self.waiters[aid] = Future()
-            if self.allow_run and "allow_run" in choices:
+            eligible = "allow_run" in choices and not require_confirmation
+            if self.allow_run and eligible:
                 future.set_result("allow_run")
-            elif self.grants_in_flight and "allow_run" in choices:
+            elif self.grants_in_flight and eligible:
                 # Only grants chosen before this request may cover it.
                 self.deferred[aid] = self.grants_in_flight.copy()
             else:
@@ -128,12 +130,15 @@ class RunApprovals:
                 self.allow_run = True
                 self._settle_grant(aid, delivered=True)
             self._finish(aid, "denied" if decision == "deny" else "allowed", decision)
+            return self.records[aid]
 
     def tool_finished(self, aid, outcome):
         """Record the native item's result separately from delivery of its decision."""
         with self.lock:
             record = self.records[aid]
             if record["status"] in ("allowed", "denied"):
+                if record["status"] == "denied":
+                    outcome = "declined"
                 record = self.records[aid] = dict(record, tool_outcome=outcome)
                 self.emit("approval_resolved", record)
 
