@@ -760,6 +760,19 @@ body.native .sp-head { padding-left: 84px; }
   border-radius: 10px; background: var(--panel); min-width: 0; overflow-wrap: anywhere; }
 .approval header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .approval-status { color: #eab776; font-size: 13px; font-weight: 650; }
+#approvalQueue { position: relative; display: flex; align-items: center; gap: 7px; padding: 5px 1px 9px; overflow-x: auto; }
+#approvalQueue strong, #approvalQueue button { white-space: nowrap; flex: none; font-size: 13px; }
+#approvalQueue strong { color: #eab776; margin-right: 3px; }
+#approvalQueue button { background: var(--panel); color: var(--text); border: 1px solid var(--line);
+  padding: 7px 11px; border-radius: 9px; max-width: 75%; overflow: hidden; text-overflow: ellipsis; }
+#approvalQueue button::before { content: ""; display: inline-block; width: 7px; height: 7px;
+  border-radius: 50%; background: var(--c); margin-right: 7px; vertical-align: 1px; }
+#approvalQueue button:hover { border-color: var(--c); }
+.approval:focus { outline: 2px solid #eab776; outline-offset: 2px; }
+.live:has(.approval) .cursor { display: none; }
+.approval-route { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; margin-bottom: 6px; }
+.approval-scope { font-size: 14px; line-height: 1.55; margin: 6px 0 10px; }
+.approval-cwd code, .approval-context { overflow-wrap: anywhere; min-width: 0; }
 .approval-status::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px;
   background: currentColor; border-radius: 50%; vertical-align: 1px; }
 .approval strong { color: var(--text); font-size: 14px; }
@@ -785,5 +798,6 @@ body.native .sp-head { padding-left: 84px; }
 @media (max-width: 600px) {
   .approval { padding: 12px; }
   .approval-actions { gap: 5px; }
+  #approvalQueue button { min-height: 40px; }
   .approval-actions button { flex: 1 1 auto; padding: 8px; min-height: 44px; }
 }

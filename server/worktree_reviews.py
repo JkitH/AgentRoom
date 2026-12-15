@@ -177,6 +177,16 @@ def writer(store, project, rid, agent):
         yield str(cwd), lease.fileno()
 
 
+def check_writer(store, project, rid, base):
+    """Recheck the checkout under the existing writer lease after approval."""
+    folder = location(store, rid)
+    meta = read(folder, project)
+    tree = checkout(folder, meta)
+    if (meta["status"] != "writing" or value(tree, "symbolic-ref", "HEAD") != "refs/heads/" + meta["branch"]
+            or value(tree, "rev-parse", "HEAD") != base):
+        raise ReviewError("等待核准期間工作目錄的分支或起始版本已變更，已停止執行。")
+
+
 def freeze(folder, meta):
     if meta["status"] != "writing":
         return
@@ -261,13 +271,20 @@ def integrate(folder, meta):
     return True
 
 
-def review(store, project, rid, action, *, commit=None, path=None):
+def review(store, project, rid, action, *, commit=None, path=None, cancel_unstarted=False):
     folder = location(store, rid)
     if not folder.is_dir():
         raise ReviewError("找不到這次改檔的審查紀錄。")
     with lock(folder / "review.lock"):
         meta = read(folder, project)
         freeze(folder, meta)
+        # A rejected launch has no agent changes. Keep any edits made while
+        # the card was open, including files that Git would otherwise ignore.
+        if (cancel_unstarted and meta["status"] == "ready" and meta["commit"] == meta["base"]
+                and not value(checkout(folder, meta), "status", "--porcelain", "--ignored")):
+            meta["status"] = "discarded"
+            save(folder, meta)
+            cleanup(folder, meta)
         if action == "diff":
             if path not in [f["path"] for f in changed(meta)]:
                 raise ReviewError("這個檔案不在本次變更內。")

@@ -175,6 +175,10 @@ def mounted_cwd(mounts, cwd, *, readonly=False):
 
 def gateway_command(item, prompt, session, cwd, env, *, worktree=False, readonly=False):
     request = gateway_request(item, prompt, session, cwd, env, worktree=worktree, readonly=readonly)
+    return bridge_command(request)
+
+
+def bridge_command(request):
     return [sys.executable, "-I", "-B", str(Path(__file__).with_name("hermes_gateway.py"))], json.dumps(request)
 
 

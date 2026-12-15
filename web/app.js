@@ -268,9 +268,15 @@ const handoffPhase = {nickname_call: "已點名交接", nickname_work: "接手�
 
 const approvalOps = {hermes: "Hermes 操作", bash: "執行指令", write: "寫入檔案", edit: "修改檔案", read: "讀取檔案", file_change: "修改檔案", permissions: "額外權限", network: "網路存取", mcp: "呼叫 MCP 工具", tool: "執行工具"};
 const approvalChoices = {deny: "拒絕", allow_once: "允許一次", allow_run: "這次都允許", allow_permissions: "允許本輪使用此權限"};
+const launchScopes = {
+  worktree: {title: "獨立改檔", allow: "允許本輪改檔", hint: "只允許這位 agent 在自己的 worktree 改檔。本輪不逐筆詢問，完成後可審查並決定是否合併。"},
+  direct: {title: "直接改原專案", allow: "允許直接改檔", hint: "這位 agent 會直接修改原專案，本輪不逐筆詢問。其他參與者只能讀取。"},
+  legacy_handoff: {title: "舊版 Hermes 交接", allow: "允許本輪執行", hint: "舊版 Hermes 會略過指令核准，可能直接改檔或執行指令。拒絕會停止這條交接。"}
+};
 
 function approvalHTML(a) {
-  const op = approvalOps[a.operation_type] || "執行工具";
+  const launch = launchScopes[a.operation_type];
+  const op = launch?.title || approvalOps[a.operation_type] || "執行工具";
   const hermes = a.agent === "hermes";
   const who = hermes ? [a.instance_name, a.instance_name?.endsWith(" · " + a.instance_kind) ? "" : a.instance_kind,
     a.agent_instance === "hermes" ? "" : a.agent_instance].filter(Boolean).join(" · ")
@@ -283,14 +289,19 @@ function approvalHTML(a) {
     return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">${esc(result)} · ${op} <code>${esc(hermes ? who : a.target || a.tool_name)}</code>${outcome ? " · " + outcome : ""}</div>`;
   }
   const input = a.tool_input || {};
-  const previewField = {hermes: "command", bash: "command", read: "file_path", write: "file_path", edit: "file_path"}[a.operation_type];
+  const previewField = launch ? "task" : {hermes: "command", bash: "command", read: "file_path", write: "file_path", edit: "file_path"}[a.operation_type];
   const preview = previewField && typeof input[previewField] === "string" ? input[previewField] : a.tool_name;
   const codex = a.agent === "codex";
   const acp = a.agent === "gemini";
   const more = previewField && (preview.length > 180 || preview.split("\n").length > 3);
   const fields = {...input};
   if (previewField && !more) delete fields[previewField];
-  if (hermes || acp) delete fields.cwd;
+  if (hermes || acp || launch) delete fields.cwd;
+  if (launch) {
+    if (!preview) delete fields.attachments;
+    delete fields.base;
+    delete fields.target;
+  }
   const changes = codex && Array.isArray(input.changes) ? input.changes : [];
   const changeLabels = {add: "新增", update: "修改", delete: "刪除"};
   const files = changes.map(c => `<details><summary>${changeLabels[c.kind.type] || "修改"} <code>${esc(c.path)}</code></summary>${c.kind.move_path ? `<pre>${esc(c.kind.move_path)}</pre>` : ""}<pre>${esc(c.diff)}</pre></details>`).join("");
@@ -320,24 +331,27 @@ function approvalHTML(a) {
   }
   const dest = codex && input.networkApprovalContext;
   const target = dest ? `${dest.protocol} · ${dest.host}${dest.port ? " · " + dest.port : ""}` : null;
-  const names = {permissions: "完整權限範圍", additionalPermissions: "額外權限", networkApprovalContext: "連線目的地", grantRoot: "要求存取的位置", content: "寫入內容", old_string: "修改前", new_string: "修改後", command: "完整指令", file_path: "檔案路徑"};
+  const names = {attachments: "附件", task: "完整任務", permissions: "完整權限範圍", additionalPermissions: "額外權限", networkApprovalContext: "連線目的地", grantRoot: "要求存取的位置", content: "寫入內容", old_string: "修改前", new_string: "修改後", command: "完整指令", file_path: "檔案路徑"};
   const detail = Object.entries(fields).map(([k, v]) => `<div><small>${Object.hasOwn(names, k) ? names[k] : esc(k)}</small><pre>${esc(typeof v === "string" ? v : JSON.stringify(v, null, 2))}</pre></div>`).join("");
   const choices = Object.entries(approvalChoices).filter(([k]) => a.supported_decisions.includes(k));
-  const primary = target || (changes.length ? window.I18N.t(`修改 ${changes.length} 個檔案`)
+  const primary = (launch && !preview && input.attachments?.join("、")) || target || (changes.length ? window.I18N.t(`修改 ${changes.length} 個檔案`)
     : a.operation_type === "permissions" ? window.I18N.t("額外存取權限") : preview);
-  return `<section class="approval" data-approval="${esc(a.approval_id)}" data-run="${esc(a.run_id)}">
+  return `<section class="approval" tabindex="-1" data-approval="${esc(a.approval_id)}" data-run="${esc(a.run_id)}">
     <header><span class="approval-status">等待操作核准</span><strong>${op}</strong></header>
     <div class="approval-context"><span class="no-i18n">${esc(who)}</span> · <span>${esc(LN)}</span> · <span class="no-i18n">${esc(cur.name)}</span></div>
+    ${a.handoff_from ? `<div class="approval-route">交接 #${esc(a.hops)} · ${esc(handoffPhase[a.phase])} · <span class="no-i18n">${esc(a.handoff_from)} → ${esc(who)}</span></div>` : ""}
+    ${launch ? `<p class="approval-scope">${launch.hint}</p>` : ""}
+    ${launch && input.base ? `<div class="approval-cwd"><span>起始版本</span><code>${esc(input.target)} · ${esc(input.base.slice(0, 10))}</code></div>` : ""}
     <pre class="approval-preview">${esc(more ? preview.split("\n").slice(0, 3).join("\n").slice(0, 180) + "…" : primary)}</pre>
     ${(hermes || acp && a.description !== preview) && a.description ? `<div>要求原因 <code>${esc(a.description)}</code></div>` : ""}
     ${codex && input.reason ? `<div>要求原因 <code>${esc(input.reason)}</code></div>` : ""}
     ${files}${access}
     ${codex && a.scope ? `<div>有效期限 · ${esc(scope[a.scope] || a.scope)}</div>` : ""}
     ${detail ? `<details><summary>檢視操作內容</summary>${detail}</details>` : ""}
-    <div class="approval-cwd"><span>工作目錄</span><code>${esc((codex || hermes || acp) && input.cwd || a.cwd)}</code></div>
+    <div class="approval-cwd"><span>工作目錄</span><code>${esc((codex || hermes || acp || launch) && input.cwd || a.cwd)}</code></div>
     ${(hermes || acp) && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.cwd)}</code></div>` : ""}
-    <div class="approval-actions">${choices.map(([k,label]) => `<button type="button" data-decision="${k}">${label}</button>`).join("")}</div>
-    ${a.supported_decisions.includes("allow_run") ? '<small class="approval-hint">「這次都允許」僅限目前這次執行，下一則訊息會重新詢問。</small>' : ""}
+    <div class="approval-actions">${choices.map(([k,label]) => `<button type="button" data-decision="${k}">${launch && k === "allow_run" ? launch.allow : label}</button>`).join("")}</div>
+    ${!launch && a.supported_decisions.includes("allow_run") ? '<small class="approval-hint">「這次都允許」僅限目前這次執行，下一則訊息會重新詢問。</small>' : ""}
   </section>`;
 }
 
@@ -479,7 +493,7 @@ function render() {
           const done = pairedReplies.get(m.id + a);
           const live = runs.find(r => r.user_id === m.id && r.agent === a);
           h += done ? agentMsgHTML(done) : live ? liveHTML(live) : "";
-          if (m.worktrees?.[a] && !live && !done?.prepare_failed)
+          if (m.worktrees?.[a] && !live && !done?.prepare_failed && !done?.cancelled_checkout)
             h += reviewHTML(m.worktrees[a], a, done?.review, done?.review_error);
         }
       }
@@ -509,6 +523,10 @@ function liveHTML(r) {
   </div>`;
 }
 
+function awaitingApproval(run) {
+  return run.approvals?.some(a => a.status === "pending");
+}
+
 function renderLive() {
   const box = $("#msgs");
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
@@ -516,7 +534,7 @@ function renderLive() {
     const el = document.getElementById("live-" + r.run_id);
     if (!el) continue;
     const secs = Math.max(0, Math.round((Date.now() - r.started) / 1000));
-    el.querySelector(".elapsed").textContent = [r.profile && profileName(r.profile), r.approvals?.some(a => a.status === "pending") ? "等待核准" : handoffPhase[r.phase] || "工作中", secs + " 秒"].filter(Boolean).join(" · ");
+    el.querySelector(".elapsed").textContent = [r.profile && profileName(r.profile), awaitingApproval(r) ? "等待核准" : handoffPhase[r.phase] || "工作中", secs + " 秒"].filter(Boolean).join(" · ");
     if (el.toolCount !== r.tools.length) {
       el.querySelector(".live-tools").innerHTML = toolsHTML(r.tools, true);
       el.toolCount = r.tools.length;
@@ -547,7 +565,7 @@ function renderSwitch() {
   if (!ORDER.length) {
     sw.innerHTML = '<span class="sw-empty">所有 agent 已停用</span>';
     $("#composer").style.setProperty("--c", "#888");
-    $("#input").placeholder = runs.length ? `${runs.map(speaker).join("、")} 正在工作…` : "請先到設定開啟至少一個 agent";
+    if (!runs.length) $("#input").placeholder = "請先到設定開啟至少一個 agent";
     return;
   }
   sw.innerHTML = ORDER.map((a, i) => {
@@ -590,8 +608,7 @@ function renderSwitch() {
     renderComposer(); $("#input").focus();
   });
   $("#composer").style.setProperty("--c", color(selected));
-  $("#input").placeholder = runs.length ? `${runs.map(speaker).join("、")} 正在工作…`
-    : paired === "worktree" ? "選取兩到四位，各自在獨立 worktree 改檔…" : paired === "analysis" ? "選取兩到四位，分析同一個問題…" : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
+  if (!runs.length) $("#input").placeholder = paired === "worktree" ? "選取兩到四位，各自在獨立 worktree 改檔…" : paired === "analysis" ? "選取兩到四位，分析同一個問題…" : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
 }
 
 function approvalNotice(info, {agent, name, detail} = {}) {
@@ -601,6 +618,12 @@ function approvalNotice(info, {agent, name, detail} = {}) {
   if (interactive) {
     label = "聊天室核准";
     explanation = `需支援 ${info.protocol}。只有 CLI 要求核准時才會顯示卡片。`;
+  } else if (info.mode === "worktree" || info.mode === "direct") {
+    label = "分別核准";
+    explanation = info.mode === "direct" ? "僅指定的寫入者需核准，會直接修改原專案。" : "每位 agent 需先取得本輪改檔許可。可分別審查及合併。";
+  } else if (info.mode === "legacy_handoff") {
+    label = "交接核准";
+    explanation = "允許本輪執行後，舊版 Hermes 會略過指令核准。";
   } else if (info.mode === "legacy_hermes") {
     label = "略過核准";
     explanation = "舊版 Hermes 會直接執行指令，無法在聊天室逐筆拒絕。";
@@ -634,8 +657,16 @@ function renderApprovalHint(draft, running) {
   const agent = running?.agent || draftAgent(draft.handle);
   const info = running ? running.approval : AG[agent]?.approval;
   const name = running ? speaker(running) : draft.handle?.nickname || (agent !== selected ? aname(agent) : "");
-  const html = hostOffline(cur) || (!running && (draft.mode || !ORDER.includes(agent)))
-    ? "" : approvalNotice(info, {agent, name});
+  let html = "";
+  if (!hostOffline(cur)) {
+    if (!running && draft.mode) {
+      if (["worktree", "direct"].includes(draft.mode)) {
+        html = approvalNotice({mode: onHost() ? "ssh" : draft.mode});
+      }
+    } else if (!running?.analysis && (running || ORDER.includes(agent))) {
+      html = approvalNotice(info, {agent, name});
+    }
+  }
   // Avoid repeating the live-region announcement on every keystroke.
   if (node._notice === html) return;
   node._notice = html;
@@ -643,8 +674,38 @@ function renderApprovalHint(draft, running) {
   node.innerHTML = html;
 }
 
+function renderRunStatus() {
+  const nav = $("#approvalQueue");
+  const waiting = runs.filter(r => r.analysis && awaitingApproval(r));
+  if (runs.length) {
+    const active = runs.filter(r => !awaitingApproval(r));
+    $("#input").placeholder = active.length ? `${active.map(speaker).join("、")} 正在工作…`
+      : `${runs.map(speaker).join("、")} 等待核准…`;
+    if (runs[0].analysis) {
+      $("#sendBtn").textContent = !active.length ? "等待核准"
+        : active.some(r => r.worktree || r.direct_writer) ? "改檔中" : "分析中";
+    }
+  }
+  const html = waiting.length ? `<strong>待核准 · ${waiting.length}</strong>` +
+    waiting.map(r => `<button type="button" data-run="${esc(r.run_id)}" style="--c:${color(r.agent)}"><span class="no-i18n">${esc(speaker(r))}</span></button>`).join("") : "";
+  if (nav._notice === html) return;
+  nav._notice = html;
+  nav.hidden = !html;
+  nav.innerHTML = html;
+}
+
+$("#approvalQueue").onclick = e => {
+  const rid = e.target.closest("button")?.dataset.run;
+  const card = rid && document.getElementById("live-" + rid)?.querySelector(".approval");
+  if (card) {
+    card.focus({preventScroll: true});
+    card.scrollIntoView({block: "center"});
+  }
+};
+
 function renderComposer() {
   renderSwitch();
+  renderRunStatus();
   const hint = $("#worktreeHint");
   hint.hidden = !paired || paired === "analysis";
   hint.textContent = repoHint;
@@ -663,7 +724,7 @@ function renderComposer() {
   const draft = addressedDraft($("#input").value.trim());
   renderApprovalHint(draft, running);
   if (running?.analysis) {
-    btn.textContent = runs.some(r => r.worktree || r.direct_writer) ? "改檔中" : "分析中"; btn.classList.remove("stop"); btn.disabled = true;
+    btn.classList.remove("stop"); btn.disabled = true;
   } else if (running) { btn.textContent = running.hops ? "停止整條交接" : "停止 " + speaker(running); btn.classList.add("stop"); btn.disabled = false; btn.style.setProperty("--c", color(running.agent)); }
   else {
     const invalid = draft.mode && !validGroup(draft.mode, draft.agents, directWriter);
@@ -2339,6 +2400,7 @@ function connect(id) {
       const index = run.approvals.findIndex(old => old.approval_id === a.approval_id);
       if (index < 0) run.approvals.push(a);
       else run.approvals[index] = a;
+      renderRunStatus();
       const list = document.getElementById("live-" + run.run_id)?.querySelector(".live-approvals");
       if (list) {
         const box = $("#msgs");

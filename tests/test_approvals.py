@@ -46,6 +46,23 @@ class InboxTests(unittest.TestCase):
                         self.assertEqual(capability["mode"], "parallel" if parallel else "ssh")
                     self.assertFalse(capability["remote"])
 
+    def test_launch_approval_keeps_restricted_adapters(self):
+        for agent, args, mode in (
+            ("claude", {"parallel": True, "writer": "worktree"}, "worktree"),
+            ("codex", {"parallel": True, "writer": "direct"}, "direct"),
+            ("hermes", {"handoff": True}, "legacy_handoff"),
+        ):
+            capability = approval_capabilities(agent, **args)
+            self.assertEqual(capability["mode"], mode)
+            self.assertFalse(capability["interactive"])
+            self.assertIsNone(capability["protocol"])
+            self.assertEqual(capability["decisions"], ("deny", "allow_run"))
+            self.assertFalse(approval_capabilities(agent, remote=True, **args)["enabled"])
+            self.assertFalse(approval_capabilities(agent, enabled=False, **args)["decisions"])
+        native = approval_capabilities("hermes", hermes_gateway=True, handoff=True)
+        self.assertTrue(native["interactive"])
+        self.assertIn("allow_once", native["decisions"])
+
     def test_withdrawn_grants_preserve_independent_requests(self):
         events = []
         box = RunApprovals("p", "r", "other", "instance", "/work", ["deny", "allow_run"],

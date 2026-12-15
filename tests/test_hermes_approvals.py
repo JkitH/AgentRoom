@@ -142,10 +142,18 @@ class HermesApprovals(ProjectService):
     def test_nickname_handoff_and_return_require_fresh_decisions(self):
         self.start("handoff")
         runs = set()
-        for expected in ("hermes", "hermes:box", "hermes"):
+        for hop, expected in enumerate(("hermes", "hermes:box", "hermes")):
             a = self.pending()
             self.assertNotIn(a["run_id"], runs)
             self.assertEqual(a["agent_instance"], expected)
+            if hop:
+                self.assertEqual(a["hops"], hop)
+                self.assertEqual(a["handoff_from"], previous["instance_name"])
+                self.assertEqual(a["request_id"], previous["request_id"])
+                self.assertEqual(a["phase"], "nickname_work" if hop == 1 else "nickname_review")
+                with self.assertRaises(HTTPError):
+                    self.decide(previous, "allow_run")
+            previous = a
             runs.add(a["run_id"])
             self.decide(a, "allow_run")
         self.assertEqual(self.finish(["allowed"])["phase"], "nickname_review")

@@ -31,6 +31,7 @@ import threading
 import time
 import unicodedata
 import uuid
+from concurrent.futures import CancelledError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -39,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from adapters import (ADAPTERS, APPROVAL_DRIVERS, AGENTS, CLAUDE_MODELS, DEFAULT_EFFORT, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
                       TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, hermes_remote_cmd, known_hosts_option, ssh_base)
 from syncstate import fingerprint  # noqa: E402
-from agent_capabilities import GATE_FLAGS, approval_capabilities, supports
+from agent_capabilities import GATE_FLAGS, LAUNCH_APPROVALS, approval_capabilities, supports
 from approvals import DecisionError, RunApprovals, summary as approval_summary
 import attachments as att  # noqa: E402
 import antigravity_cli
@@ -1484,6 +1485,7 @@ class Turn:
     def __init__(self, project: dict, agent: str, text: str, files: list | None = None, phase="", assignment="", instance=None, target_profile=None, custom=None):
         self.project = project
         self.worktree = False
+        self.checkout = {}
         self.direct_write = False
         self.cwd = project["path"]
         self.lease_fd = None
@@ -1500,6 +1502,7 @@ class Turn:
         self.text = text
         self.files = files or []
         self.phase = phase
+        self.handoff_from = ""
         self.assignment = assignment
         self.started = now_ms()
         self.proc = None
@@ -1507,6 +1510,7 @@ class Turn:
         self.stop_deadline = None
         self.finished = threading.Event()
         self.approvals = None
+        self.launch_granted = False
         self.receipt_file = None
         self.live_text = ""
         self.tools = []
@@ -1559,7 +1563,56 @@ class Turn:
 
     def approval(self):
         return approval_capabilities(self.agent, remote=self.host or bool(self.remote), parallel=self.parallel,
-                                     hermes_gateway=bool(self.gateway))
+                                     hermes_gateway=bool(self.gateway), handoff=bool(self.phase),
+                                     writer="worktree" if self.worktree else "direct" if self.direct_write else None)
+
+    def new_inbox(self, capability):
+        inbox = RunApprovals(self.pid, self.run_id, self.agent, self.key, self.cwd,
+                             capability["decisions"], self.approval_event, LOCK)
+        inbox.context["request_id"] = self.user_msg["id"]
+        if self.phase:
+            inbox.context.update(phase=self.phase, hops=self.hops, handoff_from=self.handoff_from)
+        if self.agent == "hermes":
+            inbox.context.update(instance_name=self.identity.get("instance_name", "Hermes"),
+                                 instance_kind="Docker" if self.gateway and not self.gateway.get("python") else "原生")
+        self.approvals = inbox
+        return inbox
+
+    def approve_launch(self, capability, execution_cwd):
+        """Wait only on this worker, without the room lock or an open CLI."""
+        mode = capability["mode"]
+        directory = os.stat(self.cwd)
+        with LOCK:
+            if self.stopped:
+                return False
+            inbox = self.new_inbox(capability)
+            fields = {"task": self.assignment or self.text, "cwd": execution_cwd or self.cwd}
+            if self.files:
+                fields["attachments"] = [item["name"] for item in self.files]
+            if self.worktree:
+                fields.update(base=self.checkout["base"], target=self.checkout["target"])
+            aid, future = inbox.request(self.identity.get("instance_name") or AGENTS[self.agent]["name"],
+                                        mode, fields, "", scope="turn", require_confirmation=True)
+        try:
+            decision = future.result()
+        except CancelledError:
+            return False
+        if decision == "allow_run":
+            # The user may have moved the folder or switched revisions while the
+            # card was open. Do not transfer the decision to a different target.
+            if not os.path.samestat(directory, os.stat(self.cwd)):
+                raise wt.ReviewError("等待核准期間工作目錄已變更，請重新送出。")
+            if self.worktree:
+                wt.check_writer(DATA, self.project["path"], self.run_id, self.checkout["base"])
+            elif self.direct_write and wt.repository(self.cwd)["committed"]:
+                raise wt.ReviewError("等待核准期間專案已建立 Git 提交，請改用獨立 worktree。")
+        with LOCK:
+            if self.stopped or inbox.closed:
+                return False
+            # Consume the grant here. It can never answer a later tool request.
+            inbox.delivered(aid)
+            inbox.close()
+            return decision == "allow_run"
 
     def snapshot(self):
         return {**self.identity, "approvals": self.approvals.snapshot() if self.approvals else [],
@@ -1568,8 +1621,10 @@ class Turn:
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
 
     def approval_event(self, kind, record):
-        receipt = {"run_id": self.run_id, "agent": self.agent,
+        receipt = {**self.identity, "run_id": self.run_id, "agent": self.agent,
                    "request_id": self.user_msg["id"], "approvals": [approval_summary(a) for a in self.approvals.snapshot()]}
+        if self.phase:
+            receipt.update(phase=self.phase, hops=self.hops)
         try:
             path = room(self.pid) / ("approval-" + self.run_id + ".json")
             # Lock the replacement before publishing it. Recovery can only claim
@@ -1794,11 +1849,9 @@ class Turn:
             runtime = self.gateway
             if runtime:
                 try:
-                    if self.parallel:
-                        argv, stdin_text = hermes_instances.gateway_command(
-                            runtime, prompt, session, self.cwd, env, worktree=self.worktree, readonly=readonly)
-                    else:
-                        request = hermes_instances.gateway_request(runtime, prompt, session, self.cwd, env, interactive=True)
+                    request = hermes_instances.gateway_request(runtime, prompt, session, self.cwd, env,
+                                                               worktree=self.worktree, readonly=readonly,
+                                                               interactive=not self.parallel)
                 except (OSError, ValueError, subprocess.TimeoutExpired) as e:
                     acc = Acc(self.emit_text, self.emit_tool)
                     acc.error = str(e)
@@ -1808,6 +1861,8 @@ class Turn:
                     if request["home"]:
                         env["HERMES_HOME"] = request["home"]
                     return self.run_process(request["argv"], prompt, None, session, env, gateway=request)
+                argv, stdin_text = hermes_instances.bridge_command(request)
+                return self.run_process(argv, prompt, stdin_text, session, env, execution_cwd=request["cwd"])
             else:
                 argv, stdin_text = ADAPTERS[self.agent][0](ac, prompt, session, self.cwd)
                 if self.agent == "hermes":
@@ -1817,11 +1872,23 @@ class Turn:
                         env["HERMES_YOLO_MODE"] = "1"  # Local, single-turn legacy Hermes CLI.
         return self.run_process(argv, prompt, stdin_text, session, env)
 
-    def run_process(self, argv, prompt, stdin_text, session, env, *, gateway=None):
+    def run_process(self, argv, prompt, stdin_text, session, env, *, gateway=None, execution_cwd=None):
         cfg = self.cfg
         acc = Acc(self.emit_text, self.emit_tool)
         stderr_tail = []
         name = self.custom["name"] if self.custom else AGENTS[self.agent]["name"]
+        capability = self.approval()
+        # A missing-session retry belongs to the same turn and launch scope.
+        if capability["mode"] in LAUNCH_APPROVALS and not self.launch_granted:
+            try:
+                self.launch_granted = self.approve_launch(capability, execution_cwd)
+            except (OSError, wt.ReviewError) as exc:
+                acc.error = str(exc)
+                return acc, session, stderr_tail
+            if not self.launch_granted:
+                if not self.stopped:
+                    acc.final = "已拒絕本輪執行。"
+                return acc, session, stderr_tail
         log(f"turn {self.pid} {self.agent} resume={bool(session)} prompt_chars={len(prompt)}"
             + (f" profile={self.profile}" if self.profile else ""))
         try:
@@ -1843,15 +1910,10 @@ class Turn:
             return acc, session, stderr_tail
 
         proc = self.proc
-        capability = self.approval()
-        driver = APPROVAL_DRIVERS.get(self.agent) if capability["enabled"] else None
+        driver = APPROVAL_DRIVERS.get(self.agent) if capability["interactive"] and capability["enabled"] else None
         if driver:
             with LOCK:
-                self.approvals = RunApprovals(self.pid, self.run_id, self.agent, self.key, self.cwd,
-                                              capability["decisions"], self.approval_event, LOCK)
-                if gateway:
-                    self.approvals.context.update(instance_name=self.identity["instance_name"],
-                                                  instance_kind="原生" if self.gateway.get("python") else "Docker")
+                self.new_inbox(capability)
                 if self.stopped:
                     self.approvals.close("cancelled")
 
@@ -2015,7 +2077,7 @@ class Turn:
         msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": self.agent,
                "text": text if self.custom else (text or "").strip(), "tools": self.tools, "ms": now_ms() - self.started}
         chosen = self.configured.get("model", "") if self.agent == "hermes" else cfg["agents"].get(self.agent, {}).get("model") or ""
-        if self.agent == "gemini" and self.parallel and not acc.model and not self.host:
+        if self.agent == "gemini" and self.parallel and self.proc and not acc.model and not self.host:
             acc.model = gemini_model_from_log(self.started / 1000)
         if self.profile:
             msg["profile"] = self.profile
@@ -2108,6 +2170,7 @@ class Turn:
                     msg["error"], following = "交接對象已停用。", None
                 else:
                     following.hops, following.limit = self.hops + 1, self.limit
+                    following.handoff_from = self.identity.get("instance_name") or AGENTS[self.agent]["name"]
             if following or self.phase or msg.get("limit_reached"):
                 msg.update(hops=self.hops, limit=self.limit)
             if self.approvals:
@@ -2125,7 +2188,7 @@ class Turn:
                     self.receipt_file = None
             st = state(self.pid)
             # Only keep the session / count the hand-over as delivered if the agent actually got to work.
-            worked = not self.parallel and not (acc.error and not acc.activity)
+            worked = not self.parallel and self.proc is not None and not (acc.error and not acc.activity)
             if acc.session_id and worked:
                 st["sessions"][self.key] = acc.session_id
                 if self.agent == "hermes" and self.configured:
@@ -2379,8 +2442,11 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
     def launch():
         if worktree:
             try:
-                review_op(project, "prepare", ids=user_msg["worktrees"], source=source,
-                          container_hermes=any(t.instance and t.instance.get("container") for t in turns))
+                checkouts = review_op(project, "prepare", ids=user_msg["worktrees"], source=source,
+                                      container_hermes=any(t.instance and t.instance.get("container") for t in turns))
+                for t in turns:
+                    if not t.host:
+                        t.checkout = checkouts[t.agent]
             except Exception as exc:
                 for t in turns:
                     t.finish({"id": "m_" + t.run_id, "ts": now_ms(), "role": "agent", "agent": t.agent,
@@ -2410,7 +2476,11 @@ def run_chain(turn):
                        "text": turn.live_text.strip(), "tools": turn.tools, "error": f"AgentRoom 內部錯誤：{e}"}
             if turn.worktree:
                 try:
-                    msg["review"] = review_op(turn.project, "info", rid=turn.run_id)
+                    if not turn.host and turn.proc is None:
+                        msg["review"] = wt.review(DATA, turn.project["path"], turn.run_id, "info", cancel_unstarted=True)
+                        msg["cancelled_checkout"] = msg["review"]["cleaned"]
+                    else:
+                        msg["review"] = review_op(turn.project, "info", rid=turn.run_id)
                 except (wt.ReviewError, OSError) as exc:
                     msg["review_error"] = str(exc)
             turn = turn.finish(msg, acc)
@@ -2951,7 +3021,9 @@ class Handler(BaseHTTPRequestHandler):
                         turn = RUNNING.get(rest[1])
                         if not turn or turn.pid != pid:
                             raise DecisionError("找不到這次執行", 404)
-                        if turn.stopped or not turn.approvals or not turn.proc or turn.proc.poll() is not None:
+                        before_launch = turn.approval()["mode"] in LAUNCH_APPROVALS
+                        if (turn.stopped or not turn.approvals or turn.approvals.closed
+                                or (not before_launch and (not turn.proc or turn.proc.poll() is not None))):
                             raise DecisionError("本輪核准已失效")
                         turn.approvals.decide(rest[3], body["decision"])
                 except DecisionError as exc:

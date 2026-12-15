@@ -22,9 +22,9 @@ from pathlib import Path
 def emit(event):
     print(json.dumps(event), flush=True)
 
-def await_release():
+def await_release(folder=None):
     for _ in range(200):
-        if (Path.cwd() / "release").exists():
+        if ((folder or Path.cwd()) / "release").exists():
             return
         time.sleep(.05)
     sys.exit("timed out waiting for release")
@@ -56,6 +56,8 @@ if sys.argv[1:] == ["app-server"]:
                 policy = params["sandboxPolicy"]
                 assert policy["writableRoots"] == [str(Path.cwd())]
                 assert policy["excludeSlashTmp"] and policy["excludeTmpdirEnvVar"] and not policy["networkAccess"]
+                if "HOLD_WRITER" in params["input"][0]["text"]:
+                    await_release(Path(__file__).parent)
                 Path("codex.txt").write_text("codex")
                 emit({"method":"turn/completed","params":{"threadId":thread,"turn":{"status":"completed"}}})
                 break
@@ -188,6 +190,11 @@ else:
         else:
             raise AssertionError("Hermes wrote outside its worktree")
         Path("hermes.txt").write_text("hermes")
+    elif "HANDOFF_LEGACY_TEST" in prompt and "--permission-prompt-tool" in sys.argv and "【你交辦的工作】" not in prompt:
+        reply = "@Hermes" + chr(10) + "Please inspect the checkout."
+    elif "HANDOFF_LEGACY_TEST" in prompt and "chat" in sys.argv:
+        Path("legacy-started").touch()
+        reply = "legacy finished"
     elif "--mode" in sys.argv and "RELAY_TEST" in sys.argv[-1]:
         if "STOP_CHAIN" in sys.argv[-1]:
             time.sleep(15)
@@ -303,6 +310,22 @@ class ProjectService(unittest.TestCase):
                 return room["messages"][-1]
             time.sleep(.05)
         self.fail(f"Turn did not finish within {timeout}s: {room['runs']}")
+
+    def pending_writers(self, pid, expected):
+        for _ in range(300):
+            room = self.api(f"projects/{pid}/messages")
+            cards = {run["agent"]: a for run in room["runs"] for a in run["approvals"]
+                     if a["status"] == "pending" and a["operation_type"] in ("worktree", "direct")}
+            if set(cards) == set(expected):
+                return cards
+            self.assertTrue(room["runs"], room["messages"][-1])
+            time.sleep(.05)
+        self.fail(f"Missing approval cards for {expected}: {room['runs']}")
+
+    def allow_writers(self, pid, expected):
+        for card in self.pending_writers(pid, expected).values():
+            self.api(f'projects/{pid}/runs/{card["run_id"]}/approvals/{card["approval_id"]}',
+                     {"decision": "allow_run"})
 
 
 class Locations(ProjectService):
@@ -658,6 +681,7 @@ else:
         (self.project / "release").touch()
         sent = self.api(base + "send", {"mode": "direct", "writer": "claude", "agents": ["claude", "codex"],
                                        "text": "WORKTREE_TEST ANALYSIS_TEST"})
+        self.allow_writers(pid, ["claude"])
         self.wait_done(pid)
         replies = [m for m in self.api(base + "messages")["messages"] if m.get("request_id") == sent["message"]["id"]]
         self.assertEqual({m["agent"]: m["text"] for m in replies},
@@ -705,6 +729,7 @@ else:
                     sent = self.api(base + "send", {"mode": "worktree", "agents": group, "text": "WORKTREE_TEST"})
                     ids = sent["message"]["worktrees"]
                     self.assertCountEqual(ids, group)
+                    self.allow_writers(pid, group)
                     self.wait_done(pid)
                     reviews = {a: self.api(base + "reviews/" + rid) for a, rid in ids.items()}
                     self.assertEqual(len({r["base"] for r in reviews.values()}), 1)
@@ -727,6 +752,8 @@ else:
                 initial = subprocess.check_output(["git", "-C", str(folder), "rev-parse", "HEAD"], text=True).strip()
                 sent = self.api(base + "send", {"mode": "worktree", "agents": ["claude", "hermes", "gemini", "codex"], "text": "WORKTREE_TEST"})
                 ids = sent["message"]["worktrees"]
+                if host == "local":
+                    self.allow_writers(pid, ids)
                 self.wait_done(pid)
                 self.assertFalse((folder / "claude.txt").exists())
                 self.assertFalse((folder / "codex.txt").exists())
@@ -886,6 +913,7 @@ for line in sys.stdin:
         self.api(f"projects/{pid}/repository", {})
         group_request = {"mode": "worktree", "agents": ["gemini", "hermes:beta"], "mention": "小紫", "text": "WORKTREE_TEST"}
         sent = self.api(f"projects/{pid}/send", group_request)["message"]
+        self.allow_writers(pid, sent["worktrees"])
         self.wait_done(pid)
         rid = sent["worktrees"]["hermes"]
         patch = self.api(f"projects/{pid}/reviews/{rid}?path=hermes.txt")["diff"]
