@@ -16,8 +16,9 @@ def supports(agent, operation):
     return isinstance(agent, str) and operation in AGENTS.get(agent, {}).get("capabilities", ())
 
 
-def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True):
-    decisions = ("allow_once", "deny", "allow_run") if agent == "claude" else ()
+def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, hermes_gateway=False):
+    interactive = agent == "claude" or (agent == "hermes" and hermes_gateway)
+    decisions = ("allow_once", "deny", "allow_run") if interactive else ()
     if agent == "codex":
         decisions = ("allow_once", "deny", "allow_run", "allow_permissions")
     return {"interactive": bool(decisions), "decisions": decisions, "local": bool(decisions),

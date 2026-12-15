@@ -14,13 +14,15 @@ Install AgentRoom on the Mac you work from. It serves the interface to its own w
 
 For daily use, launch AgentRoom from the Applications folder in your home directory. Closing its window keeps the browser session available. **⌘Q** stops the service. Open the app again and select the same project to return to its conversation.
 
-## Approve local Claude Code and Codex operations
+## Approve local Claude Code, Codex and Hermes operations
 
 When Claude needs permission, the room shows the command, file path or tool parameters. Expand the card to read a long command, file contents or an edit. **Allow once** approves that request. **Deny** lets Claude continue with the refusal. **Allow for this run** covers subsequent requests in the same execution. A new message, a handoff back to Claude, a stop or a service restart ends that grant, even when the Claude session continues.
 
 Refresh the page or open the project in a second tab to see the same pending request. **Stop** cancels the pending operation. Local single-agent chats and local Claude handoff turns use Claude Code's native approval channel, tested with **2.1.153**. The CLI must support bidirectional stream JSON and the stdio permission callback. Claude evaluates its existing permission rules before asking the room. Parallel analysis, worktrees and SSH use their existing execution modes.
 
 Local Codex chats and handoffs use Codex App Server over stdio, verified with **0.177.4**. The turn starts in a `workspace-write` sandbox. Command and file-change requests show the command or the proposed changes. **Allow for this run** covers eligible later requests in that run. Additional filesystem and network permissions have a separate **Allow this permission for the turn** decision. The card shows the paths or network scope before you decide. A resumed thread and each handoff start with a fresh grant. [D2 acceptance results](docs/D2-acceptance.zh-TW.md)
+
+Local Hermes chats and handoffs support the native and Docker TUI gateways. Check the instance, operation, reason and working directory on the card. If Docker maps a different path, the card shows both directories. Use **Allow once** or **Deny**. Eligible requests also offer **Allow for this run**. AgentRoom sends individual decisions without changing Hermes session or permanent rules. [D3 verification and compatibility notes](docs/D3-acceptance.zh-TW.md)
 
 ## Use a custom CLI in a local project
 

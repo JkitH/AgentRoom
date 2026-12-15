@@ -657,11 +657,16 @@ def agents_payload(project=None) -> dict:
         for key, item in custom.items():
             if item.get("enabled", True):
                 out[key] = {"name": item["name"], "custom": True, "color": "#709DCF", "capabilities": []}
+    native = cfg["agents"]["hermes"].get("native_gateway") or NATIVE_GATEWAY
+    local_gateway = bool(native and not hermes_remote(cfg, project))
     for key, item in out.items():
-        item["approval"] = approval_capabilities(key, remote=is_host(project or {}), enabled=item.get("enabled", True))
+        item["approval"] = approval_capabilities(key, remote=is_host(project or {}), enabled=item.get("enabled", True),
+                                                 hermes_gateway=local_gateway)
     return {"order": list(out), "agents": out, "custom_agent_errors": errors + invalid,
             "operations": operations, "project_id": (project or {}).get("id"),
             "hermes_instances": [{**item, **identity("instance:" + item["id"]),
+            "approval": approval_capabilities("hermes", hermes_gateway=True, remote=is_host(project or {}),
+                                              enabled=out["hermes"]["enabled"] and item["state"] == "ok"),
             "model": LOCAL_ROUTES.get("instance:" + item["id"], {}).get("model", "")} for item in hermes_instances.public(LOCAL_HERMES)
             if "instance:" + item["id"] not in removed],
             "unbound_hermes": {key: label for key, label in removed.items() if label is not None},
@@ -1516,6 +1521,10 @@ class Turn:
         if agent == "hermes" and not instance and not self.remote and not self.host:
             self.identity = {"instance_name": "Hermes · 原生"}
         self.profile = hermes_profile(project, self.cfg) if agent == "hermes" and not instance else ""
+        self.gateway = None
+        if agent == "hermes" and not self.remote and not self.host:
+            native = self.cfg["agents"]["hermes"].get("native_gateway") or NATIVE_GATEWAY
+            self.gateway = instance or ({**native, "profile": self.profile} if native else None)
         active_profile = REMOTE_HERMES.get("active_profile") or "default"
         if self.remote and agent == "hermes" and target_profile and target_profile != (self.profile or active_profile):
             self.profile = target_profile
@@ -1548,7 +1557,8 @@ class Turn:
 
     def snapshot(self):
         return {**self.identity, "approvals": self.approvals.snapshot() if self.approvals else [],
-                "approval": approval_capabilities(self.agent, remote=self.host, parallel=self.parallel),
+                "approval": approval_capabilities(self.agent, remote=self.host, parallel=self.parallel,
+                                                  hermes_gateway=bool(self.gateway)),
                 "run_id": self.run_id, "analysis": self.parallel, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
 
@@ -1699,8 +1709,7 @@ class Turn:
                 if self.configured and prof:
                     self.configured["profile"] = prof
             else:
-                runtime = self.instance or {**(cfg["agents"]["hermes"].get("native_gateway") or NATIVE_GATEWAY), "profile": self.profile}
-                self.configured = hermes_instances.configured_route(runtime)
+                self.configured = hermes_instances.configured_route(self.gateway or {"profile": self.profile})
             previous = st.get("hermes_defaults", {}).get(self.key)
             if session and self.configured and previous is None:
                 # Rooms created before model tracking still have the CLI-reported model on replies.
@@ -1777,19 +1786,23 @@ class Turn:
             if self.agent == "hermes":
                 ac["profile"] = self.profile
             readonly = self.parallel and not (self.worktree or self.direct_write)
-            runtime = self.instance
-            if self.agent == "hermes" and not runtime:
-                runtime = ac.get("native_gateway") or NATIVE_GATEWAY
-                if runtime:
-                    runtime = {**runtime, "profile": self.profile}
+            runtime = self.gateway
             if runtime:
                 try:
-                    argv, stdin_text = hermes_instances.gateway_command(
-                        runtime, prompt, session, self.cwd, env, worktree=self.worktree, readonly=readonly)
+                    if self.parallel:
+                        argv, stdin_text = hermes_instances.gateway_command(
+                            runtime, prompt, session, self.cwd, env, worktree=self.worktree, readonly=readonly)
+                    else:
+                        request = hermes_instances.gateway_request(runtime, prompt, session, self.cwd, env, interactive=True)
                 except (OSError, ValueError, subprocess.TimeoutExpired) as e:
                     acc = Acc(self.emit_text, self.emit_tool)
                     acc.error = str(e)
                     return acc, session, []
+                if not self.parallel:
+                    env.pop("HERMES_YOLO_MODE", None)
+                    if request["home"]:
+                        env["HERMES_HOME"] = request["home"]
+                    return self.run_process(request["argv"], prompt, None, session, env, gateway=request)
             else:
                 argv, stdin_text = ADAPTERS[self.agent][0](ac, prompt, session, self.cwd)
                 if self.agent == "hermes":
@@ -1799,7 +1812,7 @@ class Turn:
                         env["HERMES_YOLO_MODE"] = "1"  # Local, single-turn legacy Hermes CLI.
         return self.run_process(argv, prompt, stdin_text, session, env)
 
-    def run_process(self, argv, prompt, stdin_text, session, env):
+    def run_process(self, argv, prompt, stdin_text, session, env, *, gateway=None):
         cfg = self.cfg
         acc = Acc(self.emit_text, self.emit_tool)
         stderr_tail = []
@@ -1813,7 +1826,7 @@ class Turn:
                 self.proc = subprocess.Popen(
                     argv, cwd=str(Path.home()) if self.host else self.cwd, env=env,
                     pass_fds=(self.lease_fd,) if self.lease_fd is not None else (),
-                    stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                    stdin=subprocess.PIPE if stdin_text is not None or gateway else subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     text=True, encoding="utf-8", errors="replace", bufsize=1, start_new_session=True)
         except FileNotFoundError:
@@ -1825,12 +1838,16 @@ class Turn:
             return acc, session, stderr_tail
 
         proc = self.proc
-        capability = approval_capabilities(self.agent, remote=self.host, parallel=self.parallel)
+        capability = approval_capabilities(self.agent, remote=self.host, parallel=self.parallel,
+                                            hermes_gateway=bool(gateway))
         driver = APPROVAL_DRIVERS.get(self.agent) if capability["enabled"] else None
         if driver:
             with LOCK:
                 self.approvals = RunApprovals(self.pid, self.run_id, self.agent, self.key, self.cwd,
                                               capability["decisions"], self.approval_event, LOCK)
+                if gateway:
+                    self.approvals.context.update(instance_name=self.identity["instance_name"],
+                                                  instance_kind="原生" if self.gateway.get("python") else "Docker")
                 if self.stopped:
                     self.approvals.close("cancelled")
 
@@ -1875,6 +1892,8 @@ class Turn:
         if driver:
             options = ({"session": session, "model": cfg["agents"]["codex"].get("model"),
                         "effort": cfg["agents"]["codex"].get("effort")} if self.agent == "codex" else {})
+            if gateway:
+                options["request"] = gateway
             driver(proc, prompt, self.approvals, acc, ADAPTERS[self.agent][1],
                    cfg["first_output_seconds"], lambda: self.stopped, stderr_tail, raw_log, **options)
         elif self.custom:

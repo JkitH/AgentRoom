@@ -12,6 +12,7 @@ import claude_stdio
 import codex_cli
 import codex_stdio
 import handoff
+import hermes_stdio
 
 import base64
 import json
@@ -401,7 +402,7 @@ def raw_default(line: str, acc: Acc):
     pass
 
 
-APPROVAL_DRIVERS = {"claude": claude_stdio.run, "codex": codex_stdio.run}
+APPROVAL_DRIVERS = {"claude": claude_stdio.run, "codex": codex_stdio.run, "hermes": hermes_stdio.run}
 
 ADAPTERS = {
     "claude": (claude_cmd, claude_parse, raw_default),

@@ -15,6 +15,17 @@ def exchange(proc, req):
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}) + "\n")
         proc.stdin.flush()
 
+    def messages():
+        for line in proc.stdout:
+            try:
+                yield json.loads(line)
+            except ValueError:
+                continue
+
+    run_session(req, send, messages(), emit)
+
+
+def run_session(req, send, messages, publish):
     stored = req.get("session")
     params = {k: req[k] for k in ("cwd", "model", "provider", "profile") if req.get(k)}
     params["source"] = "tool"
@@ -22,11 +33,7 @@ def exchange(proc, req):
         params["session_id"] = stored
     send(1, "session.resume" if stored else "session.create", params)
     sid = None
-    for line in proc.stdout:
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
+    for msg in messages:
         if not isinstance(msg, dict):
             continue
         if msg.get("error"):
@@ -35,7 +42,7 @@ def exchange(proc, req):
             result = msg["result"]
             sid = result["session_id"]
             stored = result.get("stored_session_id") or result.get("session_key") or stored
-            emit("system", subtype="init", model=(result.get("info") or {}).get("model"))
+            publish("system", subtype="init", model=(result.get("info") or {}).get("model"))
             if req.get("verify_file_tools"):
                 # A newly created session builds its agent lazily. Query the gateway's
                 # effective startup toolsets before submitting the first prompt.
@@ -58,9 +65,9 @@ def exchange(proc, req):
             continue
         kind, data = ev.get("type"), ev.get("payload") or {}
         if kind == "message.delta":
-            emit("text", text=data.get("text", ""))
+            publish("text", text=data.get("text", ""))
         elif kind == "tool.start":
-            emit("tool_use", name=data.get("name") or "tool", input=data.get("context") or "")
+            publish("tool_use", name=data.get("name") or "tool", input=data.get("context") or "")
         elif kind == "session.info":
             stored = data.get("stored_session_id") or stored
         elif kind == "message.complete":
@@ -70,7 +77,7 @@ def exchange(proc, req):
             # A running Docker container can mount the Mac project under a different path.
             if req.get("project") and req["cwd"] != req["project"] and req["cwd"] != "/":
                 answer = answer.replace(req["cwd"].rstrip("/") + "/", req["project"].rstrip("/") + "/")
-            emit("result", text=answer, session_id=stored, exit_code=0)
+            publish("result", text=answer, session_id=stored, exit_code=0)
             return
         elif kind == "error":
             raise ValueError(data.get("message") or "Hermes 執行失敗")
