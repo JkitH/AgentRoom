@@ -89,6 +89,8 @@ function selectAgentStatuses() {
   if (["analysis", "worktree"].includes(paired)) participants = participants.filter(a => eligible(paired).includes(a));
 }
 let projects = [];
+let chatPolicy = null;
+const policyChanged = "專案權限已變更，請確認提示後再送出。";
 let cur = null;        // current project
 let msgs = [];
 let runs = [];         // each live reply has a stable run_id
@@ -284,9 +286,11 @@ function approvalHTML(a) {
   if (a.status !== "pending") {
     const labels = {responding: "正在回傳決策", denied: "✕ 已拒絕", cancelled: "－ 已取消", expired: "－ 已失效"};
     const allowed = {allow_once: "✓ 已允許一次", allow_run: "✓ 已允許本次執行", allow_permissions: "✓ 已允許本輪權限"};
-    const result = a.status === "allowed" ? allowed[a.decision] : labels[a.status];
+    const automatic = a.status === "allowed" && a.decision_source === "project_policy";
+    const result = automatic ? "✓ 依專案設定自動允許" : a.status === "allowed" ? allowed[a.decision] : labels[a.status];
+    const target = automatic ? [who, a.target].filter(Boolean).join(" · ") : hermes ? who : a.target || a.tool_name;
     const outcome = {completed: "工具執行成功", failed: "工具執行失敗", declined: "工具未執行"}[a.tool_outcome];
-    return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">${esc(result)} · ${op} <code>${esc(hermes ? who : a.target || a.tool_name)}</code>${outcome ? " · " + outcome : ""}</div>`;
+    return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">${esc(result)} · ${op} <code>${esc(target)}</code>${outcome ? " · " + outcome : ""}</div>`;
   }
   const input = a.tool_input || {};
   const previewField = launch ? "task" : {hermes: "command", bash: "command", read: "file_path", write: "file_path", edit: "file_path"}[a.operation_type];
@@ -614,13 +618,19 @@ function renderSwitch() {
   if (!runs.length) $("#input").placeholder = paired === "worktree" ? "選取兩到四位，各自在獨立 worktree 改檔…" : paired === "analysis" ? "選取兩到四位，分析同一個問題…" : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
 }
 
-function approvalNotice(info, {agent, name, detail} = {}) {
+function approvalNotice(info, {agent, name, detail, policy} = {}) {
   if (!info || info.mode === "parallel") return "";
   const interactive = info.mode === "interactive";
   let label, explanation;
   if (interactive) {
-    label = "聊天室核准";
+    label = policy ? "人工核准" : "聊天室核准";
     explanation = `需支援 ${info.protocol}。只有 CLI 要求核准時才會顯示卡片。`;
+    if (policy === "auto") {
+      label = "自動放行已開啟";
+      explanation = agent === "hermes" || agent?.startsWith("hermes:")
+        ? "只自動允許支援本輪核准的一般指令，依每次請求判斷。"
+        : "符合條件的操作會自動允許，額外權限仍會詢問。";
+    }
   } else if (info.mode === "worktree" || info.mode === "direct") {
     label = "分別核准";
     explanation = info.mode === "direct" ? "僅指定的寫入者需核准，會直接修改原專案。" : "每位 agent 需先取得本輪改檔許可。可分別審查及合併。";
@@ -702,7 +712,7 @@ function renderApprovalHint(draft, running) {
   if (!cur || (!text && !pending.length)) {
     draftApproval = null;
   } else if (draftApproval?.pid !== cur.id || addressEdited(text, target.name)) {
-    draftApproval = {pid: cur.id, text, ...target};
+    draftApproval = {pid: cur.id, text, revision: chatPolicy?.revision, ...target};
   } else {
     draftApproval.text = text;
   }
@@ -716,15 +726,24 @@ function renderApprovalHint(draft, running) {
         html = approvalNotice({mode: onHost() ? "ssh" : draft.mode});
       }
     } else if (!running?.analysis && (running || ORDER.includes(agent))) {
-      html = approvalNotice(info, {agent, name});
+      const policy = running && running.auto_revision !== chatPolicy?.revision ? "manual" : chatPolicy?.mode;
+      html = approvalNotice(info, {agent, name, policy});
+      if (info?.mode === "interactive" && policy === "auto") {
+        html += '<button type="button" class="policy-link">管理權限</button>';
+      }
     }
     if (!running && changedRecipient(target)) html += '<div class="approval-mode">' + recipientChanged + '</div>';
+    if (!running && draftApproval && draftApproval.revision !== chatPolicy?.revision) {
+      html += '<div class="approval-mode policy-change">' + policyChanged + '</div>';
+    }
   }
   // Avoid repeating the live-region announcement on every keystroke.
   if (node._notice === html) return;
   node._notice = html;
   node.hidden = !html;
   node.innerHTML = html;
+  const manage = node.querySelector(".policy-link");
+  if (manage) manage.onclick = () => openSettings("sp-policy");
 }
 
 function renderRunStatus() {
@@ -1258,6 +1277,7 @@ async function openSettings(focusId) {
   document.body.classList.remove("drawer");
   const page = $("#settingsPage");
   page.hidden = false;
+  policyManager.open();
   customManager.refresh();
   if (!settingsData) {
     page.querySelector(".sp-body").innerHTML = `<div class="sp-loading">讀取設定中…</div>`;
@@ -1268,7 +1288,8 @@ async function openSettings(focusId) {
     settingsData = await api("/settings");
     if (!page.hidden) {
       renderSettingsPage();
-      if (focusId) document.getElementById(focusId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (focusId === "sp-policy") page.querySelector('[data-sp-jump="sp-policy"]').click();
+      else if (focusId) document.getElementById(focusId)?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   } catch (e) {
     if (!page.hidden) page.querySelector(".sp-body").innerHTML = `<div class="sp-loading err">${esc(e.message)}</div>`;
@@ -1276,6 +1297,7 @@ async function openSettings(focusId) {
 }
 
 function closeSettings() {
+  policyManager.close();
   $("#settingsPage").hidden = true;
 }
 
@@ -1337,6 +1359,7 @@ function renderSettingsPage() {
     ["sp-agents", "Agent 與模型配置"],
     ["sp-custom", "自訂 Agent"],
     ["sp-hermes", "Hermes 實例與暱稱"],
+    ["sp-policy", "專案權限"],
     ["sp-machines", "機器與遠端連線"],
     ["sp-behavior", "對話與執行行為"],
     ["sp-system", "介面與除錯"],
@@ -1536,12 +1559,14 @@ function renderSettingsPage() {
     `<section class="sp-sec" id="sp-agents"><h2>Agent 開關與模型配置</h2><p class="sp-lead">決定哪些 agent 出現在房間裡，並配置各端執行的模型、推理強度與 CLI 路徑。</p>${agHTML}</section>` +
     `<section class="sp-sec" id="sp-custom"></section>` +
     `<section class="sp-sec" id="sp-hermes"><h2>Hermes 實例與暱稱</h2><p class="sp-lead">管理原生、Docker 與遠端主機上的 Hermes 身分、<code>@暱稱</code> 點名與綁定狀態。</p>${hermesHTML}</section>` +
+    `<section class="sp-sec" id="sp-policy"></section>` +
     `<section class="sp-sec" id="sp-machines"><h2>機器與遠端連線</h2><p class="sp-lead">設定本機與遠端主機的顯示名稱、SSH 連線配對與同步資料夾路徑對照。</p>${machinesHTML}</section>` +
     `<section class="sp-sec" id="sp-behavior"><h2>對話與執行行為</h2><p class="sp-lead">調整無輸出逾時保護、遠端同步等待時間與跨 agent 交接的記憶字數限制。</p>${behaviorHTML}</section>` +
     `<section class="sp-sec" id="sp-system"><h2>介面與除錯</h2><p class="sp-lead">個人化顯示語言、預覽自動刷新與除錯紀錄開關。</p>${systemHTML}</section>`;
 
   // Wire navigation
   customManager.render();
+  policyManager.render();
   nav.querySelectorAll("[data-sp-jump]").forEach((b) => {
     b.onclick = () => {
       nav.querySelectorAll("[data-sp-jump]").forEach((x) => x.classList.toggle("on", x === b));
@@ -1694,6 +1719,7 @@ $("#settingsPage .sp-recheck").onclick = async () => {
   const ok = await loadAgents(true);
   if (ok) {
     try { settingsData = await api("/settings"); } catch (e) {}
+    policyManager.refresh();
     renderSettingsPage();
     toast("所有狀態已更新");
   } else toast("狀態檢查失敗，請再試一次。");
@@ -1726,7 +1752,10 @@ function showAgentStatus(j) {
   HOST_SSH = j.host || ""; selectAgentStatuses();
   if (j.names) { HN = j.names.host || HN; LN = j.names.laptop || LN; applyNames(); }
   renderAgentStatus();
-  if (!$("#settingsPage").hidden && settingsData) renderSettingsPage();
+  if (!$("#settingsPage").hidden && settingsData) {
+    renderSettingsPage();
+    policyManager.refresh();
+  }
   if (cur && previousEditors !== eligible("worktree").join() && $("#msgs .review")) render();
   else if (cur) renderComposer();
 }
@@ -2412,6 +2441,7 @@ async function openProject(id) {
   if (request !== projectRequest) return;
   reviewCache.clear();
   cur = j.project; msgs = j.messages; runs = j.runs; hermesFiles = j.hermes_files !== false;
+  chatPolicy = j.policy;
   hermesProfile = j.hermes_profile || "";
   sk.places = null;
   showAgentStatus(catalog);
@@ -2436,8 +2466,14 @@ function connect(id) {
     if (!cur || cur.id !== id) return;
     const ev = JSON.parse(e.data);
     if (ev.type === "sync") {
+      chatPolicy = ev.policy;
+      policyManager.sync(id, ev.policy);
       reviewCache.clear();
       msgs = ev.messages; runs = ev.runs; render();
+    } else if (ev.type === "policy_changed") {
+      chatPolicy = ev.policy;
+      policyManager.sync(id, ev.policy);
+      renderComposer();
     } else if (ev.type === "agents_changed") {
       loadAgents(false);
       if (!$("#settingsPage").hidden) customManager.refresh();
@@ -2579,6 +2615,11 @@ async function send() {
   const draft = addressedDraft(text);
   const destination = draftTarget(draft);
   if (changedRecipient(destination)) return toast(recipientChanged);
+  if (draftApproval && draftApproval.revision !== chatPolicy?.revision) {
+    draftApproval.revision = chatPolicy?.revision;
+    renderComposer();
+    return toast(policyChanged);
+  }
   let target;
   if (draft.mode) {
     if (!validGroup(draft.mode, draft.agents, directWriter)) return toast("請選擇目前專案中可執行這項操作的參與者。");
@@ -2610,7 +2651,9 @@ async function send() {
   clearPending();
   input.value = ""; autosize();
   try {
-    await api(`/projects/${saved.pid}/send`, { method: "POST", body: { ...target, text, files } });
+    await api(`/projects/${saved.pid}/send`, { method: "POST", body: {
+      ...target, text, files, expected_policy_revision: chatPolicy?.revision
+    } });
   } catch (e) {
     if (cur?.id === saved.pid && project === projectRequest && submission === lastSubmission && composerEmpty()) {
       restoreDraft(saved);
@@ -2621,6 +2664,13 @@ async function send() {
     }
     toast(e.message);
     if (e.status === 409) {
+      if (e.message === policyChanged && cur?.id === saved.pid) {
+        const current = await api(`/projects/${saved.pid}/approval-policy`).catch(() => null);
+        if (!current || project !== projectRequest) return;
+        chatPolicy = current;
+        if (saved.approval && draftApproval === saved.approval) saved.approval.revision = current.revision;
+        renderComposer();
+      }
       await loadAgents(false);
       if (e.message === modeChanged && saved.approval && draftApproval === saved.approval && input.value === saved.raw) {
         const current = draftTarget(addressedDraft(saved.raw.trim()));
@@ -2870,7 +2920,7 @@ document.addEventListener("pointerdown", (e) => {
 });
 window.addEventListener("resize", () => { closeModelMenu(); closeAgentPopover(); });
 document.addEventListener("keydown", (e) => {
-  if (locationBox.open || $("#cliEditor").open) return;
+  if (locationBox.open || $("#cliEditor").open || $("#policyConfirm").open) return;
   if (menuState) {
     if (e.key === "Escape") { e.preventDefault(); closeModelMenu(true); return; }
     if (e.key === "ArrowDown") { e.preventDefault(); setMenuActive(menuState.idx + 1); return; }

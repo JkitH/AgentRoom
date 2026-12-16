@@ -85,7 +85,10 @@ if __name__ == "__main__":
         inputs = {"2": request(2)}
     while inputs:
         complete(inputs)
-    if mode == "sequential":
+    if mode == "wait_between":
+        while not Path("release").exists():
+            time.sleep(.01)
+    if mode in ("sequential", "wait_between"):
         complete({"2": request(2)})
     emit({"type": "result", "result": "finished", "session_id": "fixture"})
     assert sys.stdin.readline() == ""

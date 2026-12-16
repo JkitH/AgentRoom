@@ -18,6 +18,15 @@ def supports(agent, operation):
 
 LAUNCH_APPROVALS = ("worktree", "direct", "legacy_handoff")
 
+# A policy can answer only these normalized interactive operations. The
+# adapter still narrows the options for each individual native request.
+AUTO_OPERATIONS = {
+    "claude": ("read", "write", "edit", "bash"),
+    "codex": ("bash", "file_change"),
+    "gemini": ("bash", "write", "edit"),
+    "hermes": ("hermes",),
+}
+
 
 def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, hermes_gateway=False,
                           writer=None, handoff=False):

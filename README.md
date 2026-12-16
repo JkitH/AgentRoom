@@ -14,6 +14,14 @@ Install AgentRoom on the Mac you work from. It serves the interface to its own w
 
 For daily use, launch AgentRoom from the Applications folder in your home directory. Closing its window keeps the browser session available. **⌘Q** stops the service. Open the app again and select the same project to return to its conversation.
 
+## Choose when to approve operations
+
+Open **Settings → Project permissions** (設定 → 專案權限) on the Mac running AgentRoom. Check the project name and full path. Every project starts with **Manual**. The chat can ask only when the underlying CLI requests approval.
+
+For a trusted local project, select **Auto-approve**, save and confirm the risk. Starting with your next message, AgentRoom approves eligible operations one at a time and records the source in chat. This covers ordinary Claude file operations and commands, Codex commands and file changes, recognized Antigravity commands and edits, and Hermes commands that support approval for the run. Extra permissions, Claude MCP calls and each group writer's launch still require a decision. SSH, custom CLIs and older Hermes clients keep their own behavior.
+
+**Commands may modify or delete files, including files outside the project.** The setting survives restarts. To stop new automatic approvals, select **Manual** and save. Approvals already delivered cannot be recalled. Stop the run if necessary. Removing and re-adding a project restores Manual. [Validation and scope](docs/D7-acceptance.zh-TW.md)
+
 ## Approve local Claude Code, Codex, Hermes and Antigravity operations
 
 When Claude needs permission, the room shows the command, file path or tool parameters. Expand the card to read a long command, file contents or an edit. **Allow once** approves that request. **Deny** lets Claude continue with the refusal. **Allow for this run** covers subsequent requests in the same execution. A new message, a handoff back to Claude, a stop or a service restart ends that grant, even when the Claude session continues.

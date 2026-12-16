@@ -675,6 +675,39 @@ body.native .sp-head { padding-left: 84px; }
   body.native .sp-head { padding-top: max(10px, env(safe-area-inset-top)); }
 }
 
+#sp-policy, #policyConfirm { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+#sp-policy .sp-card { min-width: 0; }
+#policyProject { width: 100%; max-width: none; min-width: 0; }
+.policy-location { color: var(--muted); font-size: 12px; }
+.policy-current { color: var(--text-2); }
+#sp-policy fieldset, #sp-policy legend { min-width: 0; margin: 0; padding: 0; border: none; }
+#sp-policy legend { margin-bottom: 8px; font-weight: 600; }
+.policy-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.policy-option { display: flex; align-items: flex-start; gap: 9px; padding: 12px;
+  border: 1px solid var(--line); background: var(--panel); border-radius: 10px; cursor: pointer; }
+.policy-option:has(:checked) { border-color: var(--text-2); }
+.policy-option input { flex: none; margin: 4px 0 0; accent-color: var(--text); }
+.policy-option .sp-desc { display: block; }
+.policy-actions, #policyConfirm form { justify-content: flex-end; }
+.policy-agents { list-style: none; padding: 0; margin: 0; }
+.policy-agents li { padding: 10px 0; border-top: 1px solid var(--line); }
+.policy-agents li:last-child { padding-bottom: 0; }
+.policy-state { display: inline-block; color: var(--muted); margin-left: 8px; font-size: 12px; }
+#policyConfirm { padding: 22px; width: min(430px, 92vw); background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 15px; box-shadow: 0 16px 60px #0006; }
+#policyConfirm::backdrop { background: #0009; }
+#policyConfirm h2 { margin: 0 0 12px; font-size: 17px; }
+#policyConfirm code { display: block; color: var(--text-2); font-size: 12px; margin-top: 3px; }
+#policyConfirm p { margin: 12px 0; }
+#policyConfirm form { margin-top: 18px; }
+#policyConfirm button[value=enable] { background: #efbf79; color: var(--ink); font-weight: 600; }
+.policy-link { color: var(--text-2); text-decoration: underline; padding: 2px 0; font-size: 12px; }
+#approvalHint .policy-change, #approvalHint:has(.policy-link) strong { color: #efbf79; }
+@media (max-width: 650px) {
+  .policy-options { grid-template-columns: minmax(0, 1fr); }
+  #sp-policy .sp-btn, #policyConfirm .sp-btn, #policyProject { min-height: 40px; }
+}
+
 .worktree-toggle[aria-pressed="true"] { background: var(--soft); color: var(--text); }
 #worktreeHint { color: var(--muted); font-size: 12px; padding: 8px 12px 0; }
 .approval-mode {

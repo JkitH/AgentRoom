@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from adapters import (ADAPTERS, APPROVAL_DRIVERS, AGENTS, CLAUDE_MODELS, DEFAULT_EFFORT, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
                       TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, hermes_remote_cmd, known_hosts_option, ssh_base)
 from syncstate import fingerprint  # noqa: E402
-from agent_capabilities import GATE_FLAGS, LAUNCH_APPROVALS, approval_capabilities, supports
+from agent_capabilities import AUTO_OPERATIONS, GATE_FLAGS, LAUNCH_APPROVALS, approval_capabilities, supports
 from approvals import DecisionError, RunApprovals, summary as approval_summary
 import attachments as att  # noqa: E402
 import antigravity_cli
@@ -619,7 +619,7 @@ def operation_error(cfg, project, key, operation, profile=None):
     return None
 
 
-def agents_payload(project=None) -> dict:
+def agents_payload(project=None, *, include_operations=True) -> dict:
     errors = []
     cfg = load_config(errors)
     removed = unbound_hermes(cfg)
@@ -652,7 +652,8 @@ def agents_payload(project=None) -> dict:
             out[a].update(profiles=profs, local=local, model=(profs[0]["model"] if profs and profs[0]["model"]
                           else REMOTE_HERMES.get("default_model", "")) if h else local["model"])
     candidates = [*ORDER, *("hermes:" + key for key in LOCAL_HERMES)]
-    operations = {op: [a for a in candidates if not operation_error(cfg, project or {}, a, op)] for op in GATE_FLAGS}
+    operations = {op: [a for a in candidates if not operation_error(cfg, project or {}, a, op)]
+                  for op in GATE_FLAGS} if include_operations else {}
     custom, invalid = custom_agents.registry(cfg["custom_agents"])
     if is_local(project):
         for key, item in custom.items():
@@ -1253,7 +1254,16 @@ def token() -> str:
 # ------------------------------------------------------------------ storage
 
 def projects() -> list:
-    return read_json(DATA / "projects.json", [])
+    # Do not turn a read failure into an empty list on the next write.
+    try:
+        rows = json.loads((DATA / "projects.json").read_text("utf-8"))
+    except FileNotFoundError:
+        return []
+    except (ValueError, OSError) as exc:
+        raise ConfigError("無法讀取專案清單，請檢查 projects.json。") from exc
+    if not isinstance(rows, list) or not all(isinstance(p, dict) and isinstance(p.get("id"), str) for p in rows):
+        raise ConfigError("專案清單格式錯誤，請檢查 projects.json。")
+    return rows
 
 
 def save_projects(ps: list):
@@ -1265,6 +1275,65 @@ def find_project(pid: str):
         if p["id"] == pid:
             return p
     return None
+
+
+POLICY_CHANGED = "專案權限已變更，請確認提示後再送出。"
+
+
+def policy_local(project):
+    # Older laptop projects have no host field. Their remote Hermes route
+    # is excluded independently when resolving a turn.
+    return project.get("host", "local") == "local" and not project.get("ssh_target")
+
+
+def project_policy(project):
+    raw = project.get("approval_policy")
+    if (isinstance(raw, dict) and raw.get("mode") in ("manual", "auto")
+            and isinstance(raw.get("revision"), str) and re.fullmatch("[0-9a-f]{32}", raw["revision"])):
+        return {"mode": raw["mode"] if policy_local(project) else "manual", "revision": raw["revision"]}
+    # Old entries need no write on read. Newly added folders always get a
+    # random revision, even when they reuse a former path-derived project ID.
+    return {"mode": "manual", "revision": "default-" + project["id"]}
+
+
+def policy_details(project, can_edit):
+    # Don't probe worktree isolation (including Docker) to inspect chat policies.
+    catalog = agents_payload(project, include_operations=False)
+    local = policy_local(project)
+    rows = []
+
+    def add(key, agent, name, item):
+        info = item["approval"]
+        state = item.get("state", "unknown")
+        if not item.get("enabled", True) or (agent == "hermes" and not catalog["agents"]["hermes"]["enabled"]):
+            state = "off"
+        elif is_host(project) and agent != "hermes":
+            state = (item.get("host") or {}).get("state", "unknown")
+        eligible = local and state == "ok" and info["interactive"] and info["enabled"]
+        rows.append(dict(id=key, agent=agent, name=name, kind=item.get("kind"), mode=info["mode"],
+                         protocol=info["protocol"], state=state,
+                         operations=AUTO_OPERATIONS.get(agent, ()) if eligible else ()))
+
+    for key, item in catalog["agents"].items():
+        if item.get("custom"):
+            continue
+        if key == "hermes" and is_local(project):
+            if "native" in catalog["unbound_hermes"] or "native" in catalog["deleted_hermes"]:
+                continue
+            item = item["local"]
+        label = item.get("nickname") or item["name"]
+        add(key, key, label, item)
+    if local:
+        for item in catalog["hermes_instances"]:
+            add("hermes:" + item["id"], "hermes", item.get("nickname") or item.get("name") or item["id"], item)
+    if is_local(project):
+        custom, _ = custom_agents.registry(load_config()["custom_agents"])
+        for key, item in custom.items():
+            available = custom_agents.executable(item["command"], child_env()["PATH"])["available"]
+            add(key, key, item["name"], dict(approval=approval_capabilities(key),
+                                           enabled=item.get("enabled", True), state="ok" if available else "cli_missing"))
+    return dict(project_id=project["id"], local=local, editable=local and can_edit,
+                **project_policy(project), agents=rows)
 
 
 def room(pid: str) -> Path:
@@ -1510,6 +1579,7 @@ class Turn:
         self.stop_deadline = None
         self.finished = threading.Event()
         self.approvals = None
+        self.auto_revision = None
         self.launch_granted = False
         self.receipt_file = None
         self.live_text = ""
@@ -1566,9 +1636,26 @@ class Turn:
                                      hermes_gateway=bool(self.gateway), handoff=bool(self.phase),
                                      writer="worktree" if self.worktree else "direct" if self.direct_write else None)
 
+    def active_policy_revision(self):
+        # Called under LOCK, immediately before settling each eligible request.
+        # Re-read the persisted revision so turning auto off then back on cannot
+        # re-enable an old run, even when it hands off to a different agent.
+        if not self.auto_revision or self.host or self.remote or self.parallel or self.stopped or self.custom:
+            return None
+        try:
+            current = find_project(self.pid)
+        except ConfigError:
+            return None
+        if current and current.get("path") == self.project["path"] and policy_local(current):
+            policy = project_policy(current)
+            if policy["mode"] == "auto" and policy["revision"] == self.auto_revision:
+                return self.auto_revision
+        return None
+
     def new_inbox(self, capability):
         inbox = RunApprovals(self.pid, self.run_id, self.agent, self.key, self.cwd,
-                             capability["decisions"], self.approval_event, LOCK)
+                             capability["decisions"], self.approval_event, LOCK,
+                             policy_revision=self.active_policy_revision if capability["interactive"] else None)
         inbox.context["request_id"] = self.user_msg["id"]
         if self.phase:
             inbox.context.update(phase=self.phase, hops=self.hops, handoff_from=self.handoff_from)
@@ -1616,7 +1703,7 @@ class Turn:
 
     def snapshot(self):
         return {**self.identity, "approvals": self.approvals.snapshot() if self.approvals else [],
-                "approval": self.approval(),
+                "approval": self.approval(), "auto_revision": self.auto_revision,
                 "run_id": self.run_id, "analysis": self.parallel, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
 
@@ -2170,6 +2257,7 @@ class Turn:
                     msg["error"], following = "交接對象已停用。", None
                 else:
                     following.hops, following.limit = self.hops + 1, self.limit
+                    following.auto_revision = self.auto_revision
                     following.handoff_from = self.identity.get("instance_name") or AGENTS[self.agent]["name"]
             if following or self.phase or msg.get("limit_reached"):
                 msg.update(hops=self.hops, limit=self.limit)
@@ -2368,12 +2456,19 @@ def review_op(project, action, **fields):
 
 
 def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False, worktree=False,
-               participants=None, source=None, direct_writer=None, expected_approval=None, expected_recipient=None):
+               participants=None, source=None, direct_writer=None, expected_approval=None, expected_recipient=None,
+               expected_policy_revision=None):
     with LOCK:
         pid = project["id"]
         if project_turns(pid):
             return None, "這個專案裡還有 agent 在工作，等它做完或按停止。"
-        project = find_project(pid) or project
+        project = find_project(pid)
+        if not project:
+            return None, "專案已移除，請重新選擇。"
+        policy = project_policy(project)
+        if (not source and (expected_policy_revision is not None or policy["mode"] == "auto")
+                and expected_policy_revision != policy["revision"]):
+            return None, POLICY_CHANGED
         cfg = load_config()
         if is_host(project) and not hermes_remote(cfg, project):
             return None, "請先重新配對這個專案的遠端主機。"
@@ -2436,6 +2531,8 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         history = messages(pid) if analysis else None
         for turn in turns:
             turn.user_msg = user_msg
+            if policy["mode"] == "auto" and not analysis:
+                turn.auto_revision = policy["revision"]
             turn.direct_write = turn.agent == direct_writer
             turn.worktree = worktree
             turn.shared_history = history
@@ -2990,7 +3087,8 @@ class Handler(BaseHTTPRequestHandler):
                     if why:
                         return self.send_json({"error": why}, 400)
                     existing = {"id": pid, "host": "local", "name": (b.get("name") or os.path.basename(path) or path).strip(),
-                                "path": path, "created": now_ms(), "updated": now_ms()}
+                                "path": path, "created": now_ms(), "updated": now_ms(),
+                                "approval_policy": {"mode": "manual", "revision": uuid.uuid4().hex}}
                     ps.append(existing)
                     save_projects(ps)
             return self.send_json({"project": existing})
@@ -3001,6 +3099,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "沒有這個專案"}, 404)
             pid = pr["id"]
             rest = p[2:]
+            if rest == ["approval-policy"] and method in ("GET", "POST"):
+                return self.policy_api(method, pid)
             if not rest and method == "DELETE":
                 with LOCK:
                     if project_turns(pid):
@@ -3010,7 +3110,7 @@ class Handler(BaseHTTPRequestHandler):
             if rest == ["messages"] and method == "GET":
                 st = state(pid)
                 with LOCK:
-                    snapshot = {"messages": messages(pid), **live_state(pid)}
+                    snapshot = {"messages": messages(pid), **live_state(pid), "policy": project_policy(pr)}
                 cfg = load_config()
                 if is_host(pr):
                     pr = {**pr, "local": host_local(pr, cfg)}
@@ -3070,6 +3170,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": str(exc)}, 409)
             if rest == ["send"] and method == "POST":
                 b = self.body_json()
+                if any(k in b for k in ("approval_policy", "policy", "auto_revision", "auto_approve")):
+                    return self.send_json({"error": "請從專案權限設定變更核准策略。"}, 400)
                 if "command" in b or "args" in b:
                     return self.send_json({"error": "請在設定中儲存指令和參數，聊天室只能選取 Agent ID。"}, 400)
                 agent = b.get("agent")
@@ -3111,7 +3213,8 @@ class Handler(BaseHTTPRequestHandler):
                 msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), analysis,
                                       worktree, participants=b.get("agents"), direct_writer=direct,
                                       expected_approval=b.get("expected_approval"),
-                                      expected_recipient=b.get("expected_recipient"))
+                                      expected_recipient=b.get("expected_recipient"),
+                                      expected_policy_revision=b.get("expected_policy_revision"))
                 if err:
                     return self.send_json({"error": err}, 409)
                 return self.send_json({"message": msg})
@@ -3217,7 +3320,41 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True})
             if rest == ["events"] and method == "GET":
                 return self.sse(pid)
+            if rest == ["approval-policy", "events"] and method == "GET":
+                return self.sse(pid, policy_only=True)
         return self.send_json({"error": "not found"}, 404)
+
+    def policy_api(self, method, pid):
+        can_edit = self.local_cli_authorized()
+        if method == "POST":
+            body = self.body_json()
+            if not can_edit:
+                return self.send_json({"error": "請從本機的 AgentRoom 管理專案權限。"}, 403)
+            mode = body.get("mode")
+            if (set(body) - {"mode", "expected_revision", "confirmed"} or mode not in ("manual", "auto")
+                    or not isinstance(body.get("expected_revision"), str)
+                    or (mode == "auto" and body.get("confirmed") is not True)):
+                return self.send_json({"error": "請確認專案、權限模式及自動放行風險。"}, 400)
+        with LOCK:
+            rows = projects()
+            project = next((p for p in rows if p["id"] == pid), None)
+            if not project:
+                return self.send_json({"error": "沒有這個專案"}, 404)
+            if method == "POST":
+                if not policy_local(project):
+                    return self.send_json({"error": "SSH 專案尚未支援聊天室核准。"}, 403)
+                old = project_policy(project)
+                if body["expected_revision"] != old["revision"]:
+                    return self.send_json({"error": "專案權限已變更，請重新檢查設定。"}, 409)
+                if mode != old["mode"]:
+                    policy = {"mode": mode, "revision": uuid.uuid4().hex}
+                    project["approval_policy"] = policy
+                    try:
+                        save_projects(rows)
+                    except OSError:
+                        return self.send_json({"error": "無法儲存專案權限，請檢查磁碟空間和寫入權限。"}, 500)
+                    publish(pid, {"type": "policy_changed", "policy": policy})
+        return self.send_json(policy_details(project, can_edit))
 
     def custom_api(self, method, p, qs):
         if not p and method == "GET":
@@ -3289,7 +3426,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": str(e)}, 400)
         return self.send_json({"error": "not found"}, 404)
 
-    def sse(self, pid):
+    def sse(self, pid, *, policy_only=False):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -3297,13 +3434,19 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         with LOCK:
             q = subscribe(pid)
-            q.put_nowait({"type": "sync", "messages": messages(pid), **live_state(pid)})
+            project = find_project(pid)
+            snapshot = {"type": "sync", "policy": project_policy(project) if project else None}
+            if not policy_only:
+                snapshot.update(messages=messages(pid), **live_state(pid))
+            q.put_nowait(snapshot)
         try:
             self.wfile.write(b"retry: 2000\n\n")
             self.wfile.flush()
             while not q.overflowed.is_set():
                 try:
                     ev = q.get(timeout=15)
+                    if policy_only and ev["type"] not in ("sync", "policy_changed"):
+                        continue
                     data = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
                     self.wfile.write(data.encode("utf-8"))
                 except queue.Empty:
