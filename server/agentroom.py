@@ -46,6 +46,7 @@ import attachments as att  # noqa: E402
 import antigravity_cli
 import claude_cli
 import custom_agents
+import faces
 import worktree_reviews as wt
 import codex_cli
 import hermes_instances
@@ -73,6 +74,8 @@ DEFAULT_CONFIG = {
         "codex": {"enabled": True, "bin": "codex", "model": ""},
     },
     "custom_agents": [],
+    "faces": {},                  # agent id -> character (see faces.py); missing ones get a default
+    "onboarded": False,           # the first-run guide was finished or skipped
     # [local prefix, remote prefix] pairs for folders that Resilio keeps identical on both machines
     "path_map": [],
     "sync_wait_seconds": 90,
@@ -194,6 +197,11 @@ def save_agent_setting(agent: str, key: str, value):
         write_json(p, user)
 
 
+def face_owners(cfg: dict) -> list:
+    """Everyone who can have a character: the built-in agents, custom ones, then extra local Hermes."""
+    return [*ORDER, *custom_agents.registry(cfg["custom_agents"])[0], *("hermes:" + k for k in LOCAL_HERMES)]
+
+
 INT_BOUNDS = {
     "handoff_limit": (0, 20, "自動交接上限需介於 0 到 20 次之間"),
     "first_output_seconds": (10, 3600, "久無輸出自動逾時需介於 10 到 3600 秒之間"),
@@ -223,6 +231,7 @@ def settings_payload(can_edit_cli: bool) -> dict:
     return {
         "agents": agents,
         "can_edit_cli": can_edit_cli,
+        "onboarded": bool(cfg.get("onboarded")),
         "names": {"laptop": LN(), "host": HN()},
         "general": {
             "first_output_seconds": int(cfg.get("first_output_seconds", 120)),
@@ -258,6 +267,12 @@ def save_settings(b: dict, project, *, can_edit_cli: bool) -> dict:
                     if v:
                         names[k] = v
             user["names"] = names
+        if "onboarded" in b:
+            if not isinstance(b["onboarded"], bool):
+                raise ValueError("新手教學狀態必須是布林值")
+            user["onboarded"] = b["onboarded"]
+        if "faces" in b:
+            user["faces"] = faces.assign(face_owners(cfg), cfg.get("faces"), b["faces"])
         if "agents" in b:
             agents_in = b["agents"]
             if not isinstance(agents_in, dict):
@@ -674,6 +689,7 @@ def agents_payload(project=None, *, include_operations=True) -> dict:
             "model": LOCAL_ROUTES.get("instance:" + item["id"], {}).get("model", "")} for item in hermes_instances.public(LOCAL_HERMES)
             if "instance:" + item["id"] not in removed],
             "unbound_hermes": {key: label for key, label in removed.items() if label is not None},
+            "faces": faces.resolve(face_owners(cfg), cfg.get("faces")),
             "deleted_hermes": [key for key, label in removed.items() if label is None],
             "host": h["remote"] if h else "", "names": {"laptop": LN(), "host": HN()}}
 
@@ -1811,6 +1827,8 @@ class Turn:
                     os.killpg(p.pid, signal.SIGKILL if self.parallel else signal.SIGTERM)
             except ProcessLookupError:
                 return
+            except PermissionError:
+                pass  # macOS says this, not "no such process", when the group is already exiting
             if not self.parallel:
                 self.stop_worker = threading.Thread(target=self.finish_stop, args=(p,), daemon=True)
                 self.stop_worker.start()
@@ -1827,7 +1845,7 @@ class Turn:
                     os.killpg(proc.pid, signal.SIGKILL)
                     return
                 time.sleep(min(0.05, remaining))
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             return
 
     def run_once(self, cfg: dict, fresh: bool):
@@ -3044,7 +3062,7 @@ class Handler(BaseHTTPRequestHandler):
                     x["local"] = host_local(x, cfg)
                 else:
                     x["exists"] = os.path.isdir(x["path"])
-            return self.send_json({"projects": ps})
+            return self.send_json({"projects": ps, "first_run": not ps and not cfg.get("onboarded")})
         if p == ["projects"] and method == "POST" and self.body_json().get("host") == "host":
             b = self.body_json()
             try:
@@ -3381,8 +3399,12 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 path = DATA / "config.json"
                 user = read_user_config(path)
+                before = faces.resolve(face_owners(load_config()), user.get("faces"))
                 custom_agents.change(user.setdefault("custom_agents", []), p[1] if len(p) == 2 else None,
                                      body, remove=method == "DELETE")
+                if method == "DELETE":
+                    before.pop(p[1], None)
+                user["faces"] = {a: f for a, f in before.items() if f}
                 try:
                     write_json(path, user)
                 except OSError as exc:

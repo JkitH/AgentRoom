@@ -27,6 +27,9 @@ let agentColors: [String: NSColor] = [
 final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate,
                          UNUserNotificationCenterDelegate, NSMenuDelegate {
     var window: NSWindow!
+    let roomMinSize = NSSize(width: 560, height: 420)
+    var frameBeforeSetup: NSRect?
+    var lastPress: NSEvent?
     var web: WKWebView!
     var server: Process?
     var quitting = false
@@ -68,8 +71,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.title = "AgentRoom"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.minSize = NSSize(width: 560, height: 420)
+        window.minSize = roomMinSize
         window.contentView = web
+        NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] press in
+            self?.lastPress = press
+            return press
+        }
         window.setFrameAutosaveName("AgentRoomMain")
         if !window.setFrameUsingName("AgentRoomMain") { window.center() }
         fitWindowToScreen()
@@ -85,6 +92,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         setupStatusItem()
         startPoller()
+    }
+
+    /// Light or dark, as chosen in the page. nil follows the system.
+    func applyLook(follow: Bool, dark: Bool) {
+        window.appearance = follow ? nil : NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.backgroundColor = dark ? NSColor(srgbRed: 0.114, green: 0.102, blue: 0.145, alpha: 1)
+            : NSColor(srgbRed: 0.949, green: 0.949, blue: 0.937, alpha: 1)
+    }
+
+    /// The first-launch guide is a small window of its own; afterwards the room gets its usual frame back.
+    func setSetupWindow(_ small: Bool) {
+        guard small != (frameBeforeSetup != nil), !window.styleMask.contains(.fullScreen) else { return }
+        if small {
+            frameBeforeSetup = window.frame
+            window.setFrameAutosaveName("")  // the small size is not the room's size
+            window.minSize = NSSize(width: 440, height: 560)
+            let size = NSSize(width: 460, height: 620), old = window.frame
+            window.setFrame(NSRect(x: old.midX - size.width / 2, y: old.midY - size.height / 2,
+                                   width: size.width, height: size.height), display: true, animate: false)
+        } else if let frame = frameBeforeSetup {
+            frameBeforeSetup = nil
+            window.minSize = roomMinSize
+            window.setFrame(frame, display: true, animate: true)
+            window.setFrameAutosaveName("AgentRoomMain")
+        }
+        fitWindowToScreen()
     }
 
     func fitWindowToScreen() {
@@ -443,8 +476,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             panel.canChooseFiles = false
             panel.canCreateDirectories = true
             panel.allowsMultipleSelection = false
-            panel.prompt = "加入專案"
-            panel.message = "選一個專案資料夾"
+            panel.prompt = "選這個資料夾"
+            panel.message = "夥伴會讀取和修改裡面的檔案"
             panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/GitHub")
             panel.beginSheetModal(for: window) { resp in
                 guard resp == .OK, let url = panel.url else { return }
@@ -452,6 +485,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let arg = String(data: data ?? Data(), encoding: .utf8) ?? "[\"\"]"
                 self.web.evaluateJavaScript("window.onNativeFolder(\(arg)[0])")
             }
+        case "drag":
+            if NSEvent.pressedMouseButtons & 1 == 1, let press = lastPress { window.performDrag(with: press) }
+        case "look":
+            applyLook(follow: body["follow"] as? Bool ?? true, dark: body["dark"] as? Bool ?? false)
+        case "setupWindow":
+            setSetupWindow(body["small"] as? Bool ?? false)
         case "viewing":
             viewingPid = body["pid"] as? String
             if let pid = viewingPid, NSApp.isActive { clearNotifications(pid: pid) }

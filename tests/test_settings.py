@@ -72,6 +72,55 @@ class SettingsAPI(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=5) as r:
             return json.load(r)
 
+    def rejected(self, body):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.api("settings", body)
+        self.assertEqual(ctx.exception.code, 400)
+        return json.load(ctx.exception)["error"]
+
+    def test_characters_have_defaults_can_change_and_never_repeat(self):
+        own = {a: a for a in ("claude", "gemini", "hermes", "codex")}
+        self.assertEqual(self.api("agents")["faces"], own)
+
+        changed = self.api("settings", {"faces": {"claude": "iris"}})["agents"]["faces"]
+        self.assertEqual(changed, {**own, "claude": "iris"})
+        self.assertIn("已經有夥伴在用", self.rejected({"faces": {"codex": "iris"}}))
+        self.assertIn("已經有夥伴在用", self.rejected({"faces": {"codex": "echo", "hermes": "echo"}}))
+        for bad in ({"codex": "nobody"}, {"nobody": "echo"}, {"codex": ["echo"]}, {}, []):
+            self.rejected({"faces": bad})
+        self.assertEqual(self.api("agents")["faces"], changed)
+
+        # A freed character can be taken, and two companions can trade in one change.
+        self.api("settings", {"faces": {"codex": "claude"}})
+        traded = self.api("settings", {"faces": {"codex": "iris", "claude": "claude"}})["agents"]["faces"]
+        self.assertEqual(traded, {**own, "codex": "iris"})
+        self.stop_service()
+        self.start_service()
+        self.assertEqual(self.api("agents")["faces"], traded)
+
+    def test_custom_companion_gets_a_free_character_and_gives_it_back(self):
+        agent = {"id": "cli-helper", "enabled": True, "name": "Helper", "command": str(self.cli), "args": [], "output": "text"}
+        self.api("settings", {"faces": {"codex": "echo"}})
+        self.api("custom-agents/entries", {"agent": agent})
+        faces = self.api("agents")["faces"]
+        self.assertEqual(len(set(faces.values())), 5)
+        mine = faces["cli-helper"]
+        self.assertIn("已經有夥伴在用", self.rejected({"faces": {"claude": mine}}))
+        revision = self.api("custom-agents")["rows"][0]["revision"]
+        self.api("custom-agents/entries/cli-helper", {"revision": revision}, method="DELETE")
+        self.assertNotIn("cli-helper", self.api("agents")["faces"])
+        self.assertEqual(self.api("settings", {"faces": {"claude": mine}})["agents"]["faces"]["claude"], mine)
+
+    def test_first_run_until_finished_or_a_project_exists(self):
+        self.assertTrue(self.api("projects")["first_run"])
+        self.rejected({"onboarded": "yes"})
+        self.assertTrue(self.api("settings", {"onboarded": True})["settings"]["onboarded"])
+        self.assertFalse(self.api("projects")["first_run"])
+
+    def test_people_who_already_have_projects_skip_the_first_run(self):
+        self.api("projects", {"path": str(self.project), "host": "local"})
+        self.assertFalse(self.api("projects")["first_run"])
+
     def test_get_post_persist_and_validation(self):
         initial = self.api("settings")
         self.assertTrue(initial["can_edit_cli"])

@@ -77,7 +77,7 @@ class ProjectPolicyBrowser(ProjectService):
                 self.assertEqual(self.api(self.route)["mode"], "manual")
         expect(panel.locator(".policy-current")).to_contain_text("自动放行", timeout=20_000)
         self.assertEqual(self.api(f"projects/{pid}/approval-policy")["mode"], "manual")
-        page.locator("#settingsPage .sp-back").click()
+        page.locator("#settingsPage .sp-x").click()
         expect(page.locator("#approvalHint")).to_contain_text("自动放行")
         page.reload()
         expect(page.locator("#approvalHint")).to_contain_text("自动放行", timeout=20_000)
@@ -85,6 +85,29 @@ class ProjectPolicyBrowser(ProjectService):
         page.locator('#sp-policy input[value="manual"]').check()
         page.locator("#policySave").click()
         expect(panel.locator(".policy-current")).to_contain_text("人工批准", timeout=20_000)
+
+    def test_replayed_guide_keeps_first_message_when_policy_changes(self):
+        page = self.view()
+        page.locator("#settingsBtn").click()
+        page.locator(".sp-guide").click()
+        steps = page.locator(".step")
+        for i in range(2):
+            steps.nth(i).get_by_role("button", name="下一步").click(timeout=30_000)
+        page.locator('[data-seat="codex"]').click()
+        first = page.locator(".first input")
+        first.fill("review before sending")
+        policy = self.api(self.route)
+        self.api(self.route, dict(mode="auto", expected_revision=policy["revision"], confirmed=True))
+        expect(page.locator("#approvalHint")).to_contain_text("自動放行", timeout=15_000)
+        first.press("Enter")
+        expect(page.locator("#setup")).to_be_hidden(timeout=10_000)
+        expect(page.locator("#input")).to_have_value("review before sending")
+        self.assertEqual(self.api(self.base + "messages")["messages"], [])
+        page.locator("#settingsBtn").click()
+        page.locator(".sp-guide").click()
+        for i in range(2):
+            steps.nth(i).get_by_role("button", name="下一步").click(timeout=30_000)
+        expect(page.locator(".first + .risk")).to_contain_text("自動放行")
 
     def test_settings_sync_while_chat_stays_on_another_project(self):
         watcher, editor = self.view(), self.view()
@@ -104,7 +127,7 @@ class ProjectPolicyBrowser(ProjectService):
         expect(editor.locator(".policy-current")).to_contain_text("自動放行", timeout=20_000)
         expect(watcher.locator(".policy-current")).to_contain_text("自動放行", timeout=15_000)
         self.assertEqual(self.api(self.route)["mode"], "manual")
-        watcher.locator("#settingsPage .sp-back").click()
+        watcher.locator("#settingsPage .sp-x").click()
         expect(watcher.locator("#pname")).to_have_text("demo")
         expect(watcher.locator("#approvalHint")).to_contain_text("人工核准")
 
