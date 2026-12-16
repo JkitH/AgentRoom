@@ -102,7 +102,7 @@ const policyManager = (() => {
     const status = {ok:"可用", login:"未登入", missing:"未安裝", cli_missing:"缺少 CLI",
       checking:"檢查中", off:"已停用", error:"連線失敗", unknown:"尚未檢查"};
     const type = row.id.startsWith("hermes:") ? row.kind :
-      row.agent === "hermes" && row.mode !== "ssh" ? "原生" : "";
+      row.agent === "hermes" && !row.mode.startsWith("ssh") ? "原生" : "";
     const identity = type ? ` · ${esc(type)}${row.id.includes(":") ? " · " + esc(row.id) : ""}` : "";
     let description;
     if (row.mode === "custom_cli") description = "無聊天室核准。依自訂 CLI 設定執行，可能直接改檔。";

@@ -11,6 +11,7 @@ import time
 import antigravity_acp
 import claude_stdio
 import codex_stdio
+import hermes_stdio
 from ssh_protocol import Link, VERSION, require
 
 UNAVAILABLE = "SSH 無法核准，請檢查遠端夥伴的登入狀態並重新配對更新門衛。"
@@ -25,10 +26,12 @@ def supported(value):
             and value["account"].isprintable())
 
 
-def revision(agent, project, target, capability, generation):
+def revision(agent, project, target, capability, generation, *, route=None):
     if not target or not supported(capability):
         return None
     key = [agent, project["id"], project["path"], target, capability, generation]
+    if route:
+        key.append(route)
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
 
 
@@ -89,6 +92,16 @@ def acp_request(inbox, body, req, requests):
                          decisions=choices, native=ids)
 
 
+def hermes_request(inbox, body):
+    require(set(body) == {"key", "permission"})
+    data = body["permission"]
+    require(isinstance(data, dict) and not data.keys() - {
+        "command", "description", "choices", "smart_denied", "pattern_key"})
+    choices = hermes_stdio.choices(data)
+    return inbox.request("Hermes", "hermes", {"command": data["command"], "cwd": inbox.context["cwd"]},
+                         data.get("description", ""), decisions=choices)
+
+
 def request(inbox, body):
     name, op, args = body.get("name"), body.get("operation"), body.get("args")
     require(set(body) == {"key", "name", "operation", "args", "description"}
@@ -106,6 +119,7 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
     waiting, seen, sent = {}, set(), set()
     delivered, requests, withdrawn = {}, {}, set()
     codex, acp = req["agent"] == "codex", req["agent"] == "gemini"
+    hermes = req["agent"] == "hermes"
     rpc = "codex" if codex else "acp" if acp else None
     while not stopped():
         if deadline and time.monotonic() >= deadline:
@@ -117,8 +131,9 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
             if kind == "ping" and not body:
                 continue
             if not ready:
+                identity = {"profile": req["profile"]} if hermes else {}
                 require(kind == "hello" and body == {"agent": req["agent"], "cwd": req["cwd"],
-                                                      "capability": req["capability"]})
+                                                      "capability": req["capability"], **identity})
                 link.send("start", prompt=prompt)
                 ready = True
                 continue
@@ -130,6 +145,10 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                 acc.error = "SSH 核准等待逾時，舊請求已失效。請先核對遠端檔案。"
                 return
             require(not result)
+            if hermes and kind == "error" and body == {"reason": "hermes_session_missing"}:
+                require(req["session"] and not seen and not acc.activity)
+                acc.error = "Hermes session not found"
+                return
             if acp and kind == "error" and body == {"reason": "acp_session_missing"}:
                 require(req["session"] and not requests and not acc.activity)
                 acc.error = "Antigravity session not found"
@@ -161,6 +180,11 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                 event = body.get("event")
                 require(set(body) == {"event"} and isinstance(event, dict)
                         and not str(event.get("type")).startswith("control_"))
+                if hermes:
+                    require(event.get("type") in ("system", "text", "tool_use", "result"))
+                    if event["type"] == "result":
+                        require(event.get("exit_code") == 0 and isinstance(event.get("text"), str)
+                                and (event.get("session_id") is None or isinstance(event["session_id"], str)))
                 parse(event, acc)
                 if event.get("type") == "result":
                     require(not waiting)
@@ -179,7 +203,9 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                         seen.add(key)
                         acc.activity = True
                         deadline = None
-                        if acp:
+                        if hermes:
+                            waiting[key] = hermes_request(inbox, body)
+                        elif acp:
                             waiting[key] = acp_request(inbox, body, req, requests)
                         elif codex:
                             waiting[key] = codex_request(inbox, body, req, requests, withdrawn)
@@ -197,7 +223,7 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                             inbox.delivered(aid)
                             delivered[key] = aid
                     elif kind == "outcome":
-                        require(set(body) == {"key", "outcome"} and key in delivered
+                        require(not hermes and set(body) == {"key", "outcome"} and key in delivered
                                 and body["outcome"] in ("completed", "failed", "declined"))
                         inbox.tool_finished(delivered.pop(key), body["outcome"])
                     else:

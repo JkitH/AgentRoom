@@ -144,6 +144,212 @@ class RemoteService(locations.ProjectService):
         return json.load(exc.exception)["error"]
 
 
+class RemoteHermes(RemoteService):
+    def setUp(self):
+        super().setUp()
+        self.home_dir = self.mini.parent / ".hermes"
+        self.mode = self.mini / "d3-mode"
+        self.send = self.destination()
+
+    def destination(self, profile="", refresh=False):
+        catalog = self.api("agents/refresh?pid=" + self.pid, {}) if refresh else self.api("agents?pid=" + self.pid)
+        item = catalog["agents"]["hermes"]
+        info = next(p["approval"] for p in item["profiles"] if p["id"] == profile) if profile else item["approval"]
+        self.assertEqual(info["mode"], "ssh_interactive", info)
+        self.assertEqual(info["protocol"], "Hermes TUI gateway")
+        return dict(self.body, agent="hermes", expected_recipient=info["route"]["key"],
+                    expected_remote_revision=info["remote_revision"])
+
+    def start_hermes(self, mode):
+        self.mode.write_text(mode)
+        self.api(self.base + "send", self.send)
+
+    def test_run_grant_respects_gateway_choices_and_resume(self):
+        self.start_hermes("scope")
+        card, = self.cards()
+        self.assertEqual(card["remote_target"], self.target)
+        self.assertEqual(card["remote_binding"], self.info["capability"]["binding"])
+        self.assertEqual(card["instance_kind"], "SSH")
+        self.assertEqual(card["profile"], "default")
+        self.assertEqual(card["tool_input"]["cwd"], str(self.mini))
+        self.decide(card, "allow_run")
+        restricted, = self.cards()
+        self.assertNotIn("allow_run", restricted["supported_decisions"])
+        self.refused(self.route(restricted), {"decision": "allow_run"}, (400,))
+        self.decide(restricted, "deny")
+        msg = self.wait_done(self.pid)
+        self.assertNotIn("error", msg)
+        self.assertEqual([a["decision"] for a in msg["approvals"]], ["allow_run", "allow_run", "deny"])
+        self.assertNotIn("onerror", json.dumps(msg))
+        self.assertTrue((self.mini / "allowed-b").exists())
+        self.assertFalse((self.mini / "allowed-c").exists())
+        self.start_hermes("again")
+        self.decide(self.cards()[0], "deny")
+        self.assertEqual(self.wait_done(self.pid)["text"], "session.resume")
+        self.start_hermes("missing")
+        self.decide(self.cards()[0], "deny")
+        self.assertEqual(self.wait_done(self.pid)["text"], "session.create")
+
+    def test_reverse_order_expiry_and_stop(self):
+        self.start_hermes("overlap")
+        first, second = self.cards(2)
+        self.decide(second, "allow_once")
+        # Check actual delivery before sending a second decision in another poll cycle.
+        for _ in range(100):
+            if (self.mini / "allowed-b").exists():
+                break
+            time.sleep(.05)
+        self.assertTrue((self.mini / "allowed-b").exists())
+        self.assertEqual(self.cards()[0]["approval_id"], first["approval_id"])
+        self.decide(first, "deny")
+        self.assertEqual([a["status"] for a in self.wait_done(self.pid)["approvals"]], ["denied", "allowed"])
+        self.assertFalse((self.mini / "allowed-a").exists())
+        self.assertTrue((self.mini / "allowed-b").exists())
+        self.start_hermes("expired")
+        for _ in range(120):
+            record = self.api(self.base + "messages")["runs"][0]["approvals"]
+            if len(record) == 2:
+                break
+            time.sleep(.05)
+        old, new = record
+        self.assertEqual(old["status"], "cancelled")
+        self.refused(self.route(old), {"decision": "allow_once"}, (404, 409))
+        self.api(self.base + "stop", {"run_id": new["run_id"]})
+        self.assertTrue(self.wait_done(self.pid)["stopped"])
+        self.refused(self.route(new), {"decision": "allow_once"}, (404, 409))
+
+    def test_ack_and_incompatible_gateway_fail_closed(self):
+        for mode in ("secret", "unsupported", "invalid-ack", "noack"):
+            with self.subTest(mode=mode):
+                self.start_hermes(mode)
+                if "ack" in mode:
+                    self.decide(self.cards()[0], "allow_once")
+                msg = self.wait_done(self.pid)
+                self.assertIn("error", msg)
+                self.assertNotIn("allowed", [a["status"] for a in msg["approvals"]])
+                self.assertFalse((self.mini / "allowed-a").exists())
+        self.refused(self.base + "send", {"agent": "hermes", "text": "legacy client"})
+        (self.gate / "hermes_approval_scope.py").unlink()
+        self.assertIn("重新配對", self.refused(self.base + "send", self.send))
+        status = self.api("agents?pid=" + self.pid)["agents"]
+        self.assertEqual(status["hermes"]["approval"]["mode"], "ssh_unavailable")
+        self.assertEqual(status["claude"]["approval"]["mode"], "ssh_interactive")
+        for verb in ("chat", "run"):
+            req = dict(agent="hermes", cwd=str(self.mini), session="", run_id="f" * 16, model="", profile="")
+            arg = base64.urlsafe_b64encode(json.dumps(req).encode()).decode()
+            result = subprocess.run([str(self.ssh), verb + " " + arg], input=b"test", capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_profile_and_alias_bound_to_draft_and_live_card(self):
+        profile = self.home_dir / "profiles/editor"
+        profile.mkdir(parents=True)
+        config = profile / "config.yaml"
+        config.write_text("model: example\n")
+        edit = self.destination("editor", refresh=True)
+        self.api("agents/hermes/nickname", {"key":edit["expected_recipient"], "nickname":"小編"})
+        self.mode.write_text("one")
+        mention = dict(agent="claude", text="@小編：test")
+        self.refused(self.base + "send", dict(edit, **mention))
+        draft = dict(self.destination("editor"), **mention)
+        self.api(self.base + "send", draft)
+        card, = self.cards()
+        self.assertEqual((card["profile"], card["instance_name"]), ("editor", "小編"))
+        self.decide(card, "deny")
+        self.assertEqual(self.wait_done(self.pid)["text"], "session.create")
+        self.start_hermes("one")
+        self.decide(self.cards()[0], "deny")
+        self.assertEqual(self.wait_done(self.pid)["text"], "session.create")
+        self.api(self.base + "send", draft)
+        card, = self.cards()
+        config.write_text("model: another\n")
+        self.assertIn("error", self.wait_done(self.pid, timeout=12))
+        self.refused(self.route(card), {"decision":"allow_once"}, (404, 409))
+        (self.home_dir / "active_profile").write_text("editor")
+        self.refused(self.base + "send", self.send)
+        self.assertFalse((self.mini / "allowed-a").exists())
+
+    def test_legacy_mapped_and_scratch_are_distinct(self):
+        self.pid = "cefa00112233"
+        self.base = f"projects/{self.pid}/"
+        project = dict(id=self.pid, name="legacy", path=str(self.project))
+        (self.data / "projects.json").write_text(json.dumps([project]))
+        synced = self.mini.parent / "Documents/GitHub/demo"
+        synced.mkdir(parents=True)
+        self.mode = synced / "d3-mode"
+        self.api("settings", {"general":{"path_map": [[str(self.project), str(synced)]]}})
+        policy = self.api(self.base + "approval-policy")
+        row = next(a for a in policy["agents"] if a["id"] == "hermes")
+        self.assertEqual((row["mode"], row["operations"]), ("ssh_interactive", []))
+        policy = self.api(self.base + "approval-policy",
+                          dict(mode="auto", expected_revision=policy["revision"], confirmed=True))
+        (self.project / "d3-mode").write_text("one")
+        self.send = dict(self.destination(), expected_policy_revision=policy["revision"])
+        self.start_hermes("one")
+        card, = self.cards()
+        self.assertFalse(card["scratch"])
+        self.assertEqual((card["local_project"], card["cwd"]), (str(self.project), str(synced)))
+        self.decide(card, "deny")
+        self.assertEqual(self.wait_done(self.pid)["text"], "session.create")
+        self.api("settings", {"general":{"path_map":[]}})
+        self.refused(self.base + "send", self.send)
+        self.send = dict(self.destination(), expected_policy_revision=policy["revision"])
+        scratch = self.gate / "scratch" / self.pid
+        scratch.mkdir(parents=True)
+        self.mode = scratch / "d3-mode"
+        self.start_hermes("one")
+        card, = self.cards()
+        self.assertTrue(card["scratch"])
+        self.assertEqual(card["cwd"], str(scratch))
+        self.decide(card, "allow_once")
+        self.assertEqual(self.wait_done(self.pid)["text"], "session.create")
+        self.assertTrue((scratch / "allowed-a").exists())
+        self.assertFalse((self.project / "allowed-a").exists())
+
+    def test_mixed_handoff_never_inherits_local_auto_approval(self):
+        self.pid = "cefa22446688"
+        self.base = f"projects/{self.pid}/"
+        project = dict(id=self.pid, name="legacy", path=str(self.project))
+        (self.data / "projects.json").write_text(json.dumps([project]))
+        policy = self.api(self.base + "approval-policy")
+        policy = self.api(self.base + "approval-policy",
+                          dict(mode="auto", expected_revision=policy["revision"], confirmed=True))
+        scratch = self.gate / "scratch" / self.pid
+        scratch.mkdir(parents=True)
+        (scratch / "d3-mode").write_text("one")
+        self.api(self.base + "send", dict(agent="claude", text="HANDOFF_LEGACY_TEST",
+                                          expected_policy_revision=policy["revision"]))
+        card, = self.cards()
+        self.assertEqual((card["agent"], card["handoff_from"], card["cwd"]), ("hermes", "Claude", str(scratch)))
+        self.decide(card, "deny")
+        msg = self.wait_done(self.pid)
+        self.assertEqual((msg["agent"], msg["phase"]), ("claude", "nickname_review"))
+        self.assertFalse((scratch / "allowed-a").exists())
+
+    def test_mixed_disconnect_during_local_step_never_redirects_to_local_hermes(self):
+        self.pid = "cefa00442288"
+        self.base = f"projects/{self.pid}/"
+        project = dict(id=self.pid, name="legacy", path=str(self.project))
+        (self.data / "projects.json").write_text(json.dumps([project]))
+        self.api(self.base + "send", dict(agent="claude", text="HANDOFF_LEGACY_TEST SSH_APPROVAL_CHAIN"))
+        card, = self.cards()
+        self.api("host/setup/disconnect", {"target": self.target})
+        self.decide(card, "allow_once")
+        self.assertIn("變更", self.wait_done(self.pid)["error"])
+        self.assertEqual(len(self.api(self.base + "messages")["messages"]), 2)
+        self.assertFalse((self.project / "legacy-started").exists())
+
+    def test_claude_to_hermes_handoff(self):
+        shutil.copyfile(self.cli, self.peer)
+        self.mode.write_text("one")
+        self.api(self.base + "send", dict(self.body, text="HANDOFF_LEGACY_TEST"))
+        card, = self.cards()
+        self.assertEqual((card["agent"], card["handoff_from"]), ("hermes", "Claude"))
+        self.decide(card, "deny")
+        msg = self.wait_done(self.pid)
+        self.assertEqual((msg["agent"], msg["phase"]), ("claude", "nickname_review"))
+        self.assertNotIn("error", msg)
+
+
 class RemoteAntigravity(RemoteService):
     def setUp(self):
         super().setUp()

@@ -1,4 +1,4 @@
-"""Optional offline check against a native Hermes Python or a local Docker image.
+"""Optional offline check against a native Hermes Python, the gate or a local Docker image.
 
 No mounts or model calls. Keep the installation's TUI server, native approval queue,
 event redaction and JSON-RPC dispatcher. Replace only the prompt handler.
@@ -35,7 +35,8 @@ FIXTURE = '''
                     seen.set()
 
             result = approval._await_gateway_decision(key, notify,
-                dict(command="echo " + name, description="offline check", allow_permanent=True))
+                dict(command="echo same" if identical else "echo " + name,
+                     description="offline check", allow_permanent=True))
             answers[name] = result["choice"]
 
         def work():
@@ -52,11 +53,56 @@ FIXTURE = '''
 '''
 
 
+def offline_source(source, *, identical=False):
+    marker = "    entry.main()"
+    if source.count(marker) != 1:
+        raise RuntimeError("Cannot install offline Hermes prompt fixture")
+    return source.replace(marker, f"    identical = {identical}\n" + FIXTURE + "\n" + marker)
+
+
+def check_gate(binary):
+    """Real AgentRoom HTTP service, installed gate and TUI. Only SSH transport and prompt are simulated."""
+    from test_remote_approvals import RemoteService
+
+    service = RemoteService()
+    try:
+        service.setUp()
+        cli = service.peer.with_name("hermes")
+        cli.unlink()
+        cli.symlink_to(Path(binary).expanduser().absolute())
+        # Modify only the temporary gate's copy. Never write to the Hermes installation.
+        adapter = service.gate / "hermes_approval_scope.py"
+        adapter.chmod(0o600)
+        adapter.write_text(offline_source(adapter.read_text(), identical=True))
+        agents = service.api("agents/refresh?pid=" + service.pid, {})["agents"]
+        info = agents["hermes"]["approval"]
+        service.assertEqual(info["mode"], "ssh_interactive")
+        body = dict(service.body, agent="hermes", expected_recipient=info["route"]["key"],
+                    expected_remote_revision=info["remote_revision"])
+        service.api(service.base + "send", body)
+        first, second = service.cards(2)
+        for card in (first, second):
+            service.assertEqual(card["tool_input"]["command"], "echo same")
+            service.assertEqual(card["profile"], "default")
+        service.decide(second, "allow_once")
+        service.assertEqual(service.cards()[0]["approval_id"], first["approval_id"])
+        service.decide(first, "deny")
+        message = service.wait_done(service.pid)
+        service.assertNotIn("error", message)
+        service.assertEqual(message["text"], "deny once")
+        service.assertEqual([a["status"] for a in message["approvals"]], ["denied", "allowed"])
+        print("Hermes via gate: reversed two identical requests, first denied, second granted once.")
+    finally:
+        service.doCleanups()
+
+
 def check(args, temp):
+    if args.gate_hermes:
+        return check_gate(args.gate_hermes)
     native = args.native_python
     cwd = temp if native else "/tmp"
     req = gateway_request({"python": native or "python"}, "check", None, cwd, os.environ, interactive=True)
-    source = req["argv"][-1].replace("    entry.main()", FIXTURE + "\n    entry.main()")
+    source = offline_source(req["argv"][-1])
     if native:
         cmd = [*req["argv"][:-1], source]
         env = dict(PATH=os.environ["PATH"], HOME=temp, HERMES_HOME=temp + "/hermes", TMPDIR=temp)
@@ -92,6 +138,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--native-python")
+    target.add_argument("--gate-hermes", metavar="PATH", help="Installed Hermes executable for a disposable gate")
     target.add_argument("--image", default=IMAGE)
     with tempfile.TemporaryDirectory() as temp:
         check(parser.parse_args(), temp)

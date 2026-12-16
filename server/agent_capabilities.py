@@ -16,7 +16,7 @@ def supports(agent, operation):
     return isinstance(agent, str) and operation in AGENTS.get(agent, {}).get("capabilities", ())
 
 
-SSH_APPROVAL_AGENTS = ("claude", "codex", "gemini")
+SSH_APPROVAL_AGENTS = ("claude", "codex", "gemini", "hermes")
 LAUNCH_APPROVALS = ("worktree", "direct", "legacy_handoff")
 
 # A policy can answer only these normalized interactive operations. The
@@ -33,7 +33,7 @@ def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, 
                           writer=None, handoff=False, ssh_interactive=False):
     """Describe the selected launch path, independently of executable availability."""
     protocol = {"claude": "Claude Code stdio", "gemini": "Antigravity ACP", "codex": "Codex App Server"}.get(agent)
-    if agent == "hermes" and hermes_gateway:
+    if agent == "hermes" and (hermes_gateway or ssh_interactive):
         protocol = "Hermes TUI gateway"
     decisions = ("allow_once", "deny", "allow_run") if protocol else ()
     if agent == "codex":

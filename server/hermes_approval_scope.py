@@ -5,14 +5,22 @@ the user saw already timed out. Bind each decision to the actual waiting entry.
 Never fall back to responding by queue position on an incompatible version.
 """
 import os
+from pathlib import Path
+import sys
 import uuid
+
+
+def native_pythons(binary):
+    executable = Path(binary).resolve()
+    return [executable.with_name("python"), executable.parent.parent / ".venv/bin/python",
+            executable.parent.parent / "venv/bin/python"]
 
 
 def install(server, approval):
     original = getattr(approval, "_await_gateway_decision", None)
     if not (callable(original) and hasattr(approval, "_gateway_queues")
             and hasattr(approval, "_lock") and hasattr(server, "_sessions")
-            and callable(getattr(server, "method", None))):
+            and all(callable(getattr(server, name, None)) for name in ("method", "_emit", "_ok"))):
         return  # Plain chat still works. Untagged requests fail closed in the driver.
 
     pending = {}
@@ -66,11 +74,18 @@ def install(server, approval):
         return server._ok(rid, {"resolved": resolved, "agentroom_id": token})
 
     approval._await_gateway_decision = wait
+    return True
 
 
 if __name__ == "__main__":
     os.environ.pop("HERMES_YOLO_MODE", None)
     from tui_gateway import entry
     from tools import approval
-    install(entry.server, approval)
+    ready = install(entry.server, approval)
+    if sys.argv[1:] in (["--probe"], ["--require-approval"]):
+        if not ready:
+            sys.exit("Incompatible Hermes approval gateway")
+        if sys.argv.pop() == "--probe":
+            print("agentroom-approvals-v1", file=sys.__stdout__)
+            sys.exit(0)
     entry.main()

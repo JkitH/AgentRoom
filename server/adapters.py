@@ -196,11 +196,6 @@ def b64(obj) -> str:
     return base64.urlsafe_b64encode(json.dumps(obj, ensure_ascii=False).encode("utf-8")).decode()
 
 
-def hermes_remote_cmd(cfg: dict, prompt: str, session: str | None, remote_cwd: str, run_id: str, data_dir):
-    req = {"cwd": remote_cwd, "session": session or "", "profile": cfg.get("profile") or "", "run_id": run_id}
-    return ssh_base(cfg, data_dir) + ["chat " + b64(req)], prompt
-
-
 def hermes_parse(ev: dict, acc: Acc):
     t = ev.get("type")
     if t == "system" and ev.get("subtype") == "init":

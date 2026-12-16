@@ -14,6 +14,11 @@ import uuid
 import claude_stdio
 import codex_stdio
 try:
+    import hermes_approval_scope
+    import hermes_stdio
+except (ImportError, SyntaxError):
+    hermes_stdio = None
+try:
     import antigravity_acp
 except (ImportError, SyntaxError):
     antigravity_acp = None  # older v2 installations can still serve Claude and Codex
@@ -25,6 +30,28 @@ def capability(base):
     stamp = (Path(base) / "approval-id").read_text().strip()
     require(re.fullmatch("[0-9a-f]{32}", stamp))
     return {"version": VERSION, "binding": stamp, "account": pwd.getpwuid(os.geteuid()).pw_name}
+
+
+def hermes_command(binary, env, *, probe):
+    """Only use the host installation's interpreter and the gate's own adapter."""
+    if not hermes_stdio or not os.access(binary, os.X_OK):
+        return None
+    source = Path(hermes_approval_scope.__file__).read_text(encoding="utf-8")
+    for python in hermes_approval_scope.native_pythons(binary):
+        if not python.is_file() or not os.access(python, os.X_OK):
+            continue
+        argv = [str(python), "-I", "-B", "-c", source]
+        if not probe:
+            return argv + ["--require-approval"]
+        try:
+            result = subprocess.run(argv + ["--probe"], env=env, cwd=env["HOME"], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12)
+            if result.returncode == 0 and result.stdout.strip() == b"agentroom-approvals-v1":
+                return argv + ["--require-approval"]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        break  # launch and probe must resolve the same interpreter
+    return None
 
 
 @dataclass
@@ -74,6 +101,13 @@ class RemoteInbox:
         in_project = (op in ("bash", "write", "edit") and fields.get("cwd", cwd) == cwd
                       and os.path.isabs(path) and os.path.commonpath([cwd, os.path.realpath(path)]) == cwd)
         return self.offer(op, choices, tool=preview, native=native, allow_once=allow_once, in_project=in_project)
+
+    def hermes_request(self, data, choices):
+        # Only forward the redacted gateway preview. Hermes token and session stay here.
+        preview = {k: data[k] for k in ("command", "description", "choices", "smart_denied") if k in data}
+        if data.get("pattern_key") == "mcp_elicitation":
+            preview["pattern_key"] = "mcp_elicitation"
+        return self.offer("hermes", choices, permission=preview)
 
     def delivered(self, key):
         pending = self.pending.pop(key)
@@ -151,7 +185,7 @@ class RpcResult:
         self.need_sep = True
 
 
-def run(req, argv, env, cwd, base, max_prompt):
+def run(req, argv, env, cwd, base, max_prompt, *, profile_current=None):
     """Bind the SDK subprocess to this one SSH connection and directory inode."""
     channel = req.get("channel")
     require(isinstance(channel, str) and re.fullmatch("[0-9a-f]{32}", channel))
@@ -160,7 +194,8 @@ def run(req, argv, env, cwd, base, max_prompt):
     folder = os.stat(cwd)
 
     def current():
-        return (capability(base) == info and project_dir(cwd) == cwd
+        valid_folder = os.path.realpath(cwd) == cwd if req.get("scratch_id") else project_dir(cwd) == cwd
+        return (capability(base) == info and valid_folder and (not profile_current or profile_current())
                 and os.path.samestat(folder, os.stat(cwd)))
 
     link = Link(0, 1, req["run_id"], channel)
@@ -171,7 +206,8 @@ def run(req, argv, env, cwd, base, max_prompt):
 
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, terminate)
-    link.send("hello", agent=req["agent"], capability=info, cwd=cwd)
+    identity = {"profile": req["profile"]} if req["agent"] == "hermes" else {}
+    link.send("hello", agent=req["agent"], capability=info, cwd=cwd, **identity)
     packet = None
     while not packet and not inbox.closed:
         link.heartbeat()
@@ -182,6 +218,7 @@ def run(req, argv, env, cwd, base, max_prompt):
 
     class Result:
         error = None
+        session_missing = False
 
     def forward(event, _):
         # Raw CLI output is always data, even if it resembles a control frame.
@@ -205,6 +242,13 @@ def run(req, argv, env, cwd, base, max_prompt):
                 return 1
             if not result.completed:
                 result.error = result.error or "interrupted"
+        elif req["agent"] == "hermes":
+            gateway = dict(cwd=cwd, session=req["session"], profile=req["profile"], prompt=prompt)
+            hermes_stdio.run(proc, prompt, inbox, result, forward, 120, inbox.pump, [], None,
+                             request=gateway, forward_approval=inbox.hermes_request)
+            if result.session_missing and current():
+                link.send("error", reason="hermes_session_missing")
+                return 1
         else:
             claude_stdio.run(proc, prompt, inbox, result, forward, 120, inbox.pump, [], None)
         if proc.returncode or result.error or inbox.pending or not current():

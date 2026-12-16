@@ -385,6 +385,8 @@ class Locations(ProjectService):
         hermes = host / ".local/bin/hermes"
         hermes.parent.mkdir(parents=True)
         shutil.copy2(self.cli, hermes)
+        shutil.copy2(ROOT / "tests/hermes_peer.py", hermes.with_name("python"))
+        hermes.with_name("python").chmod(0o755)
         shutil.copy2(self.cli, hermes.with_name("codex"))
         shutil.copy2(ROOT / "tests" / "codex_peer.py", hermes.with_name("codex_peer.py"))
         shutil.copy2(self.cli, hermes.with_name("claude"))
@@ -409,7 +411,7 @@ else:
     def send_remote(self, pid, agent, text):
         info = self.api(f"agents/refresh?pid={pid}", {})["agents"][agent]["approval"]
         self.assertEqual(info["mode"], "ssh_interactive", info)
-        return self.api(f"projects/{pid}/send", dict(agent=agent, text=text, expected_recipient=agent,
+        return self.api(f"projects/{pid}/send", dict(agent=agent, text=text, expected_recipient=info.get("route", {}).get("key", agent),
                         expected_approval=info["mode"], expected_remote_revision=info["remote_revision"]))
 
     def test_pair_real_gate_and_keep_projects_independent(self):
@@ -447,7 +449,7 @@ else:
         self.assertEqual(argv["thread"]["model"], "mini-test")
         self.assertEqual(argv["turn"]["effort"], "ultra")
         self.assertEqual(self.api("agents")["agents"]["codex"]["model"], "laptop-test")
-        self.send(remote["id"], "where")
+        self.send_remote(remote["id"], "hermes", "where")
         self.assertEqual(self.wait_done(remote["id"])["text"], str(self.mini))
         self.send(local["id"], "where")
         self.assertEqual(self.wait_done(local["id"])["text"], str(self.project))
@@ -1063,7 +1065,10 @@ for line in sys.stdin:
         self.assertEqual(remote["model"], "remote:7b")
         self.api("agents/hermes/nickname", {"key":remote["nickname_key"], "nickname":"小主機"})
         self.api("agents/hermes/nickname", {"key":"native", "nickname":"小筆電"})
-        self.api(f"projects/{pr['id']}/send", {"agent":"claude", "text":"@小主機：where"})
+        info = self.api("agents/refresh?pid=" + pr["id"], {})["agents"]["hermes"]["approval"]
+        self.api(f"projects/{pr['id']}/send", {"agent":"claude", "text":"@小主機：where",
+                 "expected_recipient":remote["nickname_key"], "expected_approval":info["mode"],
+                 "expected_remote_revision":info["remote_revision"]})
         msg = self.wait_done(pr["id"])
         self.assertEqual((msg["text"],msg["instance_name"]), (str(self.mini),"小主機"))
         with self.assertRaises(urllib.error.HTTPError):
@@ -1203,8 +1208,11 @@ for line in sys.stdin:
         self.configure()
         self.assertEqual(self.api("projects", {"host":"local", "path":str(self.project)})["project"], legacy)
         self.assertFalse(self.api(f"projects/{pid}/messages")["hermes_files"])
-        self.send(pid, "hello")
-        self.assertIn("42", self.wait_done(pid)["error"])
+        with self.assertRaises(urllib.error.HTTPError) as exc:
+            self.send(pid, "hello")
+        self.assertEqual(exc.exception.code, 409)
+        self.assertIn("重新配對", json.load(exc.exception)["error"])
+        self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
 
     def test_legacy_antigravity_session_continues(self):
         self.stop_service()
