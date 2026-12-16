@@ -377,7 +377,7 @@ function approvalHTML(a) {
   const context = `<div class="approval-context"><span>${op}</span> · <span class="no-i18n">${esc(who)}</span> · ${a.remote_name ? `<span class="no-i18n">${esc(a.remote_name)}</span>` : `<span>${esc(LN)}</span>`} · <span class="no-i18n">${esc(cur.name)}</span></div>`;
   const base = launch && input.base ? `<div class="approval-cwd"><span>起始版本</span><code>${esc(input.target)} · ${esc(input.base.slice(0, 10))}</code></div>` : "";
   const until = codex && a.scope ? `<div>有效期限 · ${esc(scope[a.scope] || a.scope)}</div>` : "";
-  const where = `<div class="approval-cwd"><span>執行位置</span><code>${esc((codex || hermes || acp || launch) && input.cwd || a.cwd)}</code></div>` +
+  const where = `<div class="approval-cwd"><span>執行位置</span><code>${esc(!a.remote_target && (codex || hermes || acp || launch) && input.cwd || a.cwd)}</code></div>` +
     (a.remote_target && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>工具目錄</span><code>${esc(input.cwd)}</code></div>` : "") +
     ((hermes || acp) && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.cwd)}</code></div>` : "");
   return `<section class="approval" tabindex="-1" data-approval="${esc(a.approval_id)}" data-run="${esc(a.run_id)}" aria-label="等你決定：${op}">
@@ -391,7 +391,7 @@ function approvalHTML(a) {
     ${a.remote_target ? '<p class="approval-scope">操作可能直接修改遠端專案。</p>'
       : launch ? `<p class="approval-scope">${launch.hint}</p>` : mayChangeFiles.includes(a.operation_type) ? '<p class="approval-scope">會在這台電腦上執行，可能新增或修改檔案。</p>' : ""}
     <pre class="approval-preview">${esc(more ? preview.split("\n").slice(0, 3).join("\n").slice(0, 180) + "…" : primary)}</pre>
-    ${(hermes || acp && a.description !== preview || a.remote_target && a.description !== a.tool_name) && a.description ? `<div class="approval-why">它說明的原因 <code>${esc(a.description)}</code></div>` : ""}
+    ${(hermes || acp && a.description !== preview || a.remote_target && !codex && a.description !== a.tool_name) && a.description ? `<div class="approval-why">它說明的原因 <code>${esc(a.description)}</code></div>` : ""}
     ${codex && input.reason ? `<div class="approval-why">它說明的原因 <code>${esc(input.reason)}</code></div>` : ""}
     ${files}${access}
     ${launch ? `<details><summary>詳細資訊</summary>${context}${base}${until}${where}${detail}</details>`
@@ -578,7 +578,14 @@ function render() {
   const fresh = !!cur && !msgs.length && !runs.length;
   document.body.classList.toggle("fresh", fresh);
   if (fresh) h = `<h2 class="hello">「<span class="no-i18n">${esc(cur.name)}</span>」今天要做什麼？</h2>`;
+  // A sync or another writer's review can redraw a card opened from the queue.
+  const focused = box.querySelector(".live-approvals .approval:focus")?.dataset;
   box.innerHTML = h;
+  if (focused) {
+    const same = [...box.querySelectorAll(".live-approvals .approval")].find(card =>
+      card.dataset.run === focused.run && card.dataset.approval === focused.approval);
+    same?.focus({preventScroll: true});
+  }
   renderIdeas(fresh);
   loadVisibleReviews();
   renderLive();
@@ -806,8 +813,8 @@ function approvalNotice(info, {agent, name, detail, policy} = {}) {
   if (info.mode === "ssh_interactive" || info.mode === "ssh_unavailable") {
     name = [name, info.target].filter(Boolean).join(" · ");
     label = interactive ? "SSH · 遠端逐筆核准" : "SSH · 無法核准";
-    explanation = interactive ? "只有 CLI 要求核准時才會顯示卡片。遠端 Claude 暫不支援自動交接。"
-      : "請檢查遠端 Claude 登入狀態並重新配對更新門衛。";
+    explanation = interactive ? "CLI 要求核准時才會顯示卡片。交接後會重新詢問。"
+      : "請檢查遠端夥伴的登入狀態並重新配對更新門衛。";
   } else if (interactive) {
     label = policy ? "人工核准" : "需要你同意時會先問你";
     explanation = policy ? "需要你同意時會先問你。只有 CLI 要求核准時才會顯示卡片。" : "對話裡會出現卡片，按了同意才會繼續。";
@@ -831,7 +838,7 @@ function approvalNotice(info, {agent, name, detail, policy} = {}) {
     explanation = "自己加的夥伴照它原本的設定做事，可能直接改檔案。";
   } else if (info.mode === "ssh") {
     label = DIRECT;
-    explanation = agent === "codex" ? "在另一台電腦上工作時沒有同意卡片，Codex 只能改這個資料夾。" : "在另一台電腦上工作時沒有同意卡片，可能直接改檔案。";
+    explanation = "在另一台電腦上工作時沒有同意卡片，可能直接改檔案。";
   } else return "";
   const icon = interactive || info.mode === "worktree" || info.mode === "direct"
     ? '<path d="M5 8l2 2 4-4"/><circle cx="8" cy="8" r="6"/>'

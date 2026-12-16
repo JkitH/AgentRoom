@@ -28,7 +28,7 @@ When Claude needs permission, the room shows the command, file path or tool para
 
 Refresh the page or open the project in a second tab to see the same pending request. **Stop** cancels the pending operation. Local single-agent chats and local Claude handoff turns use Claude Code's native approval channel, tested with **2.1.153**. The CLI must support bidirectional stream JSON and the stdio permission callback. Claude evaluates its existing permission rules before asking the room. Group work keeps its existing tool limits.
 
-**Claude Code over SSH** supports manual approvals in single-agent chats with the updated helper. Check the SSH target, account, remote directory and tool inputs. A run grant covers eligible Read, Write, Edit and Bash requests. MCP and other tools still need a separate decision. After a lost connection, check the remote files before retrying. Remote Claude handoffs are paused until the Codex approval channel is available. [D8.1 loopback tests and pending external verification](docs/D8-acceptance.zh-TW.md)
+**Claude Code and Codex over SSH** support approvals in individual chats and handoffs between the two agents. Pair the host again to install the v2 helper. Check the SSH target, account, directory and request before approving. Each handoff or review starts a new run with its own permissions. A run grant excludes Claude MCP requests, Codex network destinations and additional permissions. If you lose the connection, check the remote files before retrying. [SSH loopback tests and pending external verification](docs/D8-acceptance.zh-TW.md)
 
 Local Codex chats and handoffs use Codex App Server over stdio, verified with **0.177.4**. The turn starts in a `workspace-write` sandbox. Command and file-change requests show the command or the proposed changes. **Allow for this run** covers eligible later requests in that run. Additional filesystem and network permissions have a separate **Allow this permission for the turn** decision. The card shows the paths or network scope before you decide. A resumed thread and each handoff start with a fresh grant. [D2 acceptance results](docs/D2-acceptance.zh-TW.md)
 
@@ -59,7 +59,7 @@ AgentRoom stores these entries in `custom_agents` in `~/Library/Application Supp
 
 If `config.json` contains a JSON syntax error, AgentRoom preserves the file and shows the line and column in the sidebar. Fix that location and reopen Settings. If a CLI fails during a turn, the chat shows the cause and any available stderr separately from the reply. You can send the next message even if a background helper still has an output pipe open.
 
-## Let Claude delegate to Codex locally
+## Let Claude delegate to Codex
 
 With Claude Code and Codex both signed in on the Mac that holds the project, select **Claude** and send one request, for example:
 

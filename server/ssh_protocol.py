@@ -4,7 +4,7 @@ import os
 import select
 import time
 
-VERSION = 1
+VERSION = 2
 MAX_FRAME = 16 * 1024 * 1024
 PING_SECONDS = 5
 LEASE_SECONDS = 45

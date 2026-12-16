@@ -43,7 +43,7 @@ def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, 
         mode = writer
     elif parallel:
         mode = "parallel"
-    elif remote and agent == "claude" and ssh_interactive:
+    elif remote and agent in ("claude", "codex") and ssh_interactive:
         mode = "ssh_interactive"
     elif remote:
         mode = "ssh"

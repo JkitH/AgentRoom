@@ -10,6 +10,42 @@ if sync_playwright:
 
 @unittest.skipUnless(sync_playwright, "Browser tests require Python Playwright and Chrome")
 class RemoteApprovalBrowser(RemoteService):
+    def test_codex_mobile_patch_and_scoped_requests(self):
+        (self.mini / "d2-mode").write_text("cards")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            phone = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            phone.goto(self.url + "/?lang=zh-CN")
+            expect(phone.locator("#pname")).to_have_text("demo", timeout=30_000)
+            phone.locator('[data-a="codex"]').click()
+            hint = phone.locator("#approvalHint")
+            expect(hint).to_contain_text(self.target, timeout=20_000)
+            expect(hint).to_contain_text("远程逐项批准")
+            phone.locator("#input").fill("check remote codex")
+            phone.locator("#sendBtn").click()
+            card = phone.locator(".approval")
+            expect(card).to_contain_text("Codex", timeout=30_000)
+            expect(card).to_contain_text(self.target)
+            expect(card).to_contain_text(str(self.mini))
+            expect(card.locator(".approval-preview")).to_have_text("修改 2 个文件")
+            file = card.locator("details").filter(has_text="report")
+            file.locator("summary").click()
+            expect(file.locator("pre")).to_have_text("+<p>測試 & demo</p>")
+            deny = card.locator('[data-decision="deny"]')
+            deny.click()
+            expect(card.locator('[data-decision="allow_permissions"]')).to_be_visible()
+            expect(card.locator('[data-decision="allow_run"]')).to_have_count(0)
+            deny.click()
+            expect(card).to_contain_text("http · localhost · 8000")
+            expect(card.locator('[data-decision="allow_run"]')).to_have_count(0)
+            self.assertTrue(phone.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            deny.click()
+            expect(card.locator(".approval-preview")).to_contain_text("…")
+            deny.click()
+            expect(phone.locator('.approval-log[data-status="denied"]')).to_have_count(4, timeout=20_000)
+            self.assertFalse(any((self.mini / f).exists() for f in ("report", "other")))
+            browser.close()
+
     def test_remote_policy_and_replayed_guide_after_new_pairing(self):
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="chrome")

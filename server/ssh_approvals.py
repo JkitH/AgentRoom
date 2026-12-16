@@ -8,9 +8,10 @@ import subprocess
 import time
 
 import claude_stdio
+import codex_stdio
 from ssh_protocol import Link, VERSION, require
 
-UNAVAILABLE = "SSH 無法核准，請檢查遠端 Claude 登入狀態並重新配對更新門衛。"
+UNAVAILABLE = "SSH 無法核准，請檢查遠端夥伴的登入狀態並重新配對更新門衛。"
 CHANGED = "SSH 執行目標或核准方式已變更，請核對後再送出。"
 
 
@@ -22,11 +23,44 @@ def supported(value):
             and value["account"].isprintable())
 
 
-def revision(project, target, capability, generation):
+def revision(agent, project, target, capability, generation):
     if not target or not supported(capability):
         return None
-    key = [project["id"], project["path"], target, capability, generation]
+    key = [agent, project["id"], project["path"], target, capability, generation]
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+
+
+def codex_request(inbox, body, req, requests, withdrawn):
+    """Recheck the preview locally. A remote offer can only narrow native choices."""
+    require(set(body) == {"key", "name", "operation", "args", "description", "decisions", "scope", "native", "revised"})
+    method, fields, ids = body["name"], body["args"], body["native"]
+    require(method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+                       "item/permissions/requestApproval") and isinstance(fields, dict) and isinstance(ids, dict))
+    require(not ids.keys() - {"requestId", "itemId", "threadId", "turnId", "approvalId"}
+            and all(codex_stdio.identifier(ids.get(k)) for k in ("threadId", "turnId", "itemId"))
+            and ("approvalId" not in ids or codex_stdio.identifier(ids["approvalId"])))
+    rid = ids["requestId"]
+    require((type(rid) is int or codex_stdio.identifier(rid)) and type(body["revised"]) is bool)
+    require(not req["session"] or req["session"] == ids["threadId"])
+    if requests:
+        first = next(iter(requests.values()))
+        require(all(ids[k] == first[k] for k in ("threadId", "turnId")))
+    if body["revised"]:
+        require(method == "item/fileChange/requestApproval" and requests.get(rid) == ids and rid in withdrawn)
+        withdrawn.remove(rid)
+    else:
+        require(rid not in requests)
+    requests[rid] = ids
+    item = {"type": "fileChange", "changes": fields.get("changes")}
+    op, normalized, choices, scope = codex_stdio.approval(method, fields, item)
+    require(op == body["operation"] and fields == normalized and body["scope"] == scope
+            and body["description"] == fields.get("reason", ""))
+    offered = body["decisions"]
+    require(isinstance(offered, list) and (offered == list(choices) or offered == ["deny"]))
+    if fields.get("cwd", req["cwd"]) != req["cwd"]:
+        offered = [d for d in offered if d != "allow_run"]
+    return inbox.request(method, op, fields, body["description"], decisions=offered, scope=scope,
+                         native=ids, require_confirmation=body["revised"])
 
 
 def request(inbox, body):
@@ -44,7 +78,8 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
     deadline = time.monotonic() + limit
     ready = result = False
     waiting, seen, sent = {}, set(), set()
-    delivered = {}
+    delivered, requests, withdrawn = {}, {}, set()
+    codex = req["agent"] == "codex"
     while not stopped():
         if deadline and time.monotonic() >= deadline:
             raise TimeoutError
@@ -55,7 +90,7 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
             if kind == "ping" and not body:
                 continue
             if not ready:
-                require(kind == "hello" and body == {"agent": "claude", "cwd": req["cwd"],
+                require(kind == "hello" and body == {"agent": req["agent"], "cwd": req["cwd"],
                                                       "capability": req["capability"]})
                 link.send("start", prompt=prompt)
                 ready = True
@@ -68,7 +103,27 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                 acc.error = "SSH 核准等待逾時，舊請求已失效。請先核對遠端檔案。"
                 return
             require(not result)
-            if kind == "output":
+            if codex and kind == "codex_text":
+                require(set(body) == {"delta", "separate"} and isinstance(body["delta"], str)
+                        and type(body["separate"]) is bool)
+                acc.need_sep = body["separate"]
+                acc.text_delta(body["delta"])
+                deadline = None
+            elif codex and kind == "codex_tool":
+                require(set(body) == {"name", "error"} and isinstance(body["name"], str)
+                        and type(body["error"]) is bool)
+                acc.tool(body["name"], error=body["error"])
+                deadline = None
+            elif codex and kind == "codex_done":
+                require(not waiting and set(body) == {"thread", "model", "answer"}
+                        and codex_stdio.identifier(body["thread"]) and isinstance(body["answer"], str)
+                        and (body["model"] is None or isinstance(body["model"], str))
+                        and (not req["session"] or req["session"] == body["thread"])
+                        and all(ids["threadId"] == body["thread"] for ids in requests.values()))
+                acc.session_id, acc.model, acc.handoff_text = body["thread"], body["model"], body["answer"]
+                result = acc.completed = True
+                deadline = time.monotonic() + limit
+            elif not codex and kind == "output":
                 event = body.get("event")
                 require(set(body) == {"event"} and isinstance(event, dict)
                         and not str(event.get("type")).startswith("control_"))
@@ -90,11 +145,14 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                         seen.add(key)
                         acc.activity = True
                         deadline = None
-                        waiting[key] = request(inbox, body)
+                        waiting[key] = (codex_request(inbox, body, req, requests, withdrawn)
+                                        if codex else request(inbox, body))
                     elif kind in ("cancel", "delivered"):
                         require(set(body) == {"key"} and key in waiting)
                         aid, _ = waiting.pop(key)
                         if kind == "cancel":
+                            if codex and inbox.records[aid]["operation_type"] == "file_change":
+                                withdrawn.add(inbox.records[aid]["native"]["requestId"])
                             inbox.cancel(aid)
                         else:
                             require(key in sent)
@@ -102,7 +160,7 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                             delivered[key] = aid
                     elif kind == "outcome":
                         require(set(body) == {"key", "outcome"} and key in delivered
-                                and body["outcome"] in ("completed", "failed"))
+                                and body["outcome"] in ("completed", "failed", "declined"))
                         inbox.tool_finished(delivered.pop(key), body["outcome"])
                     else:
                         require(False)
@@ -113,10 +171,10 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                 if inbox.closed or stopped():
                     return
                 decision = future.result()
-                require(decision in ("deny", "allow_once", "allow_run"))
+                require(decision in ("deny", "allow_once", "allow_run", "allow_permissions"))
                 sent.add(key)
                 # A single nonblocking pipe write is serialized with stop/expiry.
-                link.send("decision", key=key, decision="deny" if decision == "deny" else "allow_once")
+                link.send("decision", key=key, decision="allow_once" if decision == "allow_run" else decision)
 
 
 def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *, request):

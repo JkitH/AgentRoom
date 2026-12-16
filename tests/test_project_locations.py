@@ -37,6 +37,10 @@ if sys.argv[1:] == ["app-server"]:
         if method == "initialized":
             continue
         if method == "initialize":
+            if req.get("id") == "approval-probe":
+                assert params["capabilities"]["requiredHumanApproval"]
+                print(json.dumps({"id": req["id"], "result": {}}), flush=True)
+                sys.exit(0)
             if params.get("capabilities", {}).get("experimentalApi"):
                 from codex_peer import run
                 run(req)
@@ -150,6 +154,11 @@ else:
         if init["request_id"] == "catalog":
             sys.exit(0)
         prompt = json.loads(sys.stdin.readline())["message"]["content"]
+        if "SSH_APPROVAL_CHAIN" in prompt:
+            emit({"type":"control_request", "request_id":"step",
+                  "request":{"subtype":"can_use_tool", "tool_name":"Bash","input":{"command":"pwd"}}})
+            reply = json.loads(sys.stdin.readline())["response"]["response"]
+            assert reply["behavior"] == ("deny" if "--resume" in sys.argv else "allow")
     else:
         prompt = sys.stdin.read()
     if "-p" in sys.argv:
@@ -377,6 +386,7 @@ class Locations(ProjectService):
         hermes.parent.mkdir(parents=True)
         shutil.copy2(self.cli, hermes)
         shutil.copy2(self.cli, hermes.with_name("codex"))
+        shutil.copy2(ROOT / "tests" / "codex_peer.py", hermes.with_name("codex_peer.py"))
         shutil.copy2(self.cli, hermes.with_name("claude"))
         shutil.copy2(self.cli, hermes.with_name("agy"))
         gate = host / ".agentroom-remote/gate.py"
@@ -394,6 +404,12 @@ if sys.argv[-1] == "status" and omit.exists():
 else:
     os.execv(sys.executable, command)
 """)
+
+    def send_remote(self, pid, agent, text):
+        info = self.api(f"agents/refresh?pid={pid}", {})["agents"][agent]["approval"]
+        self.assertEqual(info["mode"], "ssh_interactive", info)
+        return self.api(f"projects/{pid}/send", dict(agent=agent, text=text, expected_recipient=agent,
+                        expected_approval=info["mode"], expected_remote_revision=info["remote_revision"]))
 
     def test_pair_real_gate_and_keep_projects_independent(self):
         target = "test@mini.example"
@@ -424,11 +440,11 @@ else:
         self.api("agents/codex/effort", {"host":"host", "model":"mini-test", "effort":"ultra"})
         with self.assertRaises(urllib.error.HTTPError):
             self.api("agents/codex/model", {"host":"host", "model":"laptop-test"})
-        self.api(f"projects/{remote['id']}/send", {"agent": "codex", "text": "where"})
+        self.send_remote(remote["id"], "codex", "where")
         self.assertEqual(self.wait_done(remote["id"])["text"], str(self.mini))
         argv = json.loads((self.mini.parent / ".local/bin/codex.turn-args").read_text())
-        self.assertIn("mini-test", argv)
-        self.assertIn('model_reasoning_effort="ultra"', argv)
+        self.assertEqual(argv["thread"]["model"], "mini-test")
+        self.assertEqual(argv["turn"]["effort"], "ultra")
         self.assertEqual(self.api("agents")["agents"]["codex"]["model"], "laptop-test")
         self.send(remote["id"], "where")
         self.assertEqual(self.wait_done(remote["id"])["text"], str(self.mini))
@@ -474,15 +490,9 @@ else:
         for host, path in [("local", self.project), ("host", self.mini)]:
             pid = self.api("projects", {"host":host, "path":str(path)})["project"]["id"]
             if host == "host":
-                info = self.api(f"agents/refresh?pid={pid}", {})["agents"]["claude"]["approval"]
-                self.api(f"projects/{pid}/send", dict(agent="claude", text="RELAY_TEST", expected_recipient="claude",
-                         expected_approval="ssh_interactive", expected_remote_revision=info["remote_revision"]))
-                self.assertIn("暫不支援自動交接", self.wait_done(pid)["error"])
-                log = self.api(f"projects/{pid}/messages")["messages"]
-                self.assertEqual([m["role"] for m in log], ["user", "agent"])
-                self.assertNotIn("--mcp-config", json.loads((path.parent / ".local/bin/claude.turn-args").read_text()))
-                continue
-            sent = self.api(f"projects/{pid}/send", {"agent":"claude", "text":"HANDOFF_TEST"})
+                sent = self.send_remote(pid, "claude", "HANDOFF_TEST")
+            else:
+                sent = self.api(f"projects/{pid}/send", {"agent":"claude", "text":"HANDOFF_TEST"})
             self.assertEqual(self.wait_done(pid)["text"], "Claude reviewed the result")
             log = self.api(f"projects/{pid}/messages")["messages"]
             self.assertEqual([m["role"] for m in log], ["user","agent","agent","agent"])
@@ -1153,7 +1163,7 @@ for line in sys.stdin:
             return self.api("projects", {"host":"host", "path":str(self.mini)})["project"]["id"]
         connect(first)
         pid = add()
-        self.api(f"projects/{pid}/send", {"agent":"codex", "text":"where"})
+        self.send_remote(pid, "codex", "where")
         self.assertEqual(self.wait_done(pid)["text"], str(self.mini))
         history = self.api(f"projects/{pid}/messages")["messages"]
         authorized = self.mini.parent / ".ssh/authorized_keys"
@@ -1181,7 +1191,7 @@ for line in sys.stdin:
         disconnect(second)
         connect(first)
         self.assertEqual(add(), pid)
-        self.api(f"projects/{pid}/send", {"agent":"codex", "text":"resume"})
+        self.send_remote(pid, "codex", "resume")
         self.assertEqual(self.wait_done(pid)["text"], "continued")
 
     def test_add_existing_keeps_unmarked_room_and_history(self):

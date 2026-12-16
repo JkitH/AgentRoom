@@ -16,6 +16,7 @@ import test_project_locations as locations
 sys.path.insert(0, str(locations.ROOT / "server"))
 import ssh_approvals
 import ssh_protocol
+from approvals import RunApprovals
 
 
 class ProtocolTests(unittest.TestCase):
@@ -26,7 +27,7 @@ class ProtocolTests(unittest.TestCase):
         self.link = ssh_protocol.Link(reader, self.writer, "run", "nonce")
 
     def test_split_frame_and_replayed_sequence(self):
-        frame = b'[1,"run","nonce",1,"ping",{}]\n'
+        frame = (json.dumps([ssh_protocol.VERSION, "run", "nonce", 1, "ping", {}]) + "\n").encode()
         os.write(self.writer, frame[:8])
         self.assertIsNone(self.link.poll())
         os.write(self.writer, frame[8:] + frame)
@@ -41,15 +42,34 @@ class ProtocolTests(unittest.TestCase):
         self.link.last_in -= 100
         with self.assertRaises(TimeoutError):
             self.link.heartbeat()
-        for version in (None, True, "1", 2):
+        for version in (None, True, "2", 1, 3):
             self.assertFalse(ssh_approvals.supported(dict(version=version, account="demo", binding="a" * 32)))
 
     def test_wrong_channel_and_duplicate_fields_fail_closed(self):
-        for frame in (b'[1,"run","other",1,"ping",{}]\n', b'[1,"wrong","nonce",2,"ping",{}]\n',
-                      b'[1,"run","nonce",3,"decision",{"key":"a","key":"b"}]\n'):
-            os.write(self.writer, frame)
+        for frame in (b'[%d,"run","other",1,"ping",{}]\n', b'[%d,"wrong","nonce",1,"ping",{}]\n',
+                      b'[%d,"run","nonce",1,"decision",{"key":"a","key":"b"}]\n'):
+            os.write(self.writer, frame % ssh_protocol.VERSION)
             with self.assertRaises(ssh_protocol.ProtocolError):
                 self.link.poll()
+
+    def test_codex_rejects_mismatched_and_broadened_native_offers(self):
+        inbox = RunApprovals("project", "run", "codex", "codex", "/workspace",
+                             ("deny", "allow_once", "allow_run", "allow_permissions"), lambda *_: None)
+        ids = dict(threadId="thread", turnId="turn", itemId="id", requestId=1)
+        frame = dict(key="k", name="item/commandExecution/requestApproval", operation="network",
+                     args={"networkApprovalContext": {"host": "localhost", "protocol": "http"}},
+                     scope="destination", decisions=["deny", "allow_once"], native=ids, description="", revised=False)
+        req = {"session": "thread", "cwd": "/workspace"}
+        requests = {}
+        ssh_approvals.codex_request(inbox, frame, req, requests, set())
+        for change in (dict(native=ids), dict(native=dict(ids, threadId="other", requestId=2)),
+                       dict(native=dict(ids, turnId="stale", requestId=2)), dict(scope="turn"),
+                       dict(decisions=["deny", "allow_once", "allow_run"]), dict(operation="bash")):
+            bad = dict(frame, native=dict(ids, requestId=2))
+            bad.update(change)
+            with self.assertRaises(ssh_protocol.ProtocolError):
+                ssh_approvals.codex_request(inbox, bad, req, requests.copy(), set())
+        self.assertEqual(len(inbox.records), 1)
 
 
 class RemoteService(locations.ProjectService):
@@ -99,6 +119,126 @@ class RemoteService(locations.ProjectService):
             self.api(url, body)
         self.assertIn(exc.exception.code, codes)
         return json.load(exc.exception)["error"]
+
+
+class RemoteCodex(RemoteService):
+    def setUp(self):
+        super().setUp()
+        self.codex = self.api("agents?pid=" + self.pid)["agents"]["codex"]["approval"]
+        self.assertEqual(self.codex["mode"], "ssh_interactive")
+        self.assertNotEqual(self.info["remote_revision"], self.codex["remote_revision"])
+        self.send = dict(self.body, agent="codex", expected_recipient="codex",
+                         expected_remote_revision=self.codex["remote_revision"])
+
+    def start_codex(self, mode):
+        (self.mini / "d2-mode").write_text(mode)
+        self.api(self.base + "send", self.send)
+
+    def test_grant_excludes_network_permissions_and_next_turn(self):
+        self.start_codex("mixed")
+        first, = self.cards()
+        self.assertEqual(first["native"]["approvalId"], "a")
+        self.assertEqual(first["remote_target"], self.target)
+        self.assertEqual(first["cwd"], str(self.mini))
+        self.assertFalse((self.mini / "first").exists())
+        self.decide(first, "allow_run")
+        net, = self.cards()
+        self.assertEqual(net["operation_type"], "network")
+        self.assertEqual(net["scope"], "destination")
+        self.assertNotIn("allow_run", net["supported_decisions"])
+        self.refused(self.route(net), {"decision": "allow_run"}, (400,))
+        self.decide(net, "deny")
+        profile, = self.cards()
+        self.assertEqual(profile["scope"], "turn")
+        self.assertEqual(profile["supported_decisions"], ["deny", "allow_permissions"])
+        self.decide(profile, "allow_permissions")
+        msg = self.wait_done(self.pid)
+        self.assertNotIn("error", msg)
+        self.assertEqual([a["status"] for a in msg["approvals"]],
+                         ["allowed", "cancelled", "allowed", "denied", "allowed"])
+        self.assertTrue(all((self.mini / f).exists() for f in ("first", "second")))
+        self.assertFalse((self.mini / "withdrawn").exists())
+        self.assertFalse(any("tool_input" in a for a in msg["approvals"]))
+        (self.mini / "first").unlink()
+        self.start_codex("single")
+        card, = self.cards()
+        self.decide(card, "deny")
+        self.assertEqual(self.wait_done(self.pid)["approvals"][0]["status"], "denied")
+        self.assertFalse((self.mini / "first").exists())
+
+    def test_changed_patch_revokes_previous_card(self):
+        self.start_codex("patch_update")
+        old, = self.cards()
+        self.assertEqual(old["tool_input"]["changes"][0]["diff"], "+before")
+        (self.mini / "release").touch()
+        for _ in range(100):
+            new, = self.cards()
+            if old["approval_id"] != new["approval_id"]:
+                break
+            time.sleep(.05)
+        self.assertEqual(new["tool_input"]["changes"][0]["diff"], "+after")
+        self.refused(self.route(old), {"decision": "allow_once"})
+        self.decide(new, "allow_once")
+        msg = self.wait_done(self.pid)
+        self.assertEqual(msg["approvals"][0]["status"], "cancelled")
+        self.assertEqual(msg["approvals"][1]["tool_outcome"], "completed")
+        self.assertTrue((self.mini / "after").exists())
+
+    def test_old_clients_stale_agent_and_incompatible_cli_do_not_execute(self):
+        self.refused(self.base + "send", {"agent": "codex", "text": "old"})
+        self.refused(self.base + "send", dict(self.send, expected_remote_revision=self.info["remote_revision"]))
+        self.peer.with_name("codex").write_text('#!/bin/sh\nexit 0\n')
+        self.assertIn("重新配對", self.refused(self.base + "send", self.send))
+        agent = self.api("agents/refresh?pid=" + self.pid, {})["agents"]["codex"]
+        self.assertEqual(agent["approval"]["mode"], "ssh_unavailable")
+        self.assertEqual(self.api(self.base + "messages")["messages"], [])
+        self.assertFalse(self.peer.with_name("codex.turn-args").exists())
+
+    def test_stop_cancels_and_wrong_turn_fails_closed(self):
+        self.start_codex("stop")
+        card, = self.cards()
+        self.api(self.base + "stop", {"run_id": card["run_id"]})
+        self.assertTrue(self.wait_done(self.pid)["stopped"])
+        self.refused(self.route(card), {"decision": "allow_once"}, (404, 409))
+        self.start_codex("wrong_turn")
+        msg = self.wait_done(self.pid)
+        self.assertIn("error", msg)
+        self.assertFalse(msg["approvals"])
+        self.assertFalse((self.mini / "never").exists())
+
+    def test_handoff_has_three_separate_inboxes(self):
+        shutil.copyfile(self.cli, self.peer)
+        self.api(self.base + "send", dict(self.body, text="HANDOFF_TEST SSH_APPROVAL_CHAIN"))
+        steps = []
+        for agent, decision in [("claude", "allow_run"), ("codex", "allow_run"), ("claude", "deny")]:
+            card, = self.cards()
+            self.assertEqual(card["agent"], agent)
+            self.assertEqual(card["remote_target"], self.target)
+            self.assertEqual(card["remote_binding"], self.info["capability"]["binding"])
+            if steps:
+                self.refused(self.route(steps[-1]), {"decision": "allow_once"}, (404, 409))
+            steps.append(card)
+            self.decide(card, decision)
+        self.assertEqual(self.wait_done(self.pid)["text"], "Claude reviewed the result")
+        self.assertEqual(len({s["request_id"] for s in steps}), 1)
+        self.assertEqual(len({s["run_id"] for s in steps}), 3)
+        self.assertEqual([s.get("handoff_from") for s in steps], [None, "Claude", "Codex"])
+
+    def test_handoff_to_unsupported_agent_is_blocked(self):
+        shutil.copyfile(self.cli, self.peer)
+        self.api(self.base + "send", dict(self.body, text="RELAY_TEST"))
+        self.assertIn("SSH 交接僅支援", self.wait_done(self.pid)["error"])
+        self.assertEqual(len(self.api(self.base + "messages")["messages"]), 2)
+
+    def test_codex_disappears_during_delegation(self):
+        shutil.copyfile(self.cli, self.peer)
+        self.api(self.base + "send", dict(self.body, text="HANDOFF_TEST SSH_APPROVAL_CHAIN"))
+        card, = self.cards()
+        self.peer.with_name("codex").write_text("#!/bin/sh\nexit 0\n")
+        self.decide(card, "allow_once")
+        self.assertIn("變更", self.wait_done(self.pid)["error"])
+        self.assertFalse(self.peer.with_name("codex.turn-args").exists())
+        self.assertNotIn("review", [m.get("phase") for m in self.api(self.base + "messages")["messages"]])
 
 
 class RemoteApprovals(RemoteService):

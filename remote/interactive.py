@@ -1,5 +1,6 @@
 """Host side of an interactive run. The laptop owns all user decisions."""
 from concurrent.futures import Future
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import pwd
@@ -11,6 +12,7 @@ import time
 import uuid
 
 import claude_stdio
+import codex_stdio
 from project_folders import project_dir
 from ssh_protocol import DECISION_SECONDS, Link, VERSION, require
 
@@ -21,10 +23,19 @@ def capability(base):
     return {"version": VERSION, "binding": stamp, "account": pwd.getpwuid(os.geteuid()).pw_name}
 
 
+@dataclass
+class Pending:
+    future: Future
+    deadline: float
+    operation: str
+    allowed: set
+
+
 class RemoteInbox:
     """Bridge validated native requests. Never forward user-supplied updatedInput."""
 
-    def __init__(self, link, current):
+    def __init__(self, link, current, cwd):
+        self.context = {"cwd": cwd}
         self.link = link
         self.current = current
         self.lock = threading.RLock()
@@ -34,18 +45,25 @@ class RemoteInbox:
         self.delivered_keys = set()
         self.withdrawn = set()
 
-    def request(self, name, op, args, description):
+    def request(self, name, op, args, description, *, decisions=None, scope=None, native=None,
+                require_confirmation=False):
         require(self.current() and len(self.pending) < 64)
         key = uuid.uuid4().hex
         future = Future()
-        self.pending[key] = future, time.monotonic() + DECISION_SECONDS
-        self.link.send("request", key=key, name=name, operation=op, args=args, description=description)
+        options = {}
+        if native:
+            options.update(decisions=decisions, scope=scope, native=native, revised=require_confirmation)
+        allowed = set(decisions or ("deny", "allow_once")) - {"allow_run"}
+        self.pending[key] = Pending(future, time.monotonic() + DECISION_SECONDS, op, allowed)
+        self.link.send("request", key=key, name=name, operation=op, args=args, description=description, **options)
         return key, future
 
     def delivered(self, key):
-        del self.pending[key]
+        pending = self.pending.pop(key)
         self.delivered_keys.add(key)
         self.link.send("delivered", key=key)
+        return {"approval_id": key, "operation_type": pending.operation,
+                "status": "denied" if pending.future.result() == "deny" else "allowed"}
 
     def tool_finished(self, key, outcome):
         if key in self.delivered_keys:
@@ -53,7 +71,7 @@ class RemoteInbox:
             self.link.send("outcome", key=key, outcome=outcome)
 
     def cancel(self, key):
-        future, _ = self.pending.pop(key)
+        future = self.pending.pop(key).future
         if not future.done():
             self.withdrawn.add(key)
             future.cancel()
@@ -65,7 +83,7 @@ class RemoteInbox:
         try:
             self.link.heartbeat()
             if self.pending:
-                self.expired = any(time.monotonic() >= end for _, end in self.pending.values())
+                self.expired = any(time.monotonic() >= pending.deadline for pending in self.pending.values())
                 require(not self.expired and self.current())
             for _ in range(64):
                 packet = self.link.poll()
@@ -79,20 +97,41 @@ class RemoteInbox:
                     break
                 require(kind == "decision" and set(body) == {"key", "decision"})
                 key, decision = body["key"], body["decision"]
-                require(isinstance(key, str) and decision in ("allow_once", "deny"))
+                require(isinstance(key, str) and decision in ("allow_once", "allow_permissions", "deny"))
                 if key in self.withdrawn:
                     self.withdrawn.remove(key)  # a decision crossed the native withdrawal
                     continue
-                require(key in self.pending and not self.pending[key][0].done())
-                self.pending[key][0].set_result(decision)
+                pending = self.pending.get(key)
+                require(pending and not pending.future.done() and decision in pending.allowed)
+                pending.future.set_result(decision)
         except (EOFError, OSError, ValueError, TypeError, RecursionError):
             self.closed = True
         return self.closed
 
     def close(self, status):
         self.closed = True
-        for future, _ in self.pending.values():
-            future.cancel()
+        for pending in self.pending.values():
+            pending.future.cancel()
+
+
+class CodexResult:
+    """Only send display events and the validated final response, never raw RPC frames."""
+    completed = activity = need_sep = False
+    error = session_id = model = None
+    text = handoff_text = ""
+
+    def __init__(self, link):
+        self.link = link
+
+    def text_delta(self, delta):
+        if delta:
+            self.link.send("codex_text", delta=delta, separate=self.need_sep)
+            self.text = delta  # Channel only checks whether text was already emitted.
+            self.need_sep = False
+
+    def tool(self, name, detail="", error=False):
+        self.link.send("codex_tool", name=name, error=error)
+        self.need_sep = True
 
 
 def run(req, argv, env, cwd, base, max_prompt):
@@ -108,14 +147,14 @@ def run(req, argv, env, cwd, base, max_prompt):
                 and os.path.samestat(folder, os.stat(cwd)))
 
     link = Link(0, 1, req["run_id"], channel)
-    inbox = RemoteInbox(link, current)
+    inbox = RemoteInbox(link, current, cwd)
 
     def terminate(*_):
         inbox.closed = True
 
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, terminate)
-    link.send("hello", agent="claude", capability=info, cwd=cwd)
+    link.send("hello", agent=req["agent"], capability=info, cwd=cwd)
     packet = None
     while not packet and not inbox.closed:
         link.heartbeat()
@@ -137,10 +176,19 @@ def run(req, argv, env, cwd, base, max_prompt):
     result = Result()
     try:
         pidfile.write_text(str(proc.pid))
-        claude_stdio.run(proc, prompt, inbox, result, forward, 120, inbox.pump, [], None)
-        if proc.returncode or result.error or inbox.pending:
+        if req["agent"] == "codex":
+            result = CodexResult(link)
+            codex_stdio.run(proc, prompt, inbox, result, None, 120, inbox.pump, [], None,
+                            session=req["session"], model=req["model"], effort=req.get("effort"))
+            if not result.completed:
+                result.error = result.error or "interrupted"
+        else:
+            claude_stdio.run(proc, prompt, inbox, result, forward, 120, inbox.pump, [], None)
+        if proc.returncode or result.error or inbox.pending or not current():
             link.send("error", reason="timeout" if inbox.expired else "interrupted")
             return 1
+        if req["agent"] == "codex":
+            link.send("codex_done", thread=result.session_id, model=result.model, answer=result.handoff_text)
         link.send("end")
         return 0
     finally:

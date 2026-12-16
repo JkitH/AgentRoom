@@ -635,12 +635,21 @@ def operation_error(cfg, project, key, operation, profile=None):
     return None
 
 
-def ssh_claude_capability(project, host, enabled=True):
-    status = STATUS.get("claude", {}).get("host") or {}
+def ssh_probe(project, agent):
+    # Call outside LOCK. Never allow another transport to take over after failure.
+    try:
+        info = json.loads(gate_call("approval-probe", {"agent": agent}, timeout=25, project=project))
+    except (GateError, ValueError, OSError):
+        return None
+    return info if ssh_approvals.supported(info) else None
+
+
+def ssh_capability(agent, project, host, enabled=True):
+    status = STATUS.get(agent, {}).get("host") or {}
     info = status.get("ssh_approval") if status.get("state") == "ok" else None
     target = host.get("remote") if host else None
-    revision = ssh_approvals.revision(project, target, info, HOST_GENERATION)
-    cap = approval_capabilities("claude", remote=True, enabled=enabled, ssh_interactive=bool(revision))
+    revision = ssh_approvals.revision(agent, project, target, info, HOST_GENERATION)
+    cap = approval_capabilities(agent, remote=True, enabled=enabled, ssh_interactive=bool(revision))
     if not revision:
         cap["mode"] = "ssh_unavailable"
     return dict(cap, remote_revision=revision, target=target, capability=info)
@@ -693,8 +702,8 @@ def agents_payload(project=None, *, include_operations=True) -> dict:
         remote = is_host(project or {}) or (key == "hermes" and bool(hermes_remote(cfg, project)))
         item["approval"] = approval_capabilities(key, remote=remote, enabled=item.get("enabled", True),
                                                  hermes_gateway=bool(native) and not remote)
-        if key == "claude" and remote:
-            item["approval"] = ssh_claude_capability(project, hermes_remote(cfg, project), item.get("enabled", True))
+        if key in ("claude", "codex") and remote:
+            item["approval"] = ssh_capability(key, project, hermes_remote(cfg, project), item.get("enabled", True))
     return {"order": list(out), "agents": out, "custom_agent_errors": errors + invalid,
             "operations": operations, "project_id": (project or {}).get("id"),
             "hermes_instances": [{**item, **identity("instance:" + item["id"]),
@@ -956,9 +965,9 @@ def host_status(force: bool = False) -> dict:
         out[a].update({flag: v.get(flag) is True for flag in GATE_FLAGS.values()})
         if a == "claude":
             out[a]["can_delegate"] = v.get("can_delegate") is True
+        if a in ("claude", "codex"):
             if ssh_approvals.supported(v.get("ssh_approval")):
                 out[a]["ssh_approval"] = v["ssh_approval"]
-        if a in ("claude", "codex"):
             out[a].update({k: v[k] for k in ("model_list", "effort_levels", "supports_ultracode") if k in v})
             if a == "codex" and v.get("state") == "ok" and "model_list" not in v:
                 out[a]["hint"] = "請在遠端資料夾選擇器按「重新配對」，更新主機的模型清單功能。"
@@ -1626,8 +1635,8 @@ class Turn:
             ac = self.cfg["agents"][agent]
             ac.update(reasoning_controls(agent, ac, self.host))
         self.remote = hermes_remote(self.cfg, project) if not instance and (agent == "hermes" or self.host) else None
-        if self.host and agent == "claude":
-            self.ssh_capability = ssh_claude_capability(project, self.remote)
+        if self.host and agent in ("claude", "codex"):
+            self.ssh_capability = ssh_capability(agent, project, self.remote)
         if agent == "hermes" and not instance and not self.remote and not self.host:
             self.identity = {"instance_name": "Hermes · 原生"}
         self.profile = hermes_profile(project, self.cfg) if agent == "hermes" and not instance else ""
@@ -1667,7 +1676,7 @@ class Turn:
 
     @property
     def controlled(self):
-        return self.host and self.agent == "claude" and not self.parallel
+        return self.host and self.agent in ("claude", "codex") and not self.parallel
 
     def approval(self):
         if self.controlled:
@@ -1957,9 +1966,16 @@ class Turn:
                 if not self.ssh_capability["enabled"]:
                     acc.error = ssh_approvals.UNAVAILABLE
                     return acc, session, []
-                req.update(channel=uuid.uuid4().hex, capability=self.ssh_capability["capability"])
-            elif self.agent == "claude":
-                req["allow_handoff"] = not self.phase and not self.parallel and self.hops < self.limit
+                info = self.ssh_capability["capability"]
+                if self.phase and ssh_probe(self.project, self.agent) != info:
+                    acc.error = ssh_approvals.CHANGED
+                    return acc, session, []
+                req.update(channel=uuid.uuid4().hex, capability=info)
+                if self.agent == "claude":
+                    receiver = ssh_capability("codex", self.project, self.remote)
+                    req["allow_handoff"] = (not self.phase and self.hops < self.limit
+                                            and cfg["agents"]["codex"].get("enabled", True)
+                                            and receiver["capability"] == info)
             if self.agent == "claude" and isinstance(ac.get("ultracode"), bool):
                 req["ultracode"] = ac["ultracode"]
             if self.agent == "hermes":
@@ -2103,7 +2119,7 @@ class Turn:
             raw_log.write("ARGV " + json.dumps(argv[:-1] if stdin_text is None else argv, ensure_ascii=False) + "\n")
         if driver:
             options = {"request": driver_request} if driver_request else {}
-            if self.agent in ("codex", "gemini"):
+            if not self.controlled and self.agent in ("codex", "gemini"):
                 ac = cfg["agents"][self.agent]
                 options.update(session=session, model=ac.get("model"), effort=ac.get("effort"))
             driver(proc, prompt, self.approvals, acc, ADAPTERS[self.agent][1],
@@ -2309,7 +2325,14 @@ class Turn:
             msg.update(self.identity)
             following = self.followup(msg, acc)
             if following and (self.controlled or following.controlled):
-                msg["error"], following = "遠端 Claude 暫不支援自動交接，請確認核准方式後另行送出。", None
+                # A handoff gets its own inbox, and must stay on the original pairing.
+                if not (self.controlled and following.controlled and following.approval()["enabled"]):
+                    msg["error"], following = "SSH 交接僅支援已啟用遠端核准的 Claude 與 Codex。", None
+                elif (self.approval()["capability"] != following.approval()["capability"]
+                      or self.approval()["target"] != following.approval()["target"]
+                      or ssh_capability(self.agent, self.project, following.remote)["remote_revision"]
+                      != self.approval()["remote_revision"]):
+                    msg["error"], following = ssh_approvals.CHANGED, None
             if following:
                 if self.hops >= self.limit:
                     msg["limit_reached"], following = True, None
@@ -2572,7 +2595,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             if turn.controlled:
                 if not turn.approval()["enabled"]:
                     return None, ssh_approvals.UNAVAILABLE
-                if (expected_approval != "ssh_interactive" or expected_recipient != "claude"
+                if (expected_approval != "ssh_interactive" or expected_recipient != turn.agent
                         or expected_remote_revision != turn.approval()["remote_revision"]):
                     return None, ssh_approvals.CHANGED
             elif expected_remote_revision is not None:
@@ -3207,7 +3230,7 @@ class Handler(BaseHTTPRequestHandler):
                             current = find_project(pid)
                             host = hermes_remote(load_config(), current)
                             if (not current or not is_host(current)
-                                    or ssh_claude_capability(current, host)["remote_revision"] != turn.approval()["remote_revision"]):
+                                    or ssh_capability(turn.agent, current, host)["remote_revision"] != turn.approval()["remote_revision"]):
                                 turn.stop()
                                 raise DecisionError(ssh_approvals.CHANGED)
                         turn.approvals.decide(rest[3], body["decision"])
@@ -3288,12 +3311,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not is_host(pr) and not os.path.isdir(pr["path"]):
                     return self.send_json({"error": "專案資料夾不見了"}, 400)
                 if is_host(pr) and not analysis and b.get("expected_approval") == "ssh_interactive":
-                    # Never hold the room lock while waiting for a network probe.
-                    try:
-                        probe = json.loads(gate_call("approval-probe", timeout=15, project=pr))
-                    except (GateError, ValueError, OSError):
-                        probe = None
-                    if not ssh_approvals.supported(probe) or probe != (STATUS.get("claude", {}).get("host") or {}).get("ssh_approval"):
+                    if agent not in ("claude", "codex"):
+                        return self.send_json({"error": ssh_approvals.CHANGED}, 409)
+                    probe = ssh_probe(pr, agent)
+                    if not probe or probe != (STATUS.get(agent, {}).get("host") or {}).get("ssh_approval"):
                         host_status(force=True)
                         return self.send_json({"error": ssh_approvals.CHANGED if probe else ssh_approvals.UNAVAILABLE}, 409)
                 msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), analysis,
@@ -3429,7 +3450,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "沒有這個專案"}, 404)
             if method == "POST":
                 if not policy_local(project):
-                    return self.send_json({"error": "SSH 專案尚未支援聊天室核准。"}, 403)
+                    return self.send_json({"error": "SSH 專案不適用本機自動放行。"}, 403)
                 old = project_policy(project)
                 if body["expected_revision"] != old["revision"]:
                     return self.send_json({"error": "專案權限已變更，請重新檢查設定。"}, 409)

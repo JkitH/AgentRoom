@@ -63,7 +63,7 @@ Claude 需要權限時，聊天室會顯示指令、目標檔案或工具參數�
 
 若 `config.json` 有 JSON 語法錯誤，AgentRoom 會保留原檔，並在側欄顯示出錯的行與欄。修正該處後再開啟設定。若 CLI 在對話中執行失敗，聊天室會在回覆下方顯示原因，以及 CLI 寫到 stderr 的診斷資訊。即使背景子程序仍開著輸出管線，也能繼續送出下一則訊息。
 
-## 在本機讓 Claude 派工給 Codex
+## 讓 Claude 派工給 Codex
 
 先確認專案所在的 Mac 已登入 Claude Code 和 Codex。在輸入框下方選 **Claude**，用一則訊息交代工作，例如：
 
@@ -89,7 +89,7 @@ Claude、Codex、Antigravity 和已綁定的 Hermes 都能接手工作。每則�
 
 回到筆電選取 Mac mini 上的資料夾，就能讓 agent 在 mini 上執行並修改檔案。只有筆電需要開著 AgentRoom.app。若 Mac mini 先前已經配對，請在遠端資料夾選擇器按「重新配對」更新門衛。門衛或 CLI 不支援核准時，系統會保留草稿並阻止送出 Claude 單人任務。
 
-**SSH · 遠端逐筆核准**適用於 Claude Code 單人對話。請先核對 SSH 目標、執行帳號、遠端目錄和工具參數。「這次都允許」只涵蓋本輪符合條件的 Read、Write、Edit 和 Bash。MCP 等其他工具仍需個別決定。CLI 已允許的操作可能不會詢問。連線中斷時，請先檢查遠端檔案再決定是否重送。遠端 Claude 自動交接暫停，待 Codex 核准通道接入。[D8.1 隔離測試與待驗收項目](docs/D8-acceptance.zh-TW.md)
+**SSH · 遠端逐筆核准**適用於 Claude Code 和 Codex 的單人對話及兩者之間的交接。既有主機請重新配對以更新到 v2 門衛。請先核對 SSH 目標、執行帳號、遠端目錄和工具參數。交接與交回驗收時各自重新核准。「這次都允許」不涵蓋 Claude 的 MCP 工具、Codex 的指定網路連線與額外權限。CLI 已允許的操作可能不會詢問。連線中斷時，請先檢查遠端檔案再決定是否重送。[SSH 隔離測試與待驗收項目](docs/D8-acceptance.zh-TW.md)
 
 ## 管理 agent
 
