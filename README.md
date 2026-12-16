@@ -9,7 +9,7 @@ Install AgentRoom on the Mac you work from. It serves the interface to its own w
 ## Start on one Mac
 
 1. **Install the app.** Download and unzip this repository, or open your existing checkout in Finder. Double-click the installer named [安裝 AgentRoom.command](安裝%20AgentRoom.command). If macOS prompts for Command Line Tools, click **Install** and leave the Terminal window open. AgentRoom opens when the build finishes. You can then close Terminal.
-2. **Add a folder.** Use the app window or open [AgentRoom in your browser](http://127.0.0.1:8790/). Click **加入專案資料夾** (Add project folder), choose **這台 Mac** (This Mac), then select your project directory. You can skip SSH entirely.
+2. **Add a folder.** Use the app window or open [AgentRoom in your browser](http://127.0.0.1:8790/). The first launch opens a small setup window that finds your agents, helps you sign in, and asks for a project folder. You can skip it and replay it from Settings. Later, click **加入資料夾** (Add folder), choose **這台 Mac** (This Mac), then select your project directory. You can skip SSH entirely.
 3. **Try a turn.** Pick an agent installed and signed in on this Mac. Send “Run `pwd` and show me the result.” The path in the streamed reply should match the folder you selected. Use **停止** (Stop) to interrupt a running turn.
 
 For daily use, launch AgentRoom from the Applications folder in your home directory. Closing its window keeps the browser session available. **⌘Q** stops the service. Open the app again and select the same project to return to its conversation.
@@ -34,10 +34,10 @@ In local group runs, **approve each writer separately** from the pending list ab
 
 **Custom CLIs cannot request approval in chat.** Both text and JSONL carry output only. A CLI can run commands or modify files under its own settings. Review the executable, arguments and working directory before testing. A temporary directory changes the starting location and leaves the CLI's file access unchanged.
 
-1. Open **設定 → 自訂 Agent → ＋ 新增 Agent** on the Mac running AgentRoom. Enter a display name and `python3` as the executable. Click **檢查** to see the executable AgentRoom found.
+1. Open **設定 → 自己加的夥伴 → 加一位** (Settings → Companions you added → Add one) on the Mac running AgentRoom. Enter a display name and `python3` as the executable. Click **檢查** to see the executable AgentRoom found.
 2. Add two separate arguments, `-u` and the full path to [demo_text.py](examples/custom_agents/demo_text.py). Paste the path as one argument, including any spaces. Choose **純文字（text）**. For a JSON event agent, use [demo_events.py](examples/custom_agents/demo_events.py) and **JSON 事件流（jsonl）**.
-3. Open **測試執行**, enter a message and choose a temporary folder or a local project. Review the command and working directory before running your CLI. The demo prints its first chunk immediately, waits two seconds, then echoes your message. You can stop and retry before saving. A test in a project can work with its files. Test output stays out of chat history.
-4. Click **儲存 Agent**, return to a project added through **這台 Mac**, and select your CLI under the message box. Each turn passes the arguments directly and sends the message to stdin as UTF-8. Custom CLIs run individually in local projects.
+3. Open **試跑** (Try it), enter a message and choose a temporary folder or a local project. Review the command and working directory before running your CLI. The demo prints its first chunk immediately, waits two seconds, then echoes your message. You can stop and retry before saving. A test in a project can work with its files. Test output stays out of chat history.
+4. Click **儲存** (Save), return to a project added through **這台 Mac**, and select your CLI under the message box. Each turn passes the arguments directly and sends the message to stdin as UTF-8. Custom CLIs run individually in local projects.
 5. Use the same settings list to edit, disable, re-enable or remove an agent. Changes apply immediately. Disabling an agent blocks new chats and test runs until you save it as enabled again. An active turn finishes with its original settings. Removing an entry keeps the CLI, scripts and past messages with their original names.
 
 AgentRoom stores these entries in `custom_agents` in `~/Library/Application Support/AgentRoom/config.json`. Existing entries appear in the editor. An omitted `enabled` field means `true`. AgentRoom generates a fixed ID for each new entry. SSH projects, group analysis, worktrees and automatic handoffs use the built-in agents.
@@ -59,9 +59,9 @@ The thread shows Claude’s assignment, Codex’s result, and Claude’s review 
 
 ## Compare replies and review changes
 
-Choose **多人唯讀分析** to ask any two to four of Claude, Codex, Antigravity and Hermes the same question. Each reply streams independently, has its own Stop button, and reconnects after a refresh.
+Choose **大家一起看** (Everyone looks) to ask any two to four of Claude, Codex, Antigravity and Hermes the same question. Each reply streams independently, has its own Stop button, and reconnects after a refresh.
 
-Choose **獨立改檔** and select two to four of Claude, Codex, Antigravity and Hermes. Each starts in a separate Git worktree at the same commit. Open a file in a review card to see its diff, then merge that version or discard it with a recoverable backup. If a merge conflicts, you can ask an available agent to prepare a resolution for review in a fresh worktree. The project stays at its current version until you approve a merge.
+Choose **各做一版** (Each makes a version) and select two to four of Claude, Codex, Antigravity and Hermes. Each starts in a separate Git worktree at the same commit. Each review card opens on the first changed file. Read what changed, then use that version or put it aside with a recoverable backup. If a merge conflicts, you can ask an available agent to prepare a resolution for review in a fresh worktree. The project stays at its current version until you approve a merge.
 
 An agent can hand work to Claude, Codex, Antigravity or a bound Hermes instance. Each user message allows three handoffs by default, including returns for review. Adjust the limit in Settings or stop the entire chain from the conversation.
 
@@ -70,7 +70,7 @@ An agent can hand work to Claude, Codex, Antigravity or a bound Hermes instance.
 | Where | First-time setup |
 | --- | --- |
 | Mac mini | Enable **System Settings → General → Sharing → Remote Login** for your account. Install the agent CLI you want to use there. The mini needs to be reachable from the laptop over your LAN or Tailscale. |
-| Laptop, in AgentRoom | Click **加入專案資料夾 → 遠端主機（SSH）**. Enter the mini’s account and address, such as `alex@mac-mini.local`, then click **連線並設定** (Connect and set up). |
+| Laptop, in AgentRoom | Click **加入資料夾 → 另一台電腦** (Add folder → Another computer). Enter the mini’s account and address, such as `alex@mac-mini.local`, then click **連線並設定** (Connect and set up). |
 | Laptop, in Terminal | AgentRoom opens Terminal for you. Verify the host fingerprint and enter the mini’s login password if prompted. AgentRoom installs its SSH helper, sets up a dedicated key, and checks the connection. |
 
 Return to the folder picker and select a folder on the mini. The agents run there and edit those files. Only the laptop runs AgentRoom.app. If the mini was paired with an older version, click **重新配對** (Pair again) in the remote folder picker to update the helper for automatic handoffs.
@@ -79,21 +79,23 @@ Return to the folder picker and select a folder on the mini. The agents run ther
 
 | Agent | What you can change in AgentRoom |
 | --- | --- |
-| Claude Code and Codex | Hover the agent in the sidebar to choose a model and a supported reasoning effort. The next message uses your selection. |
+| Claude Code and Codex | Hover the agent above the message box to choose a model and a supported reasoning effort. The next message uses your selection. |
 | Antigravity | Choose a Gemini model offered by Google’s `agy` CLI. AgentRoom needs the CLI even if the Antigravity desktop app is installed. |
-| Hermes | Select a native installation or a Docker instance. Give each a nickname and address it with `@nickname`. Change its model in Hermes, then return to AgentRoom or click **重新檢查** (Recheck) to see the new model. |
+| Hermes | Select a native installation or a Docker instance. Give each a nickname and address it with `@nickname`. Change its model in Hermes, then return to AgentRoom or click **重新檢查夥伴** (Recheck) in Settings to see the new model. |
 
-- **Status at a glance.** Each sidebar row shows only a status light: green when the agent is ready, yellow while it is being checked, red when it is not installed, signed out, or unreachable, and a short word saying why. Hover a row for quick model and reasoning controls, or for the Hermes profile of the current project.
-- **Settings page.** Click the gear at the bottom of the sidebar for a full page with a plain-language explanation for every option: turn each agent on or off (a turned-off agent disappears from the sidebar and cannot receive messages), set the model, reasoning effort and CLI path per machine, nickname or unbind Hermes instances, rename the two machines and manage SSH pairing, edit the `path_map` synced folders and `extra_hosts`, tune the no-output timeout, sync wait and hand-over size limits, and switch the interface language, preview auto-refresh and the raw-output debug log.
+- **Status at a glance.** The agents sit at the desk above the message box. The one you pick stands up, a busy one works on a laptop, one that needs your decision raises a hand, a signed-out one sleeps, and one that is not installed is a silhouette. Hover an agent for quick model and reasoning controls, or for the Hermes profile of the current project.
+- **Characters.** The first four agents have default characters. Pick another in Settings. Two agents can never share one.
+- **Light and dark.** Switch with the button at the bottom of the sidebar, or let AgentRoom follow the system in Settings.
+- **Settings page.** Click **設定** (Settings) at the bottom of the sidebar. Every option has a plain-language explanation: turn each agent on or off (a turned-off agent leaves the desk and cannot receive messages), set the model, reasoning effort and CLI path per machine, nickname or unbind Hermes instances, rename the two machines and manage SSH pairing, edit the `path_map` synced folders and `extra_hosts`, tune the no-output timeout, sync wait and hand-over size limits, and switch the interface language, preview auto-refresh and the raw-output debug log.
 - **Hermes on two machines.** A project marked as the laptop uses the laptop’s own Hermes, while a project on the Mac mini uses the mini’s. The settings page shows each machine’s Hermes status separately, so “not installed” on the laptop is not confused with a healthy Hermes on the mini.
 - **Multiple Hermes instances.** Start Docker Desktop and click **Recheck**. For an existing container, mount the project directory so Hermes can edit it. AgentRoom can also use an existing `hermes-data` volume with the official image. Each instance keeps its own agent session.
-- **Removing a Hermes instance.** Unbind it in the sidebar, then expand the unbound list. Choose **重新綁定** (Rebind) to use it again, or **永久刪除** (Delete permanently) to keep it out of AgentRoom after rescans and restarts. Its installation, Docker data, and past conversations are preserved.
+- **Removing a Hermes instance.** In **設定 → Hermes 的身分**, choose **請它離開** (Ask it to leave). Choose **請它回來** (Ask it back) to use it again, or **永久移除** (Remove permanently) to keep it out of AgentRoom after rescans and restarts. Its installation, Docker data, and past conversations are preserved.
 - **Disconnecting a Mac mini.** Disconnect the remote Mac from the project picker. Project history, the host’s SSH key authorization, and CLI sign-ins such as Claude Code and Codex are preserved.
 - **Execution permissions.** Codex uses a `workspace-write` sandbox. Local Claude Code, Codex and Antigravity chats surface permission requests in the room. Claude and Antigravity over SSH and the legacy Hermes CLI can run commands without individual approval. Native and Docker Hermes gateways use their instance’s approval settings. Choose projects you trust.
 
-![Hover a sidebar row to switch the model and reasoning effort](docs/images/sidebar-hover.png)
+![The desk: hover an agent to switch its model and reasoning effort](docs/images/sidebar-hover.png)
 
-![The settings page: per-agent switches, per-machine models, and Hermes status for each machine](docs/images/settings-agents.png)
+![Settings: per-agent switches, characters and models](docs/images/settings-agents.png)
 
 You can also paste screenshots, attach files, invoke installed skills with `/`, and preview project pages alongside the chat. For profile settings and host permissions, see the [detailed usage guide (Traditional Chinese)](docs/USAGE.zh-TW.md).
 

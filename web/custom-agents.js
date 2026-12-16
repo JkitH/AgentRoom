@@ -4,7 +4,7 @@ const customManager = (function manager() {
   const dialog = $("#cliEditor");
   const base = "/custom-agents";
   let data, loadError = "", generation = 0;
-  let original, testId, testing = false, saving = false, formSession = 0;
+  let original, chosenFace = "", testId, testing = false, saving = false, formSession = 0;
 
   async function refresh() {
     const request = ++generation;
@@ -25,9 +25,9 @@ const customManager = (function manager() {
     if (dialog.open) updateTestButton();
     const section = $("#sp-custom");
     if (!section) return;
-    section.innerHTML = `<div class="cli-section-head"><h2>自訂 Agent</h2>
-      <button id="cliAdd" class="sp-btn primary-soft" ${data ? "" : "disabled"}>＋ 新增 Agent</button></div>
-      <p class="sp-lead">連接這台 Mac 上已有的 CLI，在本機專案中單獨對話。</p>`;
+    section.innerHTML = `<div class="cli-section-head"><h2>自己加的夥伴</h2>
+      <button id="cliAdd" class="sp-btn primary-soft" ${data ? "" : "disabled"}>加一位</button></div>
+      <p class="sp-lead">這台 Mac 上能用指令叫出來的 AI，都可以請進來單獨對話。</p>`;
     if (!data) {
       section.insertAdjacentHTML("beforeend", `<div class="sp-card">${esc(loadError || "讀取設定中…")}</div>`);
       return;
@@ -50,21 +50,20 @@ const customManager = (function manager() {
       section.append(block);
     }
     if (!data.rows.length) {
-      section.insertAdjacentHTML("beforeend", `<div class="sp-card sp-empty">還沒有自訂 Agent。按「＋ 新增 Agent」，接入第一個 CLI。</div>`);
+      section.insertAdjacentHTML("beforeend", `<div class="sp-card sp-empty">還沒有自己加的夥伴。按「加一位」，請第一位進來。</div>`);
     }
     for (const row of data.rows) {
       const {agent, executable} = row;
       const card = document.createElement("div");
       card.className = "sp-card cli-card";
-      card.innerHTML = `<div class="sp-card-head"><div class="sp-agent-id"><i class="ag-dot ${executable.available ? "ok" : "bad"}"></i>
+      card.innerHTML = `<div class="sp-card-head"><div class="sp-agent-id"><span class="tiny">${portrait(agent.id, !agent.enabled ? "missing" : executable.available ? "ok" : "sleep")}</span>
         <div><h3 class="no-i18n">${esc(agent.name)}</h3><code>${esc(agent.command)}</code></div></div>
-        <label class="cli-toggle">${agent.enabled ? "已啟用" : "已停用"}
-        <span class="sp-switch"><input type="checkbox" aria-label="啟用 Agent" ${agent.enabled ? "checked" : ""}><span></span></span></label></div>
-        <div class="sp-inline"><span class="sp-tag">${agent.output === "text" ? "純文字" : "JSON 事件流"} · ${agent.output}</span>
-        <span class="cli-status ${executable.available ? "ok" : "err"}">${executable.available ? "執行檔可用" : esc(executable.hint)}</span>
-        <code>${esc(executable.path)}</code></div>
+        <label class="cli-toggle">${agent.enabled ? "在房間裡" : "先休息"}
+        <span class="sp-switch"><input type="checkbox" aria-label="請它進房間" ${agent.enabled ? "checked" : ""}><span></span></span></label></div>
+        <div class="sp-inline"><span class="cli-status ${executable.available ? "ok" : "err"}">${executable.available ? "找得到" : esc(executable.hint)}</span>${executable.path && executable.path !== agent.command ? `<code>${esc(executable.path)}</code>` : ""}</div>
         ${approvalNotice(row.approval)}
-        <div class="cli-actions"><button class="sp-btn cli-edit">編輯</button><button class="sp-btn cli-try" ${agent.enabled ? "" : 'disabled title="請先啟用 Agent"'}>測試執行</button>
+        <details class="face-more"><summary>換角色</summary>${facePicker(agent.id)}</details>
+        <div class="cli-actions"><button class="sp-btn cli-edit">編輯</button><button class="sp-btn cli-try" ${agent.enabled ? "" : 'disabled title="先請它進房間才能試跑"'}>試跑</button>
         <button class="sp-btn ghost-danger cli-remove">移除</button></div>`;
       card.querySelector(".cli-edit").onclick = () => openEditor(row, false);
       card.querySelector(".cli-try").onclick = () => openEditor(row, true);
@@ -73,18 +72,19 @@ const customManager = (function manager() {
         e.target.disabled = true;
         try {
           await change(row, {...agent, enabled});
-          toast(enabled ? "已啟用 Agent" : "已停用 Agent");
+          toast(enabled ? `${agent.name} 進來了` : `${agent.name} 先休息`);
         } catch (err) { toast(err.message); await refresh(); }
       };
       card.querySelector(".cli-remove").onclick = async () => {
-        if (!confirm(`從 AgentRoom 移除「${agent.name}」？歷史對話、當時的名稱和電腦上的檔案都會保留。`)) return;
+        if (!confirm(`請「${agent.name}」離開？\n之前的對話和電腦上的檔案都會保留。`)) return;
         try {
           await change(row, null);
-          toast("已移除 Agent");
+          toast(`${agent.name} 離開了`);
         } catch (e) { toast(e.message); await refresh(); }
       };
       section.append(card);
     }
+    wireFaces(section);
   }
 
   async function change(row, agent) {
@@ -99,7 +99,9 @@ const customManager = (function manager() {
     ++formSession;
     original = row;
     const agent = row?.agent || {id: "cli-" + uuid().slice(0, 12), enabled: true, name: "", command: "", args: [], output: "text"};
-    $("#cliTitle").textContent = row ? "編輯 Agent" : "新增 Agent";
+    $("#cliTitle").textContent = row ? "編輯夥伴" : "加一位夥伴";
+    chosenFace = row ? faceOf(agent.id) : Object.keys(FACES).filter((f) => !Object.values(faceMap).includes(f)).sort((x, y) => !!allAgents[x] - !!allAgents[y])[0] || "";
+    drawFaces(agent.id);
     $("#cliId").value = agent.id;
     $("#cliName").value = agent.name;
     $("#cliCommand").defaultValue = agent.command;
@@ -111,7 +113,7 @@ const customManager = (function manager() {
     for (const arg of agent.args) addArg(arg);
     $("#cliFound").replaceChildren();
     if (row) showCheck(row.executable);
-    $("#cliProject").innerHTML = '<option value="">暫存測試目錄</option>' + data.projects.map(p =>
+    $("#cliProject").innerHTML = '<option value="">暫時的資料夾</option>' + data.projects.map(p =>
       `<option class="no-i18n" value="${esc(p.id)}">${esc(p.name)} · ${esc(p.path)}</option>`).join("");
     $("#cliPrompt").value = I18N.t("你好，這是測試訊息。");
     $("#cliStatus").textContent = "";
@@ -124,11 +126,22 @@ const customManager = (function manager() {
     (testTab ? $("#cliPrompt") : $("#cliName")).focus();
   }
 
+  function drawFaces(id) {
+    $("#cliFace").innerHTML = `<b>角色</b>${facePicker(id, chosenFace)}`;
+    $("#cliFace").querySelectorAll("[data-face]:not(:disabled)").forEach((b) => (b.onclick = () => {
+      chosenFace = b.dataset.face;
+      drawFaces(id);
+      const again = $(`#cliFace [data-face="${chosenFace}"]`);
+      again.focus({focusVisible: false});
+      cheer(again.querySelector(".ch"));
+    }));
+  }
+
   function tab(testTab) {
     $("#cliSetup").hidden = testTab;
     $("#cliTest").hidden = !testTab;
     $("#cliSetupApproval").innerHTML = approvalNotice({mode: "custom_cli"}, {
-      detail: "純文字與 JSON 事件流只回傳輸出，請先確認 CLI 自身的權限設定。"
+      detail: "它會照自己原本的設定做事，加入前先確認過再試跑。"
     });
     for (const [id, active] of [["#cliSetupTab", !testTab], ["#cliTestTab", testTab]]) {
       $(id).classList.toggle("on", active);
@@ -164,7 +177,7 @@ const customManager = (function manager() {
   }
 
   function validatedDraft() {
-    for (const [id, message] of [["#cliName", "請填入顯示名稱。"], ["#cliCommand", "請填入執行檔名稱或完整路徑。"]]) {
+    for (const [id, message] of [["#cliName", "幫它取個名字。"], ["#cliCommand", "先填指令，才能請它進來。"]]) {
       if (!$(id).value.trim()) {
         tab(false);
         $(id).focus();
@@ -182,15 +195,15 @@ const customManager = (function manager() {
     const project = data?.projects.find(p => p.id === $("#cliProject").value);
     $("#cliCwd").textContent = project?.path || (data?.temp_prefix || "") + testId;
     $("#cliTestApproval").innerHTML = approvalNotice({mode: "custom_cli"}, {
-      detail: project ? "測試會在專案內執行，CLI 可能直接修改檔案或執行指令。"
-        : "暫存目錄只指定起始位置，CLI 仍可能存取其他檔案或執行指令。"
+      detail: project ? "會在你選的資料夾裡跑，可能直接改檔案。"
+        : "會從一個暫時的資料夾開始跑，但它仍可能動到其他檔案。"
     });
   }
 
   function showCheck(result) {
     const feedback = $("#cliFound");
     feedback.className = "cli-status " + (result.available ? "ok" : "err");
-    feedback.innerHTML = `${result.available ? "已找到執行檔" : esc(result.hint)} <code>${esc(result.path)}</code>`;
+    feedback.innerHTML = `${result.available ? "找到了" : esc(result.hint)} <code>${esc(result.path)}</code>`;
   }
 
   function showError(message) {
@@ -202,10 +215,10 @@ const customManager = (function manager() {
   function updateTestButton() {
     const saved = data?.rows.find(row => row.agent.id === $("#cliId").value);
     let hint = "";
-    if (saved?.agent.enabled === false) hint = "這個 Agent 已停用，請先啟用並儲存，再測試執行。";
-    else if (original && data && !saved) hint = "這個 Agent 已移除，請關閉表單。";
-    else if (original && saved && original.revision !== saved.revision) hint = "設定已變更，請關閉表單並重新開啟最新設定。";
-    else if (!$("#cliEnabled").checked) hint = "請在基本設定中啟用草稿後再測試。";
+    if (saved?.agent.enabled === false) hint = "它正在休息。先打開並儲存，再試跑。";
+    else if (original && data && !saved) hint = "它已經離開了，請關閉這個視窗。";
+    else if (original && saved && original.revision !== saved.revision) hint = "設定在別處改過了，請關閉後重新打開。";
+    else if (!$("#cliEnabled").checked) hint = "先在基本設定裡打開它，再試跑。";
     $("#cliRun").disabled = testing || saving || !!hint;
     $("#cliTestHint").textContent = hint;
     $("#cliTestHint").hidden = !hint || testing;
@@ -231,7 +244,7 @@ const customManager = (function manager() {
   }
 
   $("#cliEnabled").onchange = () => {
-    $("#cliEnabledText").textContent = $("#cliEnabled").checked ? "啟用" : "停用";
+    $("#cliEnabledText").textContent = $("#cliEnabled").checked ? "在房間裡" : "先休息";
     updateTestButton();
   };
   $("#cliAddArg").onclick = () => addArg("").focus();
@@ -253,8 +266,9 @@ const customManager = (function manager() {
       const agent = validatedDraft();
       setBusy(false, true);
       await change(original, agent);
+      if (chosenFace && chosenFace !== faceOf(agent.id)) await patchSettings({faces: {[agent.id]: chosenFace}}, "");
       dialog.close();
-      toast("已儲存 Agent");
+      toast(original ? "已儲存" : `${agent.name} 進來了`);
     } catch (e) { showError(e.message); await refresh(); }
     finally { setBusy(false, false); }
   };
