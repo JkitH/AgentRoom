@@ -23,8 +23,15 @@ if docker:
         sys.exit()
     assert args[args.index("--workdir") + 1] == "/workspace"
 assert "HERMES_YOLO_MODE" not in os.environ
+remote = args[-1] in ("--probe", "--require-approval")
+flag = args.pop() if remote else None
 assert "agentroom.approval.respond" in args[-1]
-mode = Path("d3-mode").read_text()
+if remote:
+    assert args[:3] == ["-I", "-B", "-c"]
+    if flag == "--probe":
+        print("agentroom-approvals-v1")
+        sys.exit()
+mode = Path("d3-mode").read_text() if Path("d3-mode").exists() else "where"
 sid = "live"
 first, second, third = ("a" * 32, "b" * 32, "c" * 32)
 
@@ -62,12 +69,23 @@ def answer(token, resolved=1, complete_first=False):
 
 create = receive()
 assert create["method"] in ("session.create", "session.resume")
+if remote:
+    profile = create["params"]["profile"]
+    home = Path.home() / ".hermes"
+    assert Path(os.environ["HERMES_HOME"]) == (home if profile == "default" else home / "profiles" / profile)
+    assert os.environ["TERMINAL_CWD"] == create["params"]["cwd"] == os.getcwd()
 if create["method"] == "session.resume":
     assert create["params"]["session_id"] == "stored"
+    if mode == "missing":
+        send({"id": 1, "error": {"code": 4007, "message": "session not found"}})
+        sys.exit()
 send({"id": 1, "result": {"session_id": sid, "stored_session_id": "stored"}})
 assert receive()["method"] == "prompt.submit"
 send({"id": 2, "result": {}})
 event("approval.request", {}, "foreign")
+if mode == "where":
+    event("message.complete", {"text": os.getcwd()})
+    sys.exit()
 if mode == "secret":
     event("secret.request", {"description": "do not show"})
 elif mode == "unsupported":

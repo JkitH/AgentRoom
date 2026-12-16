@@ -14,6 +14,7 @@ import sys
 import uuid
 
 import hermes_model
+from hermes_approval_scope import native_pythons
 import hermes_worktree
 
 CONTAINER_SCOPE = Path(__file__).with_name("hermes_container_scope.py")
@@ -24,10 +25,8 @@ ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,90}\Z")
 def native_gateway(binary, configured=None):
     if not binary:
         return {}
-    executable = Path(binary).resolve()
-    candidates = [Path(configured["python"]).expanduser()] if configured and configured.get("python") else [
-        executable.with_name("python"), executable.parent.parent / ".venv/bin/python",
-        executable.parent.parent / "venv/bin/python"]
+    candidates = ([Path(configured["python"]).expanduser()] if configured and configured.get("python")
+                  else native_pythons(binary))
     for python in candidates:
         if not python.is_file():
             continue

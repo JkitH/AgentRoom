@@ -1,4 +1,4 @@
-"""One local Hermes gateway. Only an acknowledged, per-entry reply grants a run."""
+"""One Hermes gateway. Only an acknowledged, per-entry reply grants a run."""
 from collections import deque
 import json
 import os
@@ -38,8 +38,9 @@ def choices(data):
 
 
 class Channel:
-    def __init__(self, inbox, request, acc):
+    def __init__(self, inbox, request, acc, forward_approval=None):
         self.inbox = inbox
+        self.forward_approval = forward_approval
         self.request = request
         self.acc = acc
         self.sid = None
@@ -60,6 +61,9 @@ class Channel:
         self.seen.add(token)
         self.acc.activity = True
         available = choices(data)
+        if self.forward_approval:
+            self.pending[token] = self.forward_approval(data, available)
+            return
         inputs = {"command": data["command"], "cwd": self.request["cwd"]}
         self.pending[token] = self.inbox.request("Hermes", "hermes", inputs, data.get("description", ""),
                                                  decisions=available)
@@ -110,6 +114,12 @@ class Channel:
             return
         if rid is not None and (type(rid) is not int or rid not in (1, 2)):
             raise ProtocolError("Hermes 回覆識別錯誤")
+        # Only the initial resume RPC can fail before prompt.submit. Never infer
+        # a safe retry from a later message or a disconnected process.
+        error = msg.get("error")
+        if (rid == 1 and not self.sid and self.request.get("session") and isinstance(error, dict)
+                and error.get("code") == 4007 and error.get("message") == "session not found"):
+            self.acc.session_missing = True
         if rid == 1 and not msg.get("error"):
             sid = msg["result"]["session_id"]
             if self.sid or not isinstance(sid, str) or not sid or len(sid) > 128:
@@ -184,8 +194,8 @@ class Channel:
                             deadline = None
 
 
-def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *, request):
-    channel = Channel(inbox, request, acc)
+def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *, request, forward_approval=None):
+    channel = Channel(inbox, request, acc, forward_approval)
 
     def publish(kind, **fields):
         event = dict(type=kind, **fields)

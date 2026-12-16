@@ -1,6 +1,6 @@
 # D8 SSH 遠端操作核准驗收
 
-2026-12-16，基準為合併 #12、#13 後的 `main`（`0f7aa82`）。D8.1 涵蓋共用雙向通道與 Claude Code 單人對話，D8.2 加入 Codex App Server 與 Claude → Codex → Claude 交接，D8.3 在 [#15](https://github.com/JkitH/AgentRoom/pull/15) 的兩筆提交上加入 Antigravity ACP。**本機隔離驗證已跑過，外部 macOS 和 Linux 主機仍待驗收。**
+2026-12-16，基準為合併 #12、#13 後的 `main`（`0f7aa82`）。D8.1 涵蓋共用雙向通道與 Claude Code 單人對話，D8.2 加入 Codex App Server 與 Claude → Codex → Claude 交接，D8.3 在 [#15](https://github.com/JkitH/AgentRoom/pull/15) 的兩筆提交上加入 Antigravity ACP。D8.4 接續 [#16](https://github.com/JkitH/AgentRoom/pull/16) 加入 Hermes TUI gateway。**本機隔離驗證已跑過，外部 macOS 和 Linux 主機仍待驗收。**
 
 ## 已測環境
 
@@ -62,6 +62,27 @@ D8.1 的真實模型只驗證 Write。其他控制事件由測試程式產生。
 
 受控 CLI 驗證逆序回覆、工具撤回、重複識別碼、無效模式、對話續接與找不到會話時的重建。原生選項識別碼留在門衛，只有單次選項能用。工作目錄不同、專案外的檔案和未知工具都不沿用本輪授權。Claude 點名 Antigravity 的交接使用獨立卡片，未使用真實模型驗證這段交接。手機測試以 Chrome 模擬 390 × 844 簡中介面，核對 SSH 主機、專案與工具目錄、重新整理、文字轉義及拒絕。
 
+## D8.4 Hermes TUI gateway、Profile 和混合專案
+
+在同一台 Mac 透過 OpenSSH 回環連線，以臨時金鑰和獨立家目錄啟動門衛及已安裝的 Hermes 0.18.2。離線測試替換了提示處理函式，保留原生 gateway、核准佇列及 JSON-RPC 回覆。未呼叫真實模型。
+
+| 情境 | 實測結果 |
+| --- | --- |
+| 同時提出兩筆相同的指令 | 先允許第二張，再拒絕第一張。原生佇列依原始順序回傳 `deny once`，兩張卡分別記錄拒絕和允許。 |
+| 從 Claude 點名 `@小編` | 在實際 gateway 的工作階段核對 `editor` Profile 家目錄、工作目錄及卡片暱稱。重跑相同指令、找不到舊工作階段和斷線案例，結果一致。 |
+| 續接不存在的工作階段 | 只有在提交提示前收到 `session.resume` 的 4007「session not found」才開始新工作階段。 |
+| 兩張卡片等待中切斷 SSH | 兩張卡片失效，回報結果未知，未自動重送。 |
+
+受控 gateway 測試涵蓋舊客戶端及缺少模組、原生撤回、錯誤回條、停止、限制選項、下一輪重新核准及 Claude 交接。門衛只接受可逐筆識別的請求，僅送出 `once` 或 `deny`。只有收到相符的送達確認才會記錄決定，這項確認無法證明指令執行成功。
+
+Chrome 以 390 × 844 繁中介面從 Claude 輸入框點名另一個 Profile，核對草稿、暱稱、SSH 主機、目錄、重整後的卡片和拒絕紀錄。混合專案分別核對同步目錄及各專案的遠端暫存目錄。即使本機開啟自動放行，交給遠端仍須重新決定。交接前解除配對會停止派工。
+
+升級既有主機請重新配對，安裝包含 `hermes_approval_scope.py`、`hermes_gateway.py` 和 `hermes_stdio.py` 的 v2 門衛。若要重跑離線檢查，從專案根目錄執行下列指令，將路徑換成已安裝的 Hermes 執行檔。這條指令使用暫存門衛和模擬 SSH 傳輸，無須啟用遠端登入。
+
+```sh
+python3 -B tests/check_hermes_gateway.py --gate-hermes /path/to/hermes
+```
+
 ## 自動驗收
 
 D8.1 的完整回歸啟動時收集的 166 項全部通過。補齊案例及調整停止流程後，再跑 34 項，包含 16 項 D8 測試、本機 Claude、交接和工作樹。兩批重疊 19 項，逐一比對測試 ID 後，共 **181 項通過，0 失敗，0 略過**。最後一次 OpenSSH 回環實測也已使用更新後的停止流程。
@@ -70,7 +91,9 @@ D8.2 分批執行回歸測試，按測試 ID 去重並計入重跑結果，共 *
 
 D8.3 針對本次變更選跑 **126 項，全部通過**。按測試 ID 去重並計入重跑結果，包含 SSH 協議與服務 33 項、本機核准及專案策略 63 項、專案路由與工作樹 25 項、瀏覽器 5 項。受控交接測試包含 Claude → Antigravity → Codex → Claude，確認共用同一則需求、分成四次執行且遵守交接上限。
 
-系統 Python 已通過語法及模組載入檢查，JavaScript 和 zsh 語法檢查通過。在暫存目錄執行 Mac 建置腳本的資源複製步驟，核對 D8.2 的 23 個配對檔案及 8 個 JavaScript 入口檔。D8.3 新增 ACP 模組後，重新核對 24 個配對檔案及 8 個 JavaScript 入口檔。未重新簽署或覆蓋已安裝的 App。
+D8.4 依測試 ID 去重並核對完整清單，分批執行共 **223 項通過，0 失敗，0 略過**。其中有 41 項 SSH 協議與服務測試、40 項瀏覽器測試。額外執行的原生 Hermes 離線檢查及 OpenSSH 回環驗證未計入這個數字。
+
+系統 Python 已通過語法及模組載入檢查，JavaScript 和 zsh 語法檢查通過。在暫存目錄執行 Mac 建置腳本的資源複製步驟，核對 D8.2 的 23 個、D8.3 的 24 個、D8.4 的 27 個配對檔案及各版的 8 個 JavaScript 入口檔。未重新簽署或覆蓋已安裝的 App。
 
 | 驗收項目 | 已核對的行為 |
 | --- | --- |
@@ -97,4 +120,6 @@ python3 -B -m unittest discover -s tests -v
 - [ ] 在外部主機重跑 Codex 拒絕、允許、檔案變更及三段交接，確認三個獨立執行共用同一則使用者需求，權限彼此隔離。
 - [ ] 在外部主機升級至含 ACP 的門衛，驗證 Antigravity 續接、寫檔、編輯、指令、停止及交接。另記錄 CLI 直接執行、未出現卡片的情境。
 
-遠端 Claude、Codex 與 Antigravity 交接時，雙方都必須支援核准且配對一致。其他遠端通道仍沿用原有權限限制，D8.4 與 D8.5 將分別驗收 Hermes 及多人改檔。
+- [ ] 在外部主機用已登入的 Hermes 和真實模型，測試預設及具名 Profile、實際指令、暱稱交接、拒絕、允許、停止、續接及混合專案同步。比對卡片、核准記錄和實際檔案。
+
+Claude、Codex、Antigravity 與 Hermes 在遠端交接時，雙方都必須支援核准且配對一致。D8.5 將驗收多人工作流程。

@@ -68,6 +68,7 @@ function selectAgentStatuses() {
   const profile = hermes.profiles?.find(p => p.id === hermesProfile) || hermes.profiles?.[0];
   const nickname = profile?.nickname ?? hermes.nickname;
   AG = { ...AG, hermes: { ...hermes, nickname, nickname_key: profile?.nickname_key || hermes.nickname_key,
+    approval: profile?.approval || hermes.approval,
     model: profile ? profile.model : hermes.model, name: nickname || hermes.name } };
   const wrongHost = cur?.ssh_target && cur.ssh_target !== HOST_SSH;
   if (!hermesEnabled || unavailableHermes.has(AG.hermes.nickname_key) || wrongHost || (onHost() && !HOST_SSH)) {
@@ -314,7 +315,7 @@ function approvalHTML(a) {
   const op = launch?.title || approvalOps[a.operation_type] || "執行工具";
   const hermes = a.agent === "hermes";
   const who = hermes ? [a.instance_name, a.instance_name?.endsWith(" · " + a.instance_kind) ? "" : a.instance_kind,
-    a.agent_instance === "hermes" ? "" : a.agent_instance].filter(Boolean).join(" · ")
+    a.agent_instance === "hermes" ? "" : a.agent_instance, a.profile && "Profile " + a.profile].filter(Boolean).join(" · ")
     : a.agent === "claude" ? "Claude Code" : aname(a.agent);
   if (a.status !== "pending") {
     const labels = {responding: "正在轉達你的決定", denied: "✕ 已拒絕", cancelled: "－ 已取消", expired: "－ 已失效", unknown: "決策送達狀態未知"};
@@ -386,9 +387,11 @@ function approvalHTML(a) {
     ${a.remote_target ? `<div class="approval-cwd"><span>SSH</span><code>${esc(a.remote_target)}</code></div>
       <div class="approval-cwd"><span>執行帳號</span><code>${esc(a.remote_account)}</code></div>
       <details><summary>配對識別</summary><pre>${esc(a.remote_binding)}</pre></details>
-      <div class="approval-cwd"><span>遠端專案</span><code>${esc(a.project_root)}</code></div>` : ""}
+      ${a.local_project ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.local_project)}</code></div>` : ""}
+      <div class="approval-cwd"><span>${a.scratch ? "遠端暫存目錄" : "遠端專案"}</span><code>${esc(a.project_root)}</code></div>` : ""}
     ${a.handoff_from ? `<div class="approval-route">交接 #${esc(a.hops)} · ${esc(handoffPhase[a.phase])} · <span class="no-i18n">${esc(a.handoff_from)} → ${esc(who)}</span></div>` : ""}
-    ${a.remote_target ? '<p class="approval-scope">操作可能直接修改遠端專案。</p>'
+    ${a.scratch ? '<p class="approval-scope">本機專案未同步。指令會在遠端暫存目錄執行，可能修改遠端檔案。</p>'
+      : a.remote_target ? '<p class="approval-scope">操作可能直接修改遠端專案。</p>'
       : launch ? `<p class="approval-scope">${launch.hint}</p>` : mayChangeFiles.includes(a.operation_type) ? '<p class="approval-scope">會在這台電腦上執行，可能新增或修改檔案。</p>' : ""}
     <pre class="approval-preview">${esc(more ? preview.split("\n").slice(0, 3).join("\n").slice(0, 180) + "…" : primary)}</pre>
     ${(hermes || acp && a.description !== preview || a.remote_target && !codex && !acp && a.description !== a.tool_name) && a.description ? `<div class="approval-why">它說明的原因 <code>${esc(a.description)}</code></div>` : ""}
@@ -811,9 +814,11 @@ function approvalNotice(info, {agent, name, detail, policy} = {}) {
   const interactive = info.mode === "interactive" || info.mode === "ssh_interactive";
   let label, explanation;
   if (info.mode === "ssh_interactive" || info.mode === "ssh_unavailable") {
-    name = [name, info.target].filter(Boolean).join(" · ");
+    name = [name, info.target, info.route && "Profile " + info.route.profile].filter(Boolean).join(" · ");
     label = interactive ? "SSH · 遠端逐筆核准" : "SSH · 無法核准";
     if (!interactive) explanation = "請檢查遠端夥伴的登入狀態並重新配對更新門衛。";
+    else if (info.route?.scratch_id) explanation = "本機專案未同步。指令會在遠端暫存目錄執行，可能修改遠端檔案。";
+    else if (agent === "hermes") explanation = "只有 Hermes 詢問時才顯示卡片，已允許的操作可能直接改檔。";
     else if (agent === "gemini") explanation = "只有 Antigravity 詢問時才顯示卡片，已允許的操作可能直接改檔。";
     else explanation = "CLI 要求核准時才會顯示卡片。交接後會重新詢問。";
   } else if (interactive) {
@@ -869,6 +874,11 @@ function startsWithHandle(text, name) {
     && (!text[1 + name.length] || /[\s,:：，]/.test(text[1 + name.length]));
 }
 
+function recipientApproval(agent, key) {
+  const profile = agent === "hermes" && AG.hermes.profiles?.find(p => p.nickname_key === key);
+  return profile?.approval || AG[agent]?.approval;
+}
+
 function draftTarget(draft) {
   if (draft.mode) {
     // Keep the address bound while the repository check is in progress.
@@ -878,8 +888,8 @@ function draftTarget(draft) {
   }
   const agent = draftAgent(draft.handle);
   const key = draft.handle?.nicknameKey || AG[agent]?.nickname_key || agent;
-  return {agent, key, name: draft.handle?.name || "", mode: AG[agent]?.approval?.mode,
-    remoteRevision: AG[agent]?.approval?.remote_revision};
+  const info = recipientApproval(agent, key);
+  return {agent, key, name: draft.handle?.name || "", mode: info?.mode, remoteRevision: info?.remote_revision};
 }
 
 function changedRecipient(target) {
@@ -912,7 +922,7 @@ function renderApprovalHint(draft, running) {
     draftApproval.text = text;
   }
   const agent = running?.agent || recipient;
-  const info = running ? running.approval : AG[agent]?.approval;
+  const info = running ? running.approval : recipientApproval(agent, target.key);
   const name = running ? speaker(running) : draft.handle?.nickname || (agent !== selected ? aname(agent) : "");
   let html = "";
   if (!hostOffline(cur)) {
@@ -1528,7 +1538,7 @@ function renderSettingsPage() {
     if (cfgA.enabled) {
       if (a === "hermes") {
         cfgRows += approvalNotice(st.local?.approval, {agent: a, name: LN});
-        if (dual) cfgRows += approvalNotice({mode: "ssh"}, {agent: a, name: HN});
+        if (dual) cfgRows += approvalNotice(st.approval?.route ? st.approval : st.host_approval, {agent: a, name: HN});
         const mod = st.model || st.local?.model || "由 Hermes 決定";
         if (dual && st.local.state !== "ok") {
           cfgRows += `<div class="sp-subrow">` +

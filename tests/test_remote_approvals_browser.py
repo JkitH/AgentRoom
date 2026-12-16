@@ -10,6 +10,40 @@ if sync_playwright:
 
 @unittest.skipUnless(sync_playwright, "Browser tests require Python Playwright and Chrome")
 class RemoteApprovalBrowser(RemoteService):
+    def test_hermes_mobile_profile_alias_and_reload(self):
+        profile = self.mini.parent / ".hermes/profiles/editor"
+        profile.mkdir(parents=True)
+        (profile / "config.yaml").write_text("model: example\n")
+        self.refresh()
+        self.api("agents/hermes/nickname", {"key": f"host:{self.target}/editor", "nickname": "小編"})
+        (self.mini / "d3-mode").write_text("restricted")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            phone = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            phone.goto(self.url + "/?lang=zh-TW")
+            expect(phone.locator("#pname")).to_have_text("demo", timeout=30_000)
+            phone.locator('[data-a="hermes"]').click()
+            hint = phone.locator("#approvalHint")
+            expect(hint).to_contain_text("Profile default", timeout=20_000)
+            phone.locator('[data-a="claude"]').click()
+            phone.locator("#input").fill("@小編：檢查檔案")
+            expect(hint).to_contain_text("Profile editor")
+            expect(hint).to_contain_text(self.target)
+            phone.locator("#sendBtn").click()
+            card = phone.locator(".approval")
+            expect(card).to_contain_text("小編", timeout=30_000)
+            aid = card.get_attribute("data-approval")
+            phone.reload()
+            expect(card).to_have_attribute("data-approval", aid, timeout=30_000)
+            for value in ("Profile editor", self.target, str(self.mini)):
+                expect(card).to_contain_text(value)
+            expect(card.locator(".approval-preview img")).to_have_count(0)
+            expect(card.locator('[data-decision="allow_run"]')).to_have_count(0)
+            self.assertTrue(phone.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            card.locator('[data-decision="deny"]').click()
+            expect(phone.locator('.approval-log[data-status="denied"]')).to_contain_text("Profile editor")
+            browser.close()
+
     def test_acp_mobile_remote_tool_directory_and_reload(self):
         (self.mini / "d4-mode").write_text("deny")
         with sync_playwright() as pw:

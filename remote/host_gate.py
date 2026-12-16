@@ -7,20 +7,18 @@ and only these are allowed:
 
   version                  hermes --version (health check)
   models                   which models and profiles Hermes may be switched to (read-only; see list_models)
-  status                   are Claude / Antigravity installed and logged in on the host (read-only)
+  status                   check installed agents and their SSH approval support
   approval-probe           verify the selected agent handshake and return the current pairing
-  run-interactive <b64>    one Claude, Codex or Antigravity turn with SSH approvals
+  run-interactive <b64>    one built-in agent turn with SSH approvals
   browse <b64 json>        list the subfolders of a folder, to pick a project   {"path"}
   mkdir <b64 json>         make a new project folder                            {"path","name"}
   fingerprint <b64 json>   folder fingerprint, to wait for Resilio Sync         {"path"}
-  run <b64 json>           one agent turn, prompt on stdin
-                           {"agent","cwd","session","profile","model","provider","run_id"}
+  run / chat               legacy single-agent verbs are refused
   analyze <b64 json>       one read-only built-in agent turn
   worktree-review <b64>    prepare worktrees, inspect snapshots or apply a review decision
   worktree-run <b64 json>  run an eligible agent in its assigned worktree
   direct-edit <b64 json>   run the selected writer in the project folder
   stop-analysis <run_id>   cancel an individual parallel turn, including during SSH startup
-  chat <b64 json>          the same for Hermes only (what older AgentRoom versions send)
   put <b64 json>           save an attachment into a project, file on stdin     {"cwd","name"}
   get <b64 json>           send back an image inside a project                  {"cwd","path"}
   stop <run_id>            stop a running turn
@@ -271,6 +269,34 @@ def agent_env(agent):
     return env
 
 
+def hermes_env(profile):
+    env = agent_env("hermes")
+    env.pop("HERMES_YOLO_MODE", None)
+    env["HERMES_HOME"] = profile_home(profile)
+    return env
+
+
+def profile_signature(home):
+    result = []
+    for name in ("config.yaml", "profile.yaml"):
+        try:
+            stat = os.stat(os.path.join(home, name))
+            result.append((stat.st_dev, stat.st_ino, stat.st_mtime_ns))
+        except FileNotFoundError:
+            result.append(None)
+    return result
+
+
+def valid_profile(name, use_default):
+    if not (isinstance(name, str) and re.fullmatch(PROFILE_NAME, name) and type(use_default) is bool):
+        return False
+    if use_default and name != active_profile():
+        return False
+    home = profile_home(name)
+    return (os.path.realpath(home) == home and name in profile_names()
+            and any(p["name"] == name and not p["internal"] for p in list_profiles()))
+
+
 def claude_logged_in():
     try:
         r = subprocess.run([CLAUDE, "auth", "status"], capture_output=True, text=True, timeout=25,
@@ -280,13 +306,16 @@ def claude_logged_in():
         return False
 
 
-def interactive_status(agent, *, probe=True):
+def interactive_status(agent, *, probe=True, profile="default"):
     if not interactive or agent not in SSH_APPROVAL_AGENTS:
         return None
     try:
         if agent == "claude":
             if not os.access(CLAUDE, os.X_OK) or (probe and not claude_cli.catalog(
                     CLAUDE, agent_env(agent), probe_approval=True)):
+                return None
+        elif agent == "hermes":
+            if not interactive.hermes_command(HERMES, hermes_env(profile), probe=probe):
                 return None
         elif agent == "gemini":
             if (not interactive.antigravity_acp or not shutil.which(AGY)
@@ -321,6 +350,8 @@ def agent_status():
         agy["models"] = agy.pop("model_list")
     out["gemini"] = agy
     out["hermes"] = {"state": "ok" if os.access(HERMES, os.X_OK) else "missing"}
+    if out["hermes"]["state"] == "ok":
+        out["hermes"].update(ssh_approval=interactive_status("hermes"), scratch_root=SCRATCH)
     for agent, status in out.items():
         status.update({GATE_FLAGS[op]: True for op in AGENTS[agent]["capabilities"]})
     for op in AGENTS["hermes"]["capabilities"]:
@@ -559,16 +590,36 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
     if effort not in allowed_efforts:
         fail("bad effort")
     cwd = req.get("cwd") or ""
-    if agent == "hermes" and not workspace and cwd.startswith("scratch:"):
-        key = check(cwd[8:], r"[a-f0-9]{6,40}", "scratch id")
-        cwd = os.path.join(SCRATCH, key)
-        os.makedirs(cwd, exist_ok=True)
+    if agent == "hermes" and controlled and req.get("scratch_id"):
+        key = check(req["scratch_id"], r"[a-f0-9]{6,40}", "scratch id")
+        if cwd != os.path.join(SCRATCH, key) or os.path.realpath(cwd) != cwd:
+            fail("invalid scratch folder")
+        os.makedirs(cwd, exist_ok=True, mode=0o700)
     else:
         cwd = workspace[0] if workspace else project_dir(cwd)
         if not cwd:
             fail("folder not allowed")
     env, stdin = None, None  # None: inherit (the prompt comes straight from the laptop on stdin)
-    if agent == "hermes":
+    profile_current = None
+    if agent == "hermes" and controlled:
+        profile = req.get("profile")
+        use_default = req.get("use_default")
+        if not valid_profile(profile, use_default) or model or effort:
+            fail("invalid Hermes profile or override")
+        env = hermes_env(profile)
+        env["TERMINAL_CWD"] = cwd
+        argv = interactive.hermes_command(HERMES, env, probe=False)
+        if not argv:
+            fail("Hermes approval gateway unavailable")
+        home = profile_home(profile)
+        signature = profile_signature(home)
+
+        def profile_current():
+            return ((not use_default or active_profile() == profile)
+                    and os.path.realpath(home) == home and profile_signature(home) == signature)
+    elif agent == "hermes":
+        if not analysis:
+            fail("Hermes requires an updated AgentRoom client with SSH approvals")
         profile = check(req.get("profile"), r"(" + PROFILE_NAME + r")?", "profile")
         if profile and not os.path.isfile(os.path.join(profile_home(profile), "config.yaml")):
             fail("no such Hermes profile: " + profile)
@@ -583,9 +634,8 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
                 argv += ["--provider", provider]
         if session:
             argv += ["--resume", session]
-        env = dict(os.environ, HERMES_YOLO_MODE="1")  # skip Hermes' dangerous-command approvals
-        if analysis:
-            argv = hermes_worktree.command(argv, cwd, HERMES_HOME, readonly=not (workspace or direct))
+        env = agent_env("hermes")
+        argv = hermes_worktree.command(argv, cwd, HERMES_HOME, readonly=not (workspace or direct))
     elif agent == "codex":
         binary = codex_cli.executable()
         if not binary:
@@ -636,7 +686,7 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
     os.makedirs(RUNS, exist_ok=True)
     if controlled:
         try:
-            sys.exit(interactive.run(req, argv, env, cwd, BASE, MAX_PROMPT))
+            sys.exit(interactive.run(req, argv, env, cwd, BASE, MAX_PROMPT, profile_current=profile_current))
         except (EOFError, OSError, ValueError, TypeError, KeyError, RecursionError):
             fail("interactive session interrupted or invalid")
     log(f"run {agent} run={run_id} cwd={cwd} resume={bool(session)} model={model or '-'}"
@@ -692,7 +742,13 @@ def main():
         return
 
     if cmd == "approval-probe":
-        agent = check(decode(arg).get("agent"), "|".join(SSH_APPROVAL_AGENTS), "agent")
+        req = decode(arg)
+        agent = check(req.get("agent"), "|".join(SSH_APPROVAL_AGENTS), "agent")
+        if agent == "hermes":
+            profile = req.get("profile")
+            ok = valid_profile(profile, req.get("use_default"))
+            print(json.dumps(interactive_status(agent, profile=profile) if ok else None))
+            return
         if agent == "gemini":
             logged_in = antigravity_cli.status(shutil.which(AGY), agent_env(agent))["state"] == "ok"
         elif agent == "claude":
@@ -710,6 +766,8 @@ def main():
         fields = {"run_id", "agent", "model", "effort", "session", "cwd", "channel", "capability"}
         if agent == "claude":
             fields.update(("ultracode", "allow_handoff"))
+        elif agent == "hermes":
+            fields.update(("profile", "use_default", "scratch_id"))
         if set(req) - fields or not interactive_status(agent, probe=False):
             fail("interactive mode unavailable")
         run_turn(req, agent, controlled=True)
