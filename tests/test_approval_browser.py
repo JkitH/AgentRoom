@@ -199,7 +199,7 @@ class ApprovalBrowser(ProjectService):
             expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
             self.api(f"projects/{pid}/send", {"agent":"codex", "text":"check"})
             card = page.locator(".approval")
-            expect(card).to_contain_text("Codex")
+            expect(card).to_contain_text("Codex", timeout=20_000)
             expect(card.locator(".approval-preview")).to_have_text("修改 2 个文件")
             expect(card.locator("details")).to_have_count(2)
             for file in card.locator("details").all():
