@@ -65,6 +65,10 @@ class ApprovalBrowser(ProjectService):
                 queue.locator(f'button[data-run="{card["run_id"]}"]').click()
                 panel = page.locator(f'.approval[data-approval="{card["approval_id"]}"]')
                 expect(panel).to_be_focused()
+                # A late review response or SSE sync redraws the room while
+                # the user is inspecting a different writer's pending card.
+                page.evaluate("render()")
+                expect(panel).to_be_focused()
                 expect(panel).to_contain_text("獨立改檔")
                 expect(panel).to_contain_text("起始版本")
                 expect(panel).to_contain_text(card["cwd"])
@@ -94,7 +98,7 @@ class ApprovalBrowser(ProjectService):
             expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
             self.api(f"projects/{pid}/send", {"agent": "gemini", "text": "check"})
             card = page.locator(".approval")
-            expect(card.locator(".approval-context")).to_contain_text("Antigravity")
+            expect(card.locator(".approval-context")).to_contain_text("Antigravity", timeout=20_000)
             aid = card.get_attribute("data-approval")
             page.reload()
             expect(card).to_have_attribute("data-approval", aid, timeout=30_000)

@@ -13,6 +13,10 @@
     ["依每次請求判斷", "按每次请求判断"], ["暫時無法使用", "暂时无法使用"],
     ["送達", "送达"], ["詢問", "询问"], ["變更", "变更"], ["合併", "合并"], ["條件", "条件"]);
   const KEY = "ar.lang";
+  P.unshift(["遠端逐筆核准", "远程逐项批准"], ["執行帳號", "执行账号"], ["配對識別", "配对标识"],
+    ["只有 Antigravity 詢問時才顯示卡片，已允許的操作可能直接改檔。", "只有 Antigravity 询问时才显示卡片，已允许的操作可能直接修改文件。"],
+    ["遠端專案", "远程项目"], ["工具目錄", "工具目录"], ["核對", "核对"], ["暫不支援", "暂不支持"],
+    ["決策送達狀態未知", "决策送达状态未知"], ["執行結果未知", "执行结果未知"], ["協議", "协议"]);
   let lang = "zh-TW";
   try { lang = localStorage.getItem(KEY) || ""; } catch (e) {}
   const q = new URLSearchParams(location.search).get("lang");  // ?lang=zh-CN or ?lang=zh-TW picks and remembers

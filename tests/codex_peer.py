@@ -98,6 +98,9 @@ def run(initialize):
         (cwd / "child.pid").write_text(str(child.pid))
         sys.exit(12)
     if mode == "chat":
+        if "SSH_APPROVAL_CHAIN" in prompt:
+            approval(1, "commandExecution", command="pwd", cwd=str(cwd))
+            respond(1, {"decision": "accept"})
         event("item/started", item={"type": "commandExecution", "id": "tool", "command": "pwd"})
         text = "continued" if route == "thread/resume" else str(cwd)
         if "RELAY_TEST" in prompt:

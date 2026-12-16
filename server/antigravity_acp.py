@@ -1,4 +1,4 @@
-"""One local Antigravity turn over the Agent Client Protocol (ACP v1)."""
+"""One Antigravity turn over ACP v1, locally or on the paired SSH host."""
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -9,6 +9,20 @@ import rpc_stdio
 from rpc_stdio import ProtocolError, require
 
 TOOL_FIELDS = ("name", "kind", "args", "rawInput", "content", "locations", "title")
+
+
+def initialize():
+    return dict(protocolVersion=1, clientCapabilities={}, clientInfo={"name": "AgentRoom", "version": "1"})
+
+
+def compatible(result):
+    return (isinstance(result, dict) and type(result.get("protocolVersion")) is int
+            and result["protocolVersion"] == 1 and isinstance(result.get("agentCapabilities"), dict))
+
+
+def probe(binary, env):
+    frame = dict(jsonrpc="2.0", id=1, method="initialize", params=initialize())
+    return compatible(rpc_stdio.probe([binary, "acp", "--stdio"], env, frame))
 
 
 def identifier(value):
@@ -66,6 +80,22 @@ def preview(tool):
                     "content": tool.get("content"), "locations": tool.get("locations")}
 
 
+def approval(tool, allow_once):
+    op, fields = preview(tool)
+    choices = ["deny"]
+    if allow_once:
+        choices.append("allow_once")
+        if op in ("bash", "write", "edit"):
+            choices.append("allow_run")
+    return op, fields, choices
+
+
+def request_permission(inbox, tool, native, allow_once):
+    op, fields, choices = approval(tool, allow_once)
+    return inbox.request(tool.get("name") or "ACP", op, fields, tool.get("title") or "",
+                         decisions=choices, native=native)
+
+
 @dataclass
 class Pending:
     aid: str
@@ -75,8 +105,9 @@ class Pending:
 
 
 class Channel(rpc_stdio.Channel):
-    def __init__(self, proc, inbox, acc, prompt, session, model, effort):
+    def __init__(self, proc, inbox, acc, prompt, session, model, effort, ask=request_permission):
         super().__init__(proc, inbox, acc)
+        self.ask = ask
         self.prompt, self.session = prompt, session
         self.model, self.effort = model, effort
         self.can_load = False
@@ -90,8 +121,7 @@ class Channel(rpc_stdio.Channel):
         self.decisions = {}
         self.denied = False
         self.acc.handoff_text = ""
-        self.call("initialize", protocolVersion=1, clientCapabilities={},
-                  clientInfo={"name": "AgentRoom", "version": "1"})
+        self.call("initialize", **initialize())
 
     def call(self, method, **params):
         # Initialization, session setup and prompt are strictly sequential.
@@ -151,7 +181,7 @@ class Channel(rpc_stdio.Channel):
         result = event["result"]
         require(isinstance(result, dict), "ACP 回應格式錯誤")
         if method == "initialize":
-            require(result.get("protocolVersion") == 1, "Antigravity 需要 ACP v1")
+            require(compatible(result), "Antigravity 需要 ACP v1")
             caps = result["agentCapabilities"]
             self.can_load = caps.get("loadSession") is True
             if not self.session:
@@ -197,18 +227,11 @@ class Channel(rpc_stdio.Channel):
         tool = {**self.tools.get(tid, {}), **tool}
         require(tool.get("status") in (None, "pending", "in_progress"), "ACP 工具請求已失效")
         options = permission_options(params["options"])
-        op, fields = preview(tool)
-        choices = ["deny"]
-        if "allow_once" in options:
-            choices.append("allow_once")
-            if op in ("bash", "write", "edit"):
-                choices.append("allow_run")
         self.tools[tid] = tool
         self.turn = self.acc.activity = True
         self.acc.handoff_text = ""
         native = dict(sessionId=self.session, toolCallId=tid, requestId=rid)
-        aid, future = self.inbox.request(tool.get("name") or "ACP", op, fields, tool.get("title") or "",
-                                         decisions=choices, native=native)
+        aid, future = self.ask(self.inbox, tool, native, "allow_once" in options)
         self.requests[rid] = Pending(aid, tid, options, future)
 
     @staticmethod
@@ -292,6 +315,7 @@ class Channel(rpc_stdio.Channel):
         return True
 
 
-def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *, session, model, effort):
-    channel = Channel(proc, inbox, acc, prompt, session, model, effort)
+def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *, session, model, effort,
+        ask=request_permission):
+    channel = Channel(proc, inbox, acc, prompt, session, model, effort, ask)
     rpc_stdio.drive(channel, "Antigravity ACP", limit, stopped, stderr_tail)

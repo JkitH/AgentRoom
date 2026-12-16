@@ -18,6 +18,12 @@ PYTHON
 BASE=~/.agentroom-remote
 
 mkdir -p $BASE/scratch $BASE/runs
+# Invalidate old interactive channels before replacing any of their dependencies.
+rm -f "$BASE/approval-id"
+install -m 400 "$HERE/interactive.py" "$BASE/interactive.py"
+for module in ssh_protocol antigravity_acp claude_stdio codex_stdio rpc_stdio stream_io; do
+    install -m 400 "$HERE/../server/$module.py" "$BASE/$module.py"
+done
 # install (not cp) replaces the read-only copies when this is run again to update the gate
 install -m 400 "$HERE/../server/project_folders.py" $BASE/project_folders.py
 install -m 400 "$HERE/../server/agent_capabilities.py" $BASE/agent_capabilities.py
@@ -99,5 +105,10 @@ with (ssh_dir / "agentroom-setup.lock").open("a") as lock:
             temp.write(new)
         os.replace(temp.name, path)
     path.chmod(0o600)
+    import uuid
+    stamp = Path(gate).with_name("approval-id")
+    with tempfile.NamedTemporaryFile(dir=stamp.parent, delete=False) as temp:
+        temp.write(uuid.uuid4().hex.encode())
+    os.replace(temp.name, stamp)
     print(f"key authorized (restricted to {ip}, gate only)")
 PYTHON

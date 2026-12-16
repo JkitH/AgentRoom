@@ -17,19 +17,24 @@ def analysis_flags(worktree=None):
             "--setting-sources", "", "--settings", '{"disableAllHooks":true}', "--no-session-persistence"]
 
 
-def catalog(binary, env):
+def catalog(binary, env, *, probe_approval=False):
     request = {"type": "control_request", "request_id": "catalog", "request": {"subtype": "initialize"}}
+    flags = ["--permission-mode", "default", "--permission-prompt-tool", "stdio"] if probe_approval else []
     try:
         result = subprocess.run([binary, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                                  "--verbose", "--no-session-persistence", "--strict-mcp-config", "--mcp-config",
-                                 '{"mcpServers":{}}', "--settings", '{"disableAllHooks":true}'],
+                                 '{"mcpServers":{}}', "--settings", '{"disableAllHooks":true}', *flags],
                                 env=env, cwd=env.get("HOME"), input=json.dumps(request) + "\n",
                                 capture_output=True, text=True, check=True, timeout=8)
         for line in result.stdout.splitlines():
-            reply = json.loads(line).get("response", {})
+            event = json.loads(line)
+            reply = event.get("response", {})
             if reply.get("request_id") == "catalog":
+                if probe_approval:
+                    return ({"stdio": True} if event.get("type") == "control_response"
+                            and reply.get("subtype") == "success" and isinstance(reply.get("response"), dict) else {})
                 return catalog_fields(reply.get("response") or {})
-    except (ValueError, OSError, subprocess.SubprocessError):
+    except (ValueError, OSError, TypeError, AttributeError, subprocess.SubprocessError):
         pass
     return {}
 

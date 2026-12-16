@@ -1,4 +1,4 @@
-"""One local Codex App Server turn over duplex JSONL. Remote and group runs use their own adapters."""
+"""One Codex App Server turn over duplex JSONL, on the laptop or installed gate."""
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -7,6 +7,17 @@ from typing import Optional
 
 import rpc_stdio
 from rpc_stdio import ProtocolError, require
+
+
+def initialize():
+    return {"clientInfo": {"name": "agentroom", "version": "1"},
+            "capabilities": {"experimentalApi": True, "requiredHumanApproval": True}}
+
+
+def probe(binary, env):
+    """A real App Server handshake without starting a thread or sending a prompt."""
+    frame = {"id": "approval-probe", "method": "initialize", "params": initialize()}
+    return rpc_stdio.probe([binary, "app-server"], env, frame) is not None
 
 
 @dataclass
@@ -165,8 +176,7 @@ class Channel(rpc_stdio.Channel):
         self.streams = {}
         self.acc.handoff_text = ""
         self.has_final_answer = False
-        self.call("initialize", {"clientInfo": {"name": "agentroom", "version": "1"},
-                                 "capabilities": {"experimentalApi": True, "requiredHumanApproval": True}})
+        self.call("initialize", initialize())
 
     def call(self, method, params):
         self.pending_rpc.add(method)

@@ -38,7 +38,7 @@ Claude 需要權限時，聊天室會顯示指令、目標檔案或工具參數�
 
 本機 Hermes 單人對話與交接支援原生及 Docker 版 TUI gateway。核准前請核對實例名稱、工作目錄和操作原因。若容器內的路徑不同，卡片會同時列出本機目錄。可選「允許一次」或「拒絕」，部分請求也能選「這次都允許」。AgentRoom 只會逐筆回覆，不會將選擇存成 Hermes 的永久規則。[D3 驗收紀錄與版本限制](docs/D3-acceptance.zh-TW.md)
 
-本機 Antigravity 單人對話與交接使用 `agy acp --stdio`，已在 CLI **1.5.31** 實測。Antigravity 在 `default` 模式下套用既有規則，需要詢問時會在聊天室顯示指令、工作目錄或檔案變更。「這次都允許」只涵蓋該輪後續符合條件的指令、寫檔與編輯。AgentRoom 逐筆回覆，不建立永久規則。[D4 驗收紀錄與版本限制](docs/D4-acceptance.zh-TW.md)
+本機和 SSH 的 Antigravity 單人對話與交接使用 `agy acp --stdio`，已在 CLI **1.5.31** 實測。Antigravity 在 `default` 模式下套用既有規則，需要詢問時會在聊天室顯示指令、工作目錄或檔案變更。「這次都允許」只涵蓋該輪後續符合條件的指令、寫檔與編輯。AgentRoom 逐筆回覆，不建立永久規則。[D4 驗收紀錄與版本限制](docs/D4-acceptance.zh-TW.md)
 
 送出前，請看送出鍵左邊的核准提示。它會跟著選取的 agent 或開頭的 `@暱稱` 切換。舊版 Hermes CLI 會略過指令核准。若撰寫訊息期間核准方式已變更，AgentRoom 會保留草稿，等你確認新提示後再送出。[D5 驗收紀錄與限制](docs/D5-acceptance.zh-TW.md)
 
@@ -87,7 +87,9 @@ Claude、Codex、Antigravity 和已綁定的 Hermes 都能接手工作。每則�
 | 筆電的 AgentRoom | 按「加入資料夾 → 另一台電腦」，輸入 Mac mini 的短帳號與位址，例如 `alex@mac-mini.local`，再按「連線並設定」。 |
 | 筆電自動開啟的終端機 | 核對 SSH 顯示的主機指紋，若出現密碼提示，輸入 Mac mini 的登入密碼。AgentRoom 會自動傳送檔案、設定專用金鑰並測試連線。 |
 
-回到筆電選取 Mac mini 上的資料夾，就能讓 agent 在 mini 上執行並修改檔案。只有筆電需要開著 AgentRoom.app。若 Mac mini 先前已經配對，請在遠端資料夾選擇器按「重新配對」，更新支援自動交接的門衛程式。
+回到筆電選取 Mac mini 上的資料夾，就能讓 agent 在 mini 上執行並修改檔案。只有筆電需要開著 AgentRoom.app。若 Mac mini 先前已經配對，請在遠端資料夾選擇器按「重新配對」更新門衛。門衛或 CLI 不支援核准時，系統會保留草稿並暫停送出該位夥伴的單人任務（Claude Code、Codex 或 Antigravity）。
+
+**SSH · 遠端逐筆核准**適用於 Claude Code、Codex 和 Antigravity 的單人對話及三者之間的交接。既有主機請重新配對，安裝含 ACP 模組的 v2 門衛。請先核對 SSH 目標、執行帳號、遠端目錄和工具參數。交接與交回驗收時各自重新核准。「這次都允許」不涵蓋 Claude 的 MCP 工具、Codex 的指定網路連線與額外權限，以及 Antigravity 無法辨識的工具。CLI 已允許的操作可能直接改檔。連線中斷時，請先檢查遠端檔案再決定是否重送。[SSH 隔離測試與待驗收項目](docs/D8-acceptance.zh-TW.md)
 
 ## 管理 agent
 
@@ -105,7 +107,7 @@ Claude、Codex、Antigravity 和已綁定的 Hermes 都能接手工作。每則�
 - **使用多個 Hermes。** 開啟 Docker Desktop，再到設定按「重新檢查夥伴」。使用既有容器時，把專案資料夾掛入容器，讓 Hermes 能修改檔案。已有 `hermes-data` 資料卷和官方映像時也可直接使用。每個實例會分別記住自己的工作階段。
 - **移除單一 Hermes。** 到「設定 → Hermes 的身分」按「請它離開」。之後選「請它回來」可繼續使用，選「永久移除」會從 AgentRoom 移除這筆記錄，重新檢查或重開 App 都會略過它。Hermes 安裝、Docker 資料和原有對話都會保留。
 - **中斷 Mac mini 連線。** 從「加入資料夾」選「中斷另一台電腦的連線」。專案對話、主機原有的 SSH 金鑰授權和 Claude Code、Codex 等 CLI 的登入狀態都會保留。
-- **執行權限。** Codex 使用 `workspace-write` 沙盒。本機 Claude Code、Codex 與 Antigravity 的單人對話在聊天室核准。透過 SSH 執行的 Claude 和 Antigravity，以及舊版 Hermes CLI，都可以直接執行命令。原生與 Docker Hermes gateway 依各實例的設定決定何時詢問，支援的本機請求會顯示在聊天室。請選擇你信任的專案。
+- **執行權限。** Codex 使用 `workspace-write` 沙盒。本機和 SSH 的 Claude Code、Codex 與 Antigravity 單人對話會在 CLI 要求核准時顯示卡片。舊版 Hermes CLI 可以直接執行命令。原生與 Docker Hermes gateway 依各實例的設定決定何時詢問，支援的本機請求會顯示在聊天室。請選擇你信任的專案。
 
 ![桌邊的夥伴：滑鼠移上去就能切換模型與推理強度](docs/images/sidebar-hover.png)
 

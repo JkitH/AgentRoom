@@ -28,7 +28,7 @@ RUNTIME="$APP/Contents/Resources/AgentRoom"
 mkdir -p "$RUNTIME"/{server,web,remote}
 cp "$ROOT"/server/*.py "$RUNTIME/server/"
 cp "$ROOT"/web/*.{html,css,js} "$RUNTIME/web/"
-cp "$ROOT"/remote/{setup_host.sh,host_gate.py,host_login.sh} "$RUNTIME/remote/"
+cp "$ROOT"/remote/{setup_host.sh,host_gate.py,host_login.sh,interactive.py} "$RUNTIME/remote/"
 cp $OUT/AppIcon.icns $APP/Contents/Resources/AppIcon.icns
 KC=~/Library/Keychains/agentroom-signing.keychain-db
 if SHA=$(zsh "$SRC/signing.sh") && [[ -n "$SHA" ]] && codesign --force --sign "$SHA" --keychain $KC $APP 2>/dev/null; then

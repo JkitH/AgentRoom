@@ -19,6 +19,17 @@ def frame(message):
     return memoryview((json.dumps(message, ensure_ascii=False) + "\n").encode())
 
 
+def operation(name, args):
+    """Validate the same operation on either side of the SSH boundary."""
+    required = {"Bash": ("command",), "Read": ("file_path",), "Write": ("file_path", "content"),
+                "Edit": ("file_path", "old_string", "new_string")}
+    if (not isinstance(name, str) or not name.strip() or not isinstance(args, dict)
+            or any(not isinstance(args.get(key), str) for key in required.get(name, ()))
+            or name in required and not args[required[name][0]].strip()):
+        raise ProtocolError("Claude Code 權限請求的工具參數格式錯誤")
+    return name.lower() if name in required else "mcp" if name.startswith("mcp__") else "tool"
+
+
 class Channel:
     def __init__(self, proc, inbox, prompt):
         self.proc = proc
@@ -28,6 +39,7 @@ class Channel:
         self.ready = False
         self.finished = False
         self.requests = {}
+        self.tool_ids = {}
         self.seen = set()
         self.partial = None
         self.outgoing = deque([(None, frame({"type": "control_request", "request_id": self.init_id,
@@ -62,19 +74,28 @@ class Channel:
                 raise ProtocolError("Claude Code 權限請求格式錯誤或協議不相容")
             self.seen.add(rid)
             name, args = req["tool_name"], req["input"]
-            op = name.lower() if name in ("Bash", "Read", "Edit", "Write") else "mcp" if name.startswith("mcp__") else "tool"
-            required = {"Bash": ("command",), "Read": ("file_path",), "Write": ("file_path", "content"),
-                        "Edit": ("file_path", "old_string", "new_string")}
-            if any(not isinstance(args.get(key), str) for key in required.get(name, ())):
-                raise ProtocolError("Claude Code 權限請求的工具參數格式錯誤")
+            op = operation(name, args)
             description = req.get("description")
             aid, future = self.inbox.request(name, op, args, description if isinstance(description, str) else name)
             self.requests[rid] = (aid, future, args)
+            # Some versions omit tool_use_id. Never infer completion from a grant
+            # or from an ambiguous (reused) tool ID.
+            tid = req.get("tool_use_id")
+            if isinstance(tid, str) and tid:
+                self.tool_ids[tid] = aid if tid not in self.tool_ids else None
         else:
             if self.finished:
                 return True
             if kind == "system" and event.get("permissionMode") == "bypassPermissions":
                 raise ProtocolError("Claude Code 未啟用互動核准模式")
+            if kind == "user" and self.tool_ids:
+                for item in (event.get("message") or {}).get("content") or []:
+                    if not isinstance(item, dict) or item.get("type") != "tool_result":
+                        continue
+                    tid = item.get("tool_use_id")
+                    if self.tool_ids.get(tid) and isinstance(item.get("is_error"), bool):
+                        self.inbox.tool_finished(self.tool_ids[tid], "failed" if item["is_error"] else "completed")
+                        self.tool_ids[tid] = None
             if kind == "result":
                 if not self.ready or self.requests:
                     raise ProtocolError("Claude Code 在核准通道就緒或完成前結束")
@@ -141,6 +162,8 @@ def exchange(channel, acc, parse, limit, stopped, stderr_tail, raw_log):
                     channel.write()
                 continue
             chunk = os.read(fd, 65536)
+            if len(buffers[fd]) + len(chunk) > 16 * 1024 * 1024:
+                raise ProtocolError("Claude Code 核准通道訊息過大")
             for line in byte_lines(buffers[fd], chunk):
                 if not line.strip():
                     continue

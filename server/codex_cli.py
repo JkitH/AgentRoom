@@ -60,7 +60,7 @@ def model_list(binary, env):
     return {"model_list": list(choices.items()), "effort_levels": levels}
 
 
-def status(binary, env):
+def status(binary, env, *, models=True):
     if not binary:
         return {"state": "missing", "hint": "請在專案所在的 Mac 安裝 Codex CLI"}
     try:
@@ -69,7 +69,7 @@ def status(binary, env):
     except (OSError, subprocess.TimeoutExpired):
         return {"state": "error", "hint": "無法檢查 Codex CLI 登入狀態"}
     if result.returncode == 0:
-        return {"state": "ok", **model_list(binary, env)}
+        return {"state": "ok", **(model_list(binary, env) if models else {})}
     if "not logged in" in (result.stdout + result.stderr).lower():
         return {"state": "login", "hint": f"請在終端機執行 {shlex.quote(binary)} login"}
     return {"state": "error", "hint": "請用 codex login status 檢查 CLI 狀態"}

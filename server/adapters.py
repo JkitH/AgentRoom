@@ -183,12 +183,12 @@ def known_hosts_option(data_dir) -> str:
     return f'UserKnownHostsFile="{path}"'
 
 
-def ssh_base(cfg: dict, data_dir) -> list:
+def ssh_base(cfg: dict, data_dir, *, strict=False) -> list:
     """ssh to the host with the dedicated AgentRoom key (the host forces its gate script for this key)."""
     key = os.path.expanduser(cfg.get("ssh_key") or "~/.ssh/agentroom_host")
     return [os.environ.get("AGENTROOM_SSH", "ssh"), "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=10",
             "-o", "ControlPath=none", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3",
-            "-o", "StrictHostKeyChecking=accept-new", "-o", known_hosts_option(data_dir),
+            "-o", "StrictHostKeyChecking=" + ("yes" if strict else "accept-new"), "-o", known_hosts_option(data_dir),
             "-T", cfg["remote"]]
 
 
@@ -231,7 +231,7 @@ def gemini_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     if not cfg.get("analysis") and not cfg.get("worktree"):
         return [cfg.get("bin") or "agy", "acp", "--stdio"], ""
     argv = [cfg.get("bin") or "agy", "--output-format", "stream-json"]
-    argv += antigravity_cli.permission_flags(cfg.get("analysis"), cfg.get("worktree"), [])
+    argv += antigravity_cli.permission_flags(cfg.get("analysis"), cfg.get("worktree"))
     if not re.search(r"-(low|medium|high|xhigh|max)$", cfg.get("model") or ""):
         argv += ["--effort", cfg.get("effort") or DEFAULT_EFFORT]  # a model like gemini-4-x-high already says it
     if cfg.get("model"):
