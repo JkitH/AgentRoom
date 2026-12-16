@@ -12,6 +12,7 @@ import antigravity_acp
 import claude_stdio
 import codex_stdio
 import hermes_stdio
+import ssh_group
 from ssh_protocol import Link, VERSION, require
 
 UNAVAILABLE = "SSH 無法核准，請檢查遠端夥伴的登入狀態並重新配對更新門衛。"
@@ -241,11 +242,14 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                 link.send("decision", key=key, decision="allow_once" if decision == "allow_run" else decision)
 
 
-def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *, request):
+def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *, request, preview=None):
     """Never replay an interrupted operation, including an unacknowledged decision."""
     try:
         link = Link(proc.stdout.fileno(), proc.stdin.fileno(), request["run_id"], request["channel"])
-        exchange(link, prompt, inbox, acc, parse, int(limit), stopped, request)
+        if "group" in request:
+            ssh_group.exchange(link, prompt, inbox, acc, parse, int(limit), stopped, request, preview)
+        else:
+            exchange(link, prompt, inbox, acc, parse, int(limit), stopped, request)
         if stopped():
             link.send("stop")
         proc.stdin.close()

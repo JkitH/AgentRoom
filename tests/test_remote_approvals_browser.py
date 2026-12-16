@@ -1,4 +1,5 @@
 """SSH cards in the same real browser/service harness as the local approval suite."""
+import shutil
 import unittest
 
 from test_approval_browser import sync_playwright
@@ -10,6 +11,42 @@ if sync_playwright:
 
 @unittest.skipUnless(sync_playwright, "Browser tests require Python Playwright and Chrome")
 class RemoteApprovalBrowser(RemoteService):
+    def test_remote_writer_cards_survive_mobile_reload(self):
+        shutil.copyfile(self.cli, self.peer)
+        self.api(self.base + "repository", {})
+        self.refresh()
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            page.goto(self.url + "/?lang=zh-TW")
+            expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+            page.locator("#modeBtn").click()
+            page.locator(".worktree-toggle").click()
+            page.locator("#input").fill("@claude @codex WORKTREE_TEST")
+            expect(page.locator("#approvalHint")).to_contain_text("SSH · 寫入者逐一核准")
+            page.locator("#sendBtn").click()
+            queue = page.locator("#approvalQueue")
+            expect(queue.locator("button")).to_have_count(2, timeout=30_000)
+            cards = self.pending_writers(self.pid, ["claude", "codex"])
+            page.reload()
+            expect(queue.locator("button")).to_have_count(2, timeout=30_000)
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            for agent, decision in [("claude", "deny"), ("codex", "allow_run")]:
+                card = cards[agent]
+                queue.locator(f'button[data-run="{card["run_id"]}"]').click()
+                panel = page.locator(f'.approval[data-approval="{card["approval_id"]}"]')
+                expect(panel).to_contain_text(self.target)
+                expect(panel).to_contain_text(card["cwd"])
+                expect(panel).to_contain_text("合併由你決定")
+                expect(panel.locator("button")).to_have_count(2)
+                panel.locator(f'[data-decision="{decision}"]').click()
+                expect(panel).to_have_count(0)
+            self.wait_done(self.pid)
+            for status in ("denied", "allowed"):
+                expect(page.locator(f'.approval-log[data-status="{status}"]')).to_have_count(1, timeout=20_000)
+            self.assertFalse((self.mini / "codex.txt").exists())
+            browser.close()
+
     def test_hermes_mobile_profile_alias_and_reload(self):
         profile = self.mini.parent / ".hermes/profiles/editor"
         profile.mkdir(parents=True)

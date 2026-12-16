@@ -30,7 +30,7 @@ AUTO_OPERATIONS = {
 
 
 def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, hermes_gateway=False,
-                          writer=None, handoff=False, ssh_interactive=False):
+                          writer=None, handoff=False, ssh_interactive=False, ssh_group=False):
     """Describe the selected launch path, independently of executable availability."""
     protocol = {"claude": "Claude Code stdio", "gemini": "Antigravity ACP", "codex": "Codex App Server"}.get(agent)
     if agent == "hermes" and (hermes_gateway or ssh_interactive):
@@ -40,6 +40,12 @@ def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, 
         decisions += ("allow_permissions",)
     # Group processes keep their restricted adapters. Authorize the writer
     # before launch without enabling native sandbox escalation in those adapters.
+    if remote and parallel and ssh_group:
+        operation = writer or "analysis"
+        enabled = enabled and supports(agent, operation)
+        return {"mode": "ssh_group", "group": operation, "protocol": "SSH", "interactive": False,
+                "decisions": ("deny", "allow_run") if enabled and operation in ("worktree", "direct") else (),
+                "local": False, "remote": True, "enabled": enabled}
     if not remote and parallel and writer in ("worktree", "direct") and supports(agent, writer):
         mode = writer
     elif parallel:

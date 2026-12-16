@@ -1,6 +1,6 @@
 # D8 SSH 遠端操作核准驗收
 
-2026-12-16，基準為合併 #12、#13 後的 `main`（`0f7aa82`）。D8.1 涵蓋共用雙向通道與 Claude Code 單人對話，D8.2 加入 Codex App Server 與 Claude → Codex → Claude 交接，D8.3 在 [#15](https://github.com/JkitH/AgentRoom/pull/15) 的兩筆提交上加入 Antigravity ACP。D8.4 接續 [#16](https://github.com/JkitH/AgentRoom/pull/16) 加入 Hermes TUI gateway。**本機隔離驗證已跑過，外部 macOS 和 Linux 主機仍待驗收。**
+2026-12-16，基準為合併 #12、#13 後的 `main`（`0f7aa82`）。D8.1 涵蓋共用雙向通道與 Claude Code 單人對話，D8.2 加入 Codex App Server 與 Claude → Codex → Claude 交接，D8.3 在 [#15](https://github.com/JkitH/AgentRoom/pull/15) 的兩筆提交上加入 Antigravity ACP。D8.4 接續 [#16](https://github.com/JkitH/AgentRoom/pull/16) 加入 Hermes TUI gateway。D8.5 以合併 #15、#16 後的 `main`（`5100e39`）和 D8.4 為基礎，加入多人工作流程。**本機隔離驗證已跑過，外部 macOS 和 Linux 主機仍待驗收。**
 
 ## 已測環境
 
@@ -83,6 +83,26 @@ Chrome 以 390 × 844 繁中介面從 Claude 輸入框點名另一個 Profile，
 python3 -B tests/check_hermes_gateway.py --gate-hermes /path/to/hermes
 ```
 
+## D8.5 多人工作流程
+
+接續 [#17](https://github.com/JkitH/AgentRoom/pull/17)。既有主機需重新配對，安裝含 `ssh_group.py` 的 v2 門衛。多人核准綁定本輪、遠端帳號、配對、專案和個別工作目錄。門衛與本機都確認決策後才傳送寫入任務。每位寫入者只有「拒絕」和「允許本輪」兩種決策，保留各自的工具限制。唯讀參與者可先執行。
+
+| 情境 | 本機隔離環境核對結果 |
+| --- | --- |
+| 唯讀與多人改檔 | 受控 CLI 驗證 Claude、Codex、Antigravity、Hermes 的獨立工作目錄和改檔結果。唯讀模式可單獨停止。重新整理後仍可分別核准待處理的寫入者。 |
+| 各做一版 | 在同一台 Mac 以臨時金鑰、OpenSSH 回環和真正的 Git worktree 啟動三位寫入者。允許 Codex、拒絕 Claude、停止 Antigravity。只有 Codex 產生變更，手動合併後才改到原專案。 |
+| 斷線 | 以 OpenSSH 切斷其中一條待核准連線。該卡失效，未動過的工作目錄回收，另一位仍可完成並送回審查。 |
+| 直接改檔 | 未提交的專案可選 Claude 或 Codex 為唯一寫入者。受控 Codex 完成唯讀分析時，Claude 仍在等待。核准後 Claude 才寫入原目錄。等待期間建立 Git 提交會取消直接改檔。 |
+| 衝突修正 | 在原分支製造同名檔案衝突。新的修正任務帶有來源提交，拒絕後清除未改動的衝突副本，再次請求必須重新核准。修正版需另外審查合併。 |
+| 目標與版本 | 缺少新版門衛、舊草稿、錯誤執行識別、跨輪核准及不支援的決策均無法啟動寫入。核准前移動目標分支會取消執行。保留等待期間手動新增的 Git 忽略檔。 |
+| 核准過期與停止 | 縮短等待期限確認逾時後不能再寫入。等待中更換配對識別，兩張舊卡都失效。停止已開始寫入的 Claude 後，部分變更保留供審查，Codex 仍可完成。 |
+
+**真實模型驗證**使用同一台 Mac、臨時 SSH 金鑰和空白測試專案。Claude Code 2.1.153（`claude-sonnet-4-6`）第一次啟動時，`worktree` MCP 伺服器仍在連線，模型只拿到讀取工具。門衛現在會先確認伺服器已連線且提供 `edit_file`，才把寫入任務交給模型。重新驗證時，Claude 只在自己的副本新增 `d85.txt`，拒絕的另一位未寫入。審查後手動合併，原專案才出現測試檔。
+
+另以真實 Claude 和 Codex CLI 0.178.0-alpha.5 同時接收一則需求，分別核准後各自在獨立副本建立 `d85.txt`。確認兩份差異都只有該檔案，捨棄 Codex 版本後原專案仍未變動，合併 Claude 版本後核對檔案內容。這輪 Codex 未回報模型名稱。多人 Antigravity、Hermes 及衝突修正使用受控 CLI，尚待真實模型驗證。
+
+外部網路中斷及外部主機的檔案系統差異仍待確認。服務或網路突然中斷後，若無法取得遠端審查結果，請先檢查原專案和 worktree，再決定是否重送。
+
 ## 自動驗收
 
 D8.1 的完整回歸啟動時收集的 166 項全部通過。補齊案例及調整停止流程後，再跑 34 項，包含 16 項 D8 測試、本機 Claude、交接和工作樹。兩批重疊 19 項，逐一比對測試 ID 後，共 **181 項通過，0 失敗，0 略過**。最後一次 OpenSSH 回環實測也已使用更新後的停止流程。
@@ -93,7 +113,9 @@ D8.3 針對本次變更選跑 **126 項，全部通過**。按測試 ID 去重�
 
 D8.4 依測試 ID 去重並核對完整清單，分批執行共 **223 項通過，0 失敗，0 略過**。其中有 41 項 SSH 協議與服務測試、40 項瀏覽器測試。額外執行的原生 Hermes 離線檢查及 OpenSSH 回環驗證未計入這個數字。
 
-系統 Python 已通過語法及模組載入檢查，JavaScript 和 zsh 語法檢查通過。在暫存目錄執行 Mac 建置腳本的資源複製步驟，核對 D8.2 的 23 個、D8.3 的 24 個、D8.4 的 27 個配對檔案及各版的 8 個 JavaScript 入口檔。未重新簽署或覆蓋已安裝的 App。
+D8.5 分批執行回歸，按測試 ID 去重並計入重跑結果，共 **235 項通過，0 失敗，0 略過**。其中有 51 項 SSH 協議和服務測試、41 項瀏覽器測試。另以 OpenSSH 回環重跑斷線與核准流程，以真實 Claude 及 Codex 測試並行寫入。這些額外檢查未計入上述數字。
+
+系統 Python 已通過語法及模組載入檢查，JavaScript 和 zsh 語法檢查通過。在暫存目錄執行 Mac 建置腳本的資源複製步驟，核對 D8.2 的 23 個、D8.3 的 24 個、D8.4 的 27 個、D8.5 的 28 個配對檔案及各版的 8 個 JavaScript 入口檔。未重新簽署或覆蓋已安裝的 App。
 
 | 驗收項目 | 已核對的行為 |
 | --- | --- |
@@ -108,7 +130,7 @@ D8.4 依測試 ID 去重並核對完整清單，分批執行共 **223 項通過�
 從專案根目錄執行。瀏覽器測試使用 Python Playwright 和 Chrome。
 
 ```sh
-python3 -B -m unittest discover -s tests -p 'test_remote_approvals*.py' -v
+python3 -B -m unittest discover -s tests -p 'test_remote*approvals*.py' -v
 python3 -B -m unittest discover -s tests -v
 ```
 
@@ -119,7 +141,7 @@ python3 -B -m unittest discover -s tests -v
 - [ ] 記錄主機系統、CLI、模型、門衛協議及實際提供的選項。沒有出現原生請求的執行不得計為核准驗收。
 - [ ] 在外部主機重跑 Codex 拒絕、允許、檔案變更及三段交接，確認三個獨立執行共用同一則使用者需求，權限彼此隔離。
 - [ ] 在外部主機升級至含 ACP 的門衛，驗證 Antigravity 續接、寫檔、編輯、指令、停止及交接。另記錄 CLI 直接執行、未出現卡片的情境。
-
 - [ ] 在外部主機用已登入的 Hermes 和真實模型，測試預設及具名 Profile、實際指令、暱稱交接、拒絕、允許、停止、續接及混合專案同步。比對卡片、核准記錄和實際檔案。
+- [ ] 用外部 macOS 和 Linux 主機各跑一次多人唯讀、四人 worktree、直接改檔和衝突修正。使用真實模型，記錄各自的執行目錄、核准選項及合併前後的檔案差異。等待中斷開其中一條連線，確認其他回合可完成，過期的決策無法重用。
 
-Claude、Codex、Antigravity 與 Hermes 在遠端交接時，雙方都必須支援核准且配對一致。D8.5 將驗收多人工作流程。
+Claude、Codex、Antigravity 與 Hermes 在遠端交接時，雙方都必須支援核准且配對一致。
