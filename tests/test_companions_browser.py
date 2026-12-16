@@ -1,0 +1,161 @@
+"""First launch, characters and appearance in the real page."""
+import json
+import re
+import unittest
+
+from test_project_locations import ProjectService
+
+try:
+    from playwright.sync_api import expect, sync_playwright
+except ModuleNotFoundError as exc:
+    if exc.name != "playwright":
+        raise
+    sync_playwright = None
+
+
+@unittest.skipUnless(sync_playwright, "Browser tests require Python Playwright and Google Chrome")
+class CompanionsBrowser(ProjectService):
+    def setUp(self):
+        super().setUp()
+        self.pw = sync_playwright().start()
+        self.addCleanup(self.pw.stop)
+        self.browser = self.pw.chromium.launch(channel="chrome")
+        self.addCleanup(self.browser.close)
+
+    def open(self, **options):
+        page = self.browser.new_page(viewport={"width": 1180, "height": 800}, **options)
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(str(e)))
+        page.goto(self.url + "/?lang=zh-TW")
+        return page
+
+    def first_run(self):
+        self.stop_service()
+        self.cfg["onboarded"] = False
+        self.configure()
+        self.start_service()
+
+    def test_first_launch_ticks_off_each_step_and_sends_the_first_message(self):
+        self.first_run()
+        page = self.open()
+        setup, steps = page.locator("#setup"), page.locator(".step")
+        expect(setup).to_be_visible(timeout=30_000)
+        for i in range(2):
+            expect(steps.nth(i)).to_have_class("step now", timeout=30_000)
+            steps.nth(i).get_by_role("button", name="下一步").click(timeout=30_000)
+            expect(steps.nth(i)).to_have_class("step done")
+        # the Mac app's folder panel answers through this function
+        page.evaluate("path => window.onNativeFolder(path)", str(self.project))
+        expect(steps.nth(2)).to_have_class("step done")
+        expect(steps.nth(2).locator(".sum")).to_have_text("demo")
+        page.locator('[data-seat="hermes"]').click()
+        expect(steps.nth(3).locator(".risk")).to_be_visible()
+        page.locator('[data-seat="claude"]').click()
+        expect(steps.nth(3).locator(".risk")).to_be_hidden()
+        page.locator(".first input").fill("ANALYSIS_TEST hello")
+        page.locator(".first input").press("Enter")
+        expect(setup).to_be_hidden(timeout=10_000)
+        expect(page.locator(".bubble")).to_have_text("ANALYSIS_TEST hello")
+        page.reload()
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        expect(setup).to_be_hidden()
+        self.assertTrue(json.loads((self.data / "config.json").read_text())["onboarded"])
+        self.assertEqual(self.errors, [])
+
+    def test_first_launch_can_be_skipped_and_replayed(self):
+        self.first_run()
+        page = self.open()
+        page.locator("#setupSkip").click(timeout=30_000)
+        expect(page.locator("#empty")).to_be_visible()
+        page.reload()
+        expect(page.locator("#empty")).to_be_visible(timeout=30_000)
+        expect(page.locator("#setup")).to_be_hidden()
+        page.locator("#settingsBtn").click()
+        page.get_by_role("button", name="重看新手教學").click()
+        expect(page.locator("#setup")).to_be_visible()
+        self.assertEqual(self.errors, [])
+
+    def test_character_change_shows_everywhere_and_taken_ones_are_locked(self):
+        self.api("projects", {"host": "local", "path": str(self.project)})
+        page = self.open()
+        pill = page.locator('.pill[data-a="claude"] svg')
+        expect(pill).to_have_class("ch ch-claude is-ok", timeout=30_000)
+        page.locator("#settingsBtn").click()
+        faces = page.locator('[data-faces="claude"]')
+        expect(faces.locator('[data-face="codex"]')).to_be_disabled()
+        faces.locator('[data-face="iris"]').click()
+        expect(faces.locator('[data-face="iris"]')).to_have_attribute("aria-checked", "true")
+        expect(pill).to_have_class("ch ch-iris is-ok")
+        page.locator('[data-cast="codex"]').click()
+        faces = page.locator('[data-faces="codex"]')
+        expect(faces.locator('[data-face="iris"]')).to_be_disabled()
+        expect(faces.locator('[data-face="claude"]')).to_be_enabled()
+        self.assertEqual(self.errors, [])
+
+    def test_a_fifth_companion_is_awake_and_clear_of_the_mode_button(self):
+        self.stop_service()
+        self.cfg["custom_agents"] = [{"id": "cli-helper", "enabled": True, "name": "小幫手",
+                                      "command": "/bin/echo", "args": [], "output": "text"}]
+        self.configure()
+        self.start_service()
+        self.api("projects", {"host": "local", "path": str(self.project)})
+        page = self.open()
+        pill = page.locator('.pill[data-a="cli-helper"]')
+        expect(pill.locator("svg")).to_have_class(re.compile("is-ok"), timeout=30_000)
+        for width in (1180, 760, 390):
+            page.set_viewport_size({"width": width, "height": 820})
+            name, mode = pill.locator(".nm").bounding_box(), page.locator("#modeBtn").bounding_box()
+            apart = (name["x"] + name["width"] <= mode["x"] + 1 or mode["x"] + mode["width"] <= name["x"] + 1
+                     or name["y"] + name["height"] <= mode["y"] + 1 or mode["y"] + mode["height"] <= name["y"] + 1)
+            self.assertTrue(apart, (width, name, mode))
+        self.assertEqual(self.errors, [])
+
+    def test_appearance_follows_the_system_until_switched(self):
+        self.api("projects", {"host": "local", "path": str(self.project)})
+        page = self.open(color_scheme="dark")
+        root = page.locator("html")
+        expect(root).to_have_attribute("data-theme", "dark")
+        page.emulate_media(color_scheme="light")
+        expect(root).to_have_attribute("data-theme", "light")
+        page.locator("#lookBtn").click(timeout=30_000)
+        expect(root).to_have_attribute("data-theme", "dark")
+        page.reload()
+        expect(root).to_have_attribute("data-theme", "dark")
+        page.locator("#settingsBtn").click(timeout=30_000)
+        page.locator('[data-sp-jump="sp-look"]').click()
+        page.locator("#spFollow").check()
+        expect(root).to_have_attribute("data-theme", "light")
+        self.assertEqual(self.errors, [])
+
+    def test_streamed_words_go_beside_the_character_not_into_it(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        page = self.open()
+        expect(page.locator(".hello")).to_be_visible(timeout=30_000)
+        self.api(f"projects/{pid}/send", {"agents": ["claude", "hermes"], "mode": "analysis", "text": "ANALYSIS_TEST"})
+        live = page.locator(".live").first
+        expect(live.locator(".said > .body")).to_contain_text("Claude started", timeout=20_000)
+        expect(live.locator(".av svg .p, .av svg image").first).to_be_attached()
+        expect(live.locator(".av svg p")).to_have_count(0)
+        (self.project / "release").touch()
+        self.assertEqual(self.errors, [])
+
+    def test_warning_beside_the_send_button_never_moves_the_desk(self):
+        self.api("projects", {"host": "local", "path": str(self.project)})
+        page = self.open()
+        expect(page.locator(".hello")).to_be_visible(timeout=30_000)
+        hint = page.locator("#approvalHint")
+        places = set()
+        for size in ({"width": 1180, "height": 800}, {"width": 390, "height": 844}):
+            page.set_viewport_size(size)
+            for agent in ("claude", "hermes", "gemini", "codex"):
+                page.evaluate("a => pick(a)", agent)
+                if agent == "hermes":
+                    expect(hint).to_contain_text("不會先問你")
+                places.add((size["width"], *page.evaluate(
+                    "['.bench', '.box', '#ideas'].map(q => Math.round(document.querySelector(q).getBoundingClientRect().top))")))
+        self.assertEqual(len(places), 2, places)
+        self.assertEqual(self.errors, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

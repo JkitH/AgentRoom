@@ -249,7 +249,7 @@ class ProjectService(unittest.TestCase):
         opener = self.bin / "open"
         opener.write_text('#!/bin/sh\n[ "$1" = -a ] && [ "$2" = Terminal ] || exit 1\n"$3" </dev/null &\n')
         opener.chmod(0o700)
-        self.cfg = {"agents": {a: {"bin": str(self.cli)} for a in ("claude", "gemini", "hermes", "codex")}}
+        self.cfg = {"onboarded": True, "agents": {a: {"bin": str(self.cli)} for a in ("claude", "gemini", "hermes", "codex")}}
         self.cfg["agents"]["hermes"]["docker_bin"] = "/usr/bin/false"
         self.configure()
         self.srv = None

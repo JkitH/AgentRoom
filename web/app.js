@@ -2,7 +2,14 @@
 const TOKEN = window.AGENTROOM_TOKEN;
 const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agentroom;
 const NATIVE = !!bridge;
-if (NATIVE) document.body.classList.add("native");
+if (NATIVE) {
+  document.body.classList.add("native");
+  // The page covers the title bar, so its empty parts have to move the window themselves.
+  document.addEventListener("mousedown", (e) => {
+    if (e.button === 0 && e.target.closest(".win-bar, #top, .brand") && !e.target.closest("button, a, input, select, #ppath"))
+      bridge.postMessage({ action: "drag" });
+  });
+}
 
 const $ = (s) => document.querySelector(s);
 const store = {
@@ -52,7 +59,7 @@ function selectAgentStatuses() {
     const keys = [];
     for (const item of localHermes) {
       const key = "hermes:" + item.id;
-      AG[key] = { ...item, name: item.nickname || "Hermes · " + item.name, color: AG.hermes.color, where: item.kind, instance: item.id };
+      AG[key] = { ...item, name: item.nickname || "Hermes · " + item.name, color: FACES[faceOf(key)]?.color || "#8E97A8", where: item.kind, instance: item.id };
       keys.push(key);
     }
     ORDER.splice(ORDER.indexOf("hermes") + 1, 0, ...keys);
@@ -87,6 +94,15 @@ function selectAgentStatuses() {
     selected = "";
   }
   if (["analysis", "worktree"].includes(paired)) participants = participants.filter(a => eligible(paired).includes(a));
+}
+/* Every agent wears its character's colour. */
+function wearFaces(faces) {
+  faceMap = faces || {};
+  for (const [a, s] of Object.entries(allAgents)) {
+    const face = FACES[faceOf(a)];
+    if (face) s.color = face.color;
+    if (s.local) s.local.color = s.color;
+  }
 }
 let projects = [];
 let cur = null;        // current project
@@ -139,10 +155,11 @@ async function api(path, opts = {}, pid = cur?.id) {
   return j;
 }
 
-function toast(t) {
+function toast(t, ms = 3500) {
   const el = $("#toast");
   el.textContent = t; el.hidden = false;
-  clearTimeout(toast._t); toast._t = setTimeout(() => (el.hidden = true), 3500);
+  clearTimeout(toast._t); toast._t = setTimeout(() => (el.hidden = true), ms);
+  (document.querySelector("dialog[open]") || document.body).append(el);  // above an open dialog
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -232,20 +249,32 @@ function md(src) {
 }
 
 /* ------------------------------------------------------------ rendering */
-const color = (a) => (AG[a] || {}).color || "#888";
+const color = (a) => (AG[a] || {}).color || FACES[faceOf(a)]?.color || "#8E97A8";
 const aname = (a) => (AG[a] || {}).name || a;
 const speaker = (m) => m.instance_name || aname(m.agent);
+// a local Hermes instance is its own participant, with its own character
+const speakerId = (m) => (m.instance && faceOf("hermes:" + m.instance) ? "hermes:" + m.instance : m.agent);
+const anyName = (a, name) => (AG[a]?.custom || AG[a]?.nickname || AG[a]?.instance ? `<span class="no-i18n">${esc(name)}</span>` : esc(name));
 const hhmm = (ts) => new Date(ts).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
 const dur = (ms) => (ms < 60000 ? Math.round(ms / 1000) + " 秒" : Math.floor(ms / 60000) + " 分 " + Math.round((ms % 60000) / 1000) + " 秒");
 
+const toolKinds = [
+  [/^(read|view|open|glob|grep|ls|list|search|find|cat|notebookread)/i, "看", (n) => `看了 ${n} 次檔案`],
+  [/(edit|write|patch|create|delete|file_change|update_file)/i, "改", (n) => `改了 ${n} 次檔案`],
+  [/(bash|shell|exec|command|terminal|run)/i, "跑", (n) => `跑了 ${n} 個指令`],
+  [/(web|fetch|browser|url)/i, "查", (n) => `查了 ${n} 次網頁`],
+];
 function toolsHTML(tools, open) {
   if (!tools || !tools.length) return "";
   const shown = open ? tools.slice(-6) : tools;
   const short = (d) => (cur && d ? d.split(cur.path + "/").join("./").split(cur.path).join(".") : d || "");
+  const kind = (t) => toolKinds.find(([re]) => re.test(t.name));
   const rows = shown.map((t) =>
-    `<div class="tool${t.error ? " err" : ""}"><b>${esc(t.name)}</b><span>${esc(short(t.detail))}</span></div>`).join("");
+    `<div class="tool${t.error ? " err" : ""}"><b title="${esc(t.name)}">${kind(t)?.[1] || esc(t.name)}</b><span>${esc(short(t.detail))}</span></div>`).join("");
+  const counts = toolKinds.map((k) => [k, tools.filter((t) => kind(t) === k).length]).filter(([, n]) => n);
+  const other = tools.length - counts.reduce((sum, [, n]) => sum + n, 0);
   const blocked = tools.filter((t) => t.error).length;
-  const label = `用了 ${tools.length} 個工具` + (blocked ? ` · ${blocked} 個被擋下` : "");
+  const label = [...counts.map(([k, n]) => k[2](n)), other ? `用了 ${other} 次其他工具` : "", blocked ? `${blocked} 次沒有成功` : ""].filter(Boolean).join("，");
   return `<details class="tools"${open ? " open" : ""}><summary>${label}</summary>${rows}</details>`;
 }
 
@@ -267,11 +296,15 @@ function filesHTML(files) {
 const handoffPhase = {nickname_call: "已點名交接", nickname_work: "接手工作", nickname_review: "檢查交接結果", delegate: "已委派給 Codex", execute: "執行 Claude 的委派", review: "驗收 Codex 的結果"};
 
 const approvalOps = {hermes: "Hermes 操作", bash: "執行指令", write: "寫入檔案", edit: "修改檔案", read: "讀取檔案", file_change: "修改檔案", permissions: "額外權限", network: "網路存取", mcp: "呼叫 MCP 工具", tool: "執行工具"};
-const approvalChoices = {deny: "拒絕", allow_once: "允許一次", allow_run: "這次都允許", allow_permissions: "允許本輪使用此權限"};
+const approvalChoices = {allow_once: "允許一次", allow_run: "這次都允許", allow_permissions: "允許本輪使用此權限", deny: "拒絕"};
+const approvalAsks = {hermes: "想執行一個操作", bash: "想執行一個指令", write: "想寫入檔案", edit: "想修改檔案", read: "想讀取檔案", file_change: "想修改檔案",
+  permissions: "想多要一些權限", network: "想連上網路", mcp: "想使用外部工具", tool: "想使用一個工具",
+  worktree: "想開始改自己的那一版", direct: "想直接修改這個資料夾", legacy_handoff: "想接手，而且會直接執行指令"};
+const mayChangeFiles = ["hermes", "bash", "mcp", "tool"];
 const launchScopes = {
-  worktree: {title: "獨立改檔", allow: "允許本輪改檔", hint: "只允許這位 agent 在自己的 worktree 改檔。本輪不逐筆詢問，完成後可審查並決定是否合併。"},
-  direct: {title: "直接改原專案", allow: "允許直接改檔", hint: "這位 agent 會直接修改原專案，本輪不逐筆詢問。其他參與者只能讀取。"},
-  legacy_handoff: {title: "舊版 Hermes 交接", allow: "允許本輪執行", hint: "舊版 Hermes 會略過指令核准，可能直接改檔或執行指令。拒絕會停止這條交接。"}
+  worktree: {title: "獨立改檔", allow: "允許本輪改檔", hint: "它會在自己的副本裡改，不會動到你的檔案。這次不會再逐一問你，做完後由你決定要不要採用。"},
+  direct: {title: "直接改原專案", allow: "允許直接改檔", hint: "它會直接改你的檔案，這次不會再逐一問你。其他夥伴只能看。"},
+  legacy_handoff: {title: "舊版 Hermes 交接", allow: "允許本輪執行", hint: "這個版本的 Hermes 會略過指令核准，可能直接改檔案或執行指令。拒絕的話，這次接力會停在這裡。"}
 };
 
 function approvalHTML(a) {
@@ -282,11 +315,11 @@ function approvalHTML(a) {
     a.agent_instance === "hermes" ? "" : a.agent_instance].filter(Boolean).join(" · ")
     : a.agent === "claude" ? "Claude Code" : aname(a.agent);
   if (a.status !== "pending") {
-    const labels = {responding: "正在回傳決策", denied: "✕ 已拒絕", cancelled: "－ 已取消", expired: "－ 已失效"};
+    const labels = {responding: "正在轉達你的決定", denied: "✕ 已拒絕", cancelled: "－ 已取消", expired: "－ 已失效"};
     const allowed = {allow_once: "✓ 已允許一次", allow_run: "✓ 已允許本次執行", allow_permissions: "✓ 已允許本輪權限"};
     const result = a.status === "allowed" ? allowed[a.decision] : labels[a.status];
     const outcome = {completed: "工具執行成功", failed: "工具執行失敗", declined: "工具未執行"}[a.tool_outcome];
-    return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">${esc(result)} · ${op} <code>${esc(hermes ? who : a.target || a.tool_name)}</code>${outcome ? " · " + outcome : ""}</div>`;
+    return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">${esc(result)} · ${op}${launch ? "" : ` <code>${esc(hermes ? who : a.target || a.tool_name)}</code>`}${outcome ? " · " + outcome : ""}</div>`;
   }
   const input = a.tool_input || {};
   const previewField = launch ? "task" : {hermes: "command", bash: "command", read: "file_path", write: "file_path", edit: "file_path"}[a.operation_type];
@@ -336,22 +369,24 @@ function approvalHTML(a) {
   const choices = Object.entries(approvalChoices).filter(([k]) => a.supported_decisions.includes(k));
   const primary = (launch && !preview && input.attachments?.join("、")) || target || (changes.length ? window.I18N.t(`修改 ${changes.length} 個檔案`)
     : a.operation_type === "permissions" ? window.I18N.t("額外存取權限") : preview);
-  return `<section class="approval" tabindex="-1" data-approval="${esc(a.approval_id)}" data-run="${esc(a.run_id)}">
-    <header><span class="approval-status">等待操作核准</span><strong>${op}</strong></header>
-    <div class="approval-context"><span class="no-i18n">${esc(who)}</span> · <span>${esc(LN)}</span> · <span class="no-i18n">${esc(cur.name)}</span></div>
+  const context = `<div class="approval-context"><span>${op}</span> · <span class="no-i18n">${esc(who)}</span> · <span>${esc(LN)}</span> · <span class="no-i18n">${esc(cur.name)}</span></div>`;
+  const base = launch && input.base ? `<div class="approval-cwd"><span>起始版本</span><code>${esc(input.target)} · ${esc(input.base.slice(0, 10))}</code></div>` : "";
+  const until = codex && a.scope ? `<div>有效期限 · ${esc(scope[a.scope] || a.scope)}</div>` : "";
+  const where = `<div class="approval-cwd"><span>執行位置</span><code>${esc((codex || hermes || acp || launch) && input.cwd || a.cwd)}</code></div>` +
+    ((hermes || acp) && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.cwd)}</code></div>` : "");
+  return `<section class="approval" tabindex="-1" data-approval="${esc(a.approval_id)}" data-run="${esc(a.run_id)}" aria-label="等你決定：${op}">
+    <h3><span class="no-i18n">${esc(hermes ? a.instance_name || aname("hermes") : aname(a.agent))}</span> ${approvalAsks[a.operation_type] || approvalAsks.tool}，可以嗎？</h3>
+    ${launch ? "" : context}
     ${a.handoff_from ? `<div class="approval-route">交接 #${esc(a.hops)} · ${esc(handoffPhase[a.phase])} · <span class="no-i18n">${esc(a.handoff_from)} → ${esc(who)}</span></div>` : ""}
-    ${launch ? `<p class="approval-scope">${launch.hint}</p>` : ""}
-    ${launch && input.base ? `<div class="approval-cwd"><span>起始版本</span><code>${esc(input.target)} · ${esc(input.base.slice(0, 10))}</code></div>` : ""}
+    ${launch ? `<p class="approval-scope">${launch.hint}</p>` : mayChangeFiles.includes(a.operation_type) ? '<p class="approval-scope">會在這台電腦上執行，可能新增或修改檔案。</p>' : ""}
     <pre class="approval-preview">${esc(more ? preview.split("\n").slice(0, 3).join("\n").slice(0, 180) + "…" : primary)}</pre>
-    ${(hermes || acp && a.description !== preview) && a.description ? `<div>要求原因 <code>${esc(a.description)}</code></div>` : ""}
-    ${codex && input.reason ? `<div>要求原因 <code>${esc(input.reason)}</code></div>` : ""}
+    ${(hermes || acp && a.description !== preview) && a.description ? `<div class="approval-why">它說明的原因 <code>${esc(a.description)}</code></div>` : ""}
+    ${codex && input.reason ? `<div class="approval-why">它說明的原因 <code>${esc(input.reason)}</code></div>` : ""}
     ${files}${access}
-    ${codex && a.scope ? `<div>有效期限 · ${esc(scope[a.scope] || a.scope)}</div>` : ""}
-    ${detail ? `<details><summary>檢視操作內容</summary>${detail}</details>` : ""}
-    <div class="approval-cwd"><span>工作目錄</span><code>${esc((codex || hermes || acp || launch) && input.cwd || a.cwd)}</code></div>
-    ${(hermes || acp) && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.cwd)}</code></div>` : ""}
-    <div class="approval-actions">${choices.map(([k,label]) => `<button type="button" data-decision="${k}">${launch && k === "allow_run" ? launch.allow : label}</button>`).join("")}</div>
-    ${!launch && a.supported_decisions.includes("allow_run") ? '<small class="approval-hint">「這次都允許」僅限目前這次執行，下一則訊息會重新詢問。</small>' : ""}
+    ${launch ? `<details><summary>詳細資訊</summary>${context}${base}${until}${where}${detail}</details>`
+      : until + (detail ? `<details><summary>看完整內容</summary>${detail}</details>` : "") + where}
+    <div class="approval-actions">${choices.map(([k,label]) => `<button type="button" class="btn" data-decision="${k}">${launch && k === "allow_run" ? launch.allow : label}</button>`).join("")}</div>
+    ${!launch && a.supported_decisions.includes("allow_run") ? '<small class="approval-hint">「這次都允許」只到這次做完為止，下一則訊息會重新問你。</small>' : ""}
   </section>`;
 }
 
@@ -370,16 +405,19 @@ async function submitApproval(button) {
 }
 
 function agentMsgHTML(m) {
-  const meta = [handoffPhase[m.phase], m.profile ? profileName(m.profile) : "", prettyModel(m.model), hhmm(m.ts), m.ms ? dur(m.ms) : ""].filter(Boolean).join(" · ");
-  return `<div class="m agent" style="--c:${color(m.agent)}">
-    <div class="who"><i></i><b class="no-i18n">${esc(speaker(m))}</b><span>${esc(meta)}</span></div>
+  const meta = [m.profile ? profileName(m.profile) : "", prettyModel(m.model), hhmm(m.ts), m.ms ? dur(m.ms) : ""].filter(Boolean).join(" · ");
+  return `<div class="m agent" style="--c:${color(speakerId(m))}">
+    <div class="av">${portrait(speakerId(m))}</div>
+    <div class="said">
+    <div class="who"><b class="no-i18n">${esc(speaker(m))}</b>${m.phase && handoffPhase[m.phase] ? `<span class="phase">${handoffPhase[m.phase]}</span>` : ""}<span class="meta">${esc(meta)}</span></div>
     ${toolsHTML(m.tools, false)}
-    ${m.assignment ? `<details class="assignment"><summary>委派內容</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
+    ${m.assignment ? `<details class="assignment"><summary>看它收到的交代</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
     <div class="body">${md(m.text)}</div>
     ${(m.approvals || []).map(approvalHTML).join("")}
     ${m.error ? `<div class="err-box">${esc(m.error)}</div>` : ""}
-    ${m.limit_reached ? `<div class="stopped">已達本則訊息的交接上限（${esc(m.limit)} 次）</div>` : ""}
-    ${m.stopped ? `<div class="stopped">已中止</div>` : ""}
+    ${m.limit_reached ? `<div class="stopped">接力到上限了（${esc(m.limit)} 次），先停下來等你。</div>` : ""}
+    ${m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
+    </div>
   </div>`;
 }
 
@@ -389,43 +427,52 @@ async function selectWorktrees(initialize = false) {
   const id = cur?.id;
   if (!id || !hasGroup("worktree")) return;
   participants = initialParticipants("worktree");
-  paired = "checking"; repoHint = "檢查 Git 專案中…"; renderComposer();
+  paired = "checking"; repoHint = "正在看這個資料夾有沒有版本紀錄…"; renderComposer();
   try {
     const repo = await api(`/projects/${id}/repository`, initialize ? {method: "POST"} : {});
     if (cur?.id !== id || paired !== "checking") return;
     if (!repo.committed) {
-      paired = "nogit"; repoHint = "尚無 Git 起始版本。可建立本機起始提交，或指定一位直接改檔、其餘參與者唯讀。";
+      paired = "nogit"; repoHint = "要各做一版，資料夾得先有一份起始版本（Git）。可以現在建立，或改成只讓一位動手、其他人看。";
       renderComposer(); return;
     }
     if (!repo.target) throw new Error("請先切到要合併的 Git 分支。");
-    repoHint = `各自的 worktree 從 ${repo.target} 已提交的版本開始。${repo.dirty ? "目前未提交的變更會留在原專案。" : ""}`;
+    repoHint = `從 ${repo.target} 最後存下的版本開始改${repo.dirty ? "，還沒提交的修改不會帶過去" : "，互不影響"}。`;
     paired = "worktree"; selected = participants[0]; renderComposer(); $("#input").focus(); closeSlash();
   } catch (e) { if (cur?.id === id && paired === "checking") { paired = false; renderComposer(); toast(e.message); } }
 }
 
 const reviewCache = new Map();
-const decisionText = {ready: "等待審查", conflict: "合併衝突", merged: "已合併", discarded: "已放棄"};
+const decisionText = {ready: "等你挑選", conflict: "和目前的版本撞到了", merged: "已採用", discarded: "沒有採用"};
+const changeText = {A: "新", M: "改", D: "刪", R: "移"};
+
+/* the words that changed, without Git's own headers */
+function changedLines(diff) {
+  const lines = diff.split("\n"), start = lines.findIndex((l) => l.startsWith("@@"));
+  if (start < 0) return lines;  // renamed or not text: what Git says is all there is
+  return lines.slice(start + 1).filter((l) => !l.startsWith("\\ ")).map((l) => (l.startsWith("@@") ? "⋯" : l));
+}
 
 function reviewHTML(id, agent, saved, error) {
   const cache = reviewCache.get(id);
   const r = cache?.review || saved;
-  const heading = `${aname(agent)} 的變更`;
+  const heading = `${aname(agent)} 這一版`;
   if (!r) return `<section class="review" data-review="${esc(id)}"><b>${esc(heading)}</b>
-    <span>${esc(cache?.error || error || "正在讀取變更…")}</span>
+    <span>${esc(cache?.error || error || "正在整理改了什麼…")}</span>
     ${cache?.error ? '<button data-decision="refresh">重新讀取</button>' : ""}</section>`;
   const pending = r.status === "ready" || r.status === "conflict";
   const disabled = !cache?.review || cache.busy ? "disabled" : "";
   const button = (act, label) => `<button type="button" data-decision="${act}" ${disabled}>${esc(label)}</button>`;
   return `<section class="review" data-review="${esc(id)}">
-    <header><b>${esc(heading)}</b><span>${esc(decisionText[r.status] || r.status)} · ${esc(r.target)}</span></header>
-    ${r.conflicts?.length ? `<p class="review-error">衝突檔案 · ${r.conflicts.map(esc).join("、")}</p>` : ""}
-    <div class="review-files">${r.files?.map(f => `<button type="button" data-file="${esc(f.path)}" ${disabled} aria-expanded="${cache?.path === f.path}"><b>${esc(f.status)}</b><span class="no-i18n">${esc(f.path)}</span></button>`).join("") || "<span>沒有檔案變更</span>"}</div>
-    ${cache?.path ? `<pre tabindex="0" class="review-patch">${(cache.diff ?? "讀取差異中…").split("\n").map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
-    ${r.backup ? `<p>找回這個版本</p><code>git branch recovered-${esc(id)} ${esc(r.backup)}</code>` : ""}
+    <header><b>${esc(heading)}</b><span>${esc(decisionText[r.status] || r.status)}</span></header>
+    ${r.conflicts?.length ? `<p class="review-error">撞到的檔案：${r.conflicts.map(esc).join("、")}</p>` : ""}
+    <div class="review-files">${r.files?.map(f => `<button type="button" data-file="${esc(f.path)}" ${disabled} aria-expanded="${cache?.path === f.path}"><b>${esc(changeText[f.status] || f.status)}</b><span class="no-i18n">${esc(f.path)}</span><i>${cache?.path === f.path ? "收起" : "看內容"}</i></button>`).join("") || "<span>沒有改到檔案</span>"}</div>
+    ${cache?.path ? `<pre tabindex="0" class="review-patch">${(cache.diff == null ? ["讀取差異中…"] : changedLines(cache.diff)).map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
+    ${r.backup ? `<details><summary>想找回這一版</summary><p>在終端機執行：</p><code>git branch recovered-${esc(id)} ${esc(r.backup)}</code></details>` : ""}
     ${cache?.error || r.cleanup_error ? `<p class="review-error">${esc(cache?.error || r.cleanup_error)}</p>` : ""}
     ${cache?.error && !cache.review ? '<button data-decision="refresh">重新讀取</button>' : ""}
-    <footer>${pending ? button("merge", "合併到 " + r.target) + button("discard", "放棄並備份") + (r.status === "conflict" ? eligible("worktree").map(a => button("resolve-" + a, "請 " + aname(a) + " 處理衝突")).join("") : "")
-        : r.cleaned ? "<span>工作目錄已清理</span>" : button(r.status === "merged" ? "merge" : "discard", "重新清理")}</footer>
+    ${pending ? `<p class="review-note">選了就會放進你的資料夾（<code>${esc(r.target)}</code>）。</p>` : ""}
+    <footer>${pending ? button("merge", "用這一版") + button("discard", "不用，先備份起來") + (r.status === "conflict" ? eligible("worktree").map(a => button("resolve-" + a, "請 " + aname(a) + " 整理")).join("") : "")
+        : r.cleaned ? "<span>副本已經清掉</span>" : button(r.status === "merged" ? "merge" : "discard", "再清一次副本")}</footer>
   </section>`;
 }
 
@@ -436,7 +483,14 @@ function loadVisibleReviews() {
     if (reviewCache.has(id)) continue;
     const cache = {};
     reviewCache.set(id, cache);
-    api(`/projects/${pid}/reviews/${id}`).then(review => { cache.review = review; })
+    api(`/projects/${pid}/reviews/${id}`).then(async review => {
+        cache.review = review;
+        // Nobody can choose between two file names, so the first change is already open.
+        const first = review.files?.[0]?.path;
+        if (!first || !["ready", "conflict"].includes(review.status)) return;
+        cache.path = first;
+        await api(`/projects/${pid}/reviews/${id}?path=${encodeURIComponent(first)}`).then(r => { if (cache.path === first) cache.diff = r.diff; }, () => { cache.path = null; });
+      })
       .catch(e => { cache.error = e.message; })
       .finally(() => { if (cur?.id === pid && reviewCache.get(id) === cache) render(); });
   }
@@ -445,7 +499,9 @@ function loadVisibleReviews() {
 $("#msgs").addEventListener("click", async e => {
   const btn = e.target.closest("[data-decision], [data-file]");
   if (!btn) return;
-  const id = btn.closest("[data-review]").dataset.review, pid = cur.id;
+  const review = btn.closest("[data-review]");
+  if (!review) return;  // a button on an approval card
+  const id = review.dataset.review, pid = cur.id;
   const cache = reviewCache.get(id), action = btn.dataset.decision;
   if (action === "refresh") { reviewCache.delete(id); render(); return; }
   if (!cache?.review || cache.busy) return;
@@ -483,31 +539,50 @@ function render() {
   for (const m of msgs) {
     if (m.role === "user") {
       // one relay marker per hand-over: the message that brings in another agent (or another Hermes agent) says so
-      const who = m.agents ? m.agents.map(a => m.participant_names?.[a] || aname(a)).join(" + ") + (m.worktrees ? " · 獨立改檔" : m.direct_writer ? " · " + aname(m.direct_writer) + " 改檔" : " · 唯讀分析") : speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
+      const who = speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
       const to = m.agents ? (m.worktrees ? "worktrees" : "analysis") : m.agent + "|" + (m.instance || "") + "|" + (m.profile || "");
-      const name = m.instance_name ? `<span class="no-i18n">${esc(who)}</span>` : esc(who);
-      const label = m.agents ? esc(who) : lastTo === null ? `→ ${name}` : lastTo !== to ? `改由 <b>${name}</b> 接手` : "";
+      const handover = !m.agents && lastTo !== null && lastTo !== to;
       lastTo = to;
-      h += `<div class="m user${label ? " turn" : ""}" style="--c:${color(m.agent)}">${label ? `<div class="to">${label}</div>` : ""}${filesHTML(m.files)}${m.text ? `<div class="bubble">${bubbleText(m.text)}</div>` : ""}</div>`;
+      if (handover) h += `<div class="pass"><span class="tiny">${portrait(speakerId(m))}</span><span>換 <b class="no-i18n">${esc(who)}</b> 接手</span></div>`;
+      const mode = m.agents && (m.worktrees ? "各做一版" : m.direct_writer ? `${anyName(m.direct_writer, aname(m.direct_writer))} 動手改，其他人看` : "大家一起看");
+      h += `<div class="m user" style="--c:${color(speakerId(m))}">${filesHTML(m.files)}${m.text ? `<div class="bubble">${bubbleText(m.text)}</div>` : ""}` +
+        (m.agents ? `<div class="to">${mode}</div>` : "") + `</div>`;
       if (m.agents) {
+        h += `<div class="group ${m.worktrees ? "cards" : "says"}">`;
         for (const a of m.agents) {
           const done = pairedReplies.get(m.id + a);
           const live = runs.find(r => r.user_id === m.id && r.agent === a);
-          h += done ? agentMsgHTML(done) : live ? liveHTML(live) : "";
+          h += `<div class="one">` + (done ? agentMsgHTML(done) : live ? liveHTML(live) : "");
           if (m.worktrees?.[a] && !live && !done?.prepare_failed && !done?.cancelled_checkout)
             h += reviewHTML(m.worktrees[a], a, done?.review, done?.review_error);
+          h += `</div>`;
         }
+        h += `</div>`;
       }
     } else if (!pairs.has(m.request_id)) {
       h += agentMsgHTML(m);
     }
   }
   for (const r of runs) if (!r.analysis) h += liveHTML(r);
+  const fresh = !!cur && !msgs.length && !runs.length;
+  document.body.classList.toggle("fresh", fresh);
+  if (fresh) h = `<h2 class="hello">「<span class="no-i18n">${esc(cur.name)}</span>」今天要做什麼？</h2>`;
   box.innerHTML = h;
+  renderIdeas(fresh);
   loadVisibleReviews();
   renderLive();
   if (nearBottom) box.scrollTop = box.scrollHeight;
   renderComposer();
+}
+
+const MAKE_IDEAS = ["把文字改得更順、更好讀", "換一種版面排法", "找一個小問題修好"];
+const IDEAS = ["先看看，這個資料夾裡有什麼？", "幫我列出還沒做完的事", "有哪裡可以改得更好？"];
+function renderIdeas(show) {
+  const el = $("#ideas");
+  const list = !show ? [] : paired === "worktree" ? MAKE_IDEAS : IDEAS;
+  if (el.childElementCount === list.length && el.firstElementChild?.textContent === window.I18N.t(list[0] || "")) return;
+  el.innerHTML = show ? list.map((t) => `<button type="button">${t}</button>`).join("") : "";
+  el.querySelectorAll("button").forEach((b) => (b.onclick = () => { $("#input").value = b.textContent; autosize(); $("#input").focus(); }));
 }
 
 /* a message that starts with /<skill>: show the skill as a tag */
@@ -517,12 +592,16 @@ function bubbleText(t) {
 }
 
 function liveHTML(r) {
-  return `<div class="m agent live" id="live-${esc(r.run_id)}" style="--c:${color(r.agent)}">
-    <div class="who"><i></i><b class="no-i18n">${esc(speaker(r))}</b><span class="elapsed"></span>
-    ${r.analysis ? `<button type="button" class="stop-reply" data-stop="${esc(r.run_id)}">停止 ${esc(speaker(r))}</button>` : ""}</div>
+  return `<div class="m agent live" id="live-${esc(r.run_id)}" style="--c:${color(speakerId(r))}">
+    <div class="av" data-st="${liveState(r)}">${portrait(speakerId(r), liveState(r))}</div>
+    <div class="said">
+    <div class="who"><b class="no-i18n">${esc(speaker(r))}</b><span class="elapsed"></span>
+    ${r.analysis ? `<button type="button" class="stop-reply" data-stop="${esc(r.run_id)}" aria-label="停止 ${esc(speaker(r))}">停止 <span class="no-i18n">${esc(speaker(r))}</span></button>` : ""}</div>
     <div class="live-tools"></div><div class="body"></div><div class="live-approvals">${(r.approvals || []).map(approvalHTML).join("")}</div>
+    </div>
   </div>`;
 }
+const liveState = (r) => (awaitingApproval(r) ? "ask" : "busy");
 
 function awaitingApproval(run) {
   return run.approvals?.some(a => a.status === "pending");
@@ -535,13 +614,15 @@ function renderLive() {
     const el = document.getElementById("live-" + r.run_id);
     if (!el) continue;
     const secs = Math.max(0, Math.round((Date.now() - r.started) / 1000));
-    el.querySelector(".elapsed").textContent = [r.profile && profileName(r.profile), awaitingApproval(r) ? "等待核准" : handoffPhase[r.phase] || "工作中", secs + " 秒"].filter(Boolean).join(" · ");
+    el.querySelector(".elapsed").textContent = [r.profile && profileName(r.profile), awaitingApproval(r) ? "在等你決定" : handoffPhase[r.phase] || "正在忙", dur(secs * 1000)].filter(Boolean).join(" · ");
+    const av = el.querySelector(".av");
+    if (av.dataset.st !== liveState(r)) { av.dataset.st = liveState(r); av.innerHTML = portrait(speakerId(r), liveState(r)); }
     if (el.toolCount !== r.tools.length) {
       el.querySelector(".live-tools").innerHTML = toolsHTML(r.tools, true);
       el.toolCount = r.tools.length;
     }
     if (el.liveText !== r.text) {
-      el.querySelector(".body").innerHTML = md(r.text) + '<span class="cursor"></span>';
+      el.querySelector(".said > .body").innerHTML = md(r.text) + '<span class="cursor"></span>';
       el.liveText = r.text;
     }
   }
@@ -555,94 +636,187 @@ function queueLive() {
 }
 setInterval(() => runs.length && renderLive(), 1000);
 
+/* who stands behind the message box, and how they are doing */
+const issueText = {login: "還沒登入", missing: "還沒安裝", cli_missing: "少了指令工具", off: "目前關閉", error: "連不上", checking: "正在確認"};
+const runOf = (a) => runs.find((r) => speakerId(r) === a || r.agent === a);
+function poseOf(a) {
+  const run = runOf(a);
+  if (run) return liveState(run);
+  return {ok: "ok", checking: "ok", login: "sleep", error: "sleep"}[stateOf(a) || (AG[a]?.custom ? "ok" : "")] || "missing";  // a companion you added reports no state
+}
+function wayOut(a) {
+  if (!AG[a] || !["login", "missing", "cli_missing"].includes(stateOf(a))) return "";
+  const { s, hostAgent } = agentDisplayData(a);
+  return `<div class="way-out"><span>${esc(issueOf(a))}</span>${agentAction(a, s, hostAgent).replace(/(>登入) .*?(<)/, "$1$2")}</div>`;
+}
+$("#approvalHint").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-pop-login], [data-pop-host-login]");
+  if (b) login(b.dataset.popLogin || b.dataset.popHostLogin, b.hasAttribute("data-pop-host-login"));
+});
+function issueOf(a) {
+  const st = stateOf(a);
+  if (issueText[st] && st !== "checking") return onHost() && a !== "hermes" ? `在${HN}上${issueText[st]}` : issueText[st];
+  if (a === "hermes" && !hermesFiles) return "只能聊天";
+  return "";
+}
+function hintOf(a) {
+  if (a === "hermes" && stateOf(a) === "ok" && !hermesFiles) return `這個資料夾沒有同步到 ${HN}，那邊的 Hermes 看不到檔案。`;
+  return (onHost() && a !== "hermes" && AG[a].host?.hint) || AG[a].hint || "";
+}
+
 function renderSwitch() {
-  const sw = $("#switch");
+  const sw = $("#switch"), bench = sw.parentElement;
+  bench.classList.toggle("notice", hostOffline(cur) || !ORDER.length);
   if (hostOffline(cur)) {
-    sw.innerHTML = '<button type="button" class="pill">重新配對遠端主機</button>';
+    sw.dataset.key = "";
+    sw.innerHTML = '<button type="button" class="pill">重新連上另一台電腦</button>';
     sw.firstElementChild.onclick = askFolder;
-    $("#input").placeholder = "重新配對這個專案的主機後即可繼續對話";
+    $("#modeBtn").hidden = true;
+    $("#input").placeholder = "連上另一台電腦後，就能繼續這段對話";
     return;
   }
   if (!ORDER.length) {
-    sw.innerHTML = '<span class="sw-empty">所有 agent 已停用</span>';
-    $("#composer").style.setProperty("--c", "#888");
-    if (!runs.length) $("#input").placeholder = "請先到設定開啟至少一個 agent";
+    sw.dataset.key = "";
+    sw.innerHTML = '<span class="sw-empty">夥伴都關閉了</span>';
+    $("#modeBtn").hidden = true;
+    $("#composer").style.setProperty("--c", "#8E97A8");
+    if (!runs.length) $("#input").placeholder = "先到設定打開至少一位夥伴";
     return;
   }
-  sw.innerHTML = ORDER.map((a, i) => {
-    const st = stateOf(a);
-    const issue = {login: "未登入", missing: "未安裝", cli_missing: "缺少 CLI", off: "關閉", error: "連不上"}[st];
-    let note = issue ? `<small>${issue}</small>` : "";
-    let tip = AG[a].hint || "";
-    if (onHost() && a !== "hermes" && note) {
-      note = note.replace("<small>", `<small>${HN} `);
-      tip = st === "login" ? `${HN} 上的 ${aname(a)} 還沒登入：點左下角的「${HN} 登入」` : AG[a].host?.hint || `${HN} 上的 ${aname(a)} 現在不能用`;
-    }
-    if (!note && a === "hermes" && !hermesFiles) {
-      note = "<small>只聊天</small>";
-      tip = `這個資料夾不在 GitHub 同步資料夾裡，${HN} 上的 Hermes 看不到檔案`;
-    }
-    if (AG[a].instance) tip = [AG[a].where, tip].filter(Boolean).join(" · ");
-    if (i < 9) tip = (tip ? tip + "\n" : "") + `⌘${i + 1}`;
+  // Rebuild only when the line-up changes, so the characters keep moving while you type.
+  const key = JSON.stringify(ORDER.map((a) => [a, aname(a), faceOf(a)]));
+  if (sw.dataset.key !== key) {
+    sw.dataset.key = key;
+    bench.classList.toggle("many", ORDER.length > 5);
+    bench.classList.toggle("wide", ORDER.length > 4);
+    sw.innerHTML = ORDER.map((a) => `<button type="button" class="pill" data-a="${esc(a)}"><span class="hold"></span><span class="nm">${anyName(a, aname(a))}</span></button>`).join("");
+    sw.querySelectorAll("[data-a]").forEach((b) => {
+      hoverCard(b, b.dataset.a);
+      b.onclick = () => pickFromBench(b.dataset.a, b);
+    });
+  }
+  sw.querySelectorAll("[data-a]").forEach((b) => {
+    const a = b.dataset.a, pose = poseOf(a), issue = issueOf(a);
     const on = paired ? participants.includes(a) : a === selected;
-    const disabled = paired && !eligible(paired === "analysis" ? "analysis" : "worktree").includes(a);
-    const name = AG[a].custom ? `<span class="no-i18n">${esc(aname(a))}</span>` : esc(aname(a));
-    return `<button type="button" class="pill${on ? " on" : ""}${note ? " warn" : ""}" aria-pressed="${on}" ${disabled ? "disabled" : ""} data-a="${a}" style="--c:${color(a)}" title="${esc(tip)}"><i></i>${name}${note}</button>`;
-  }).join("");
-  if (hasGroup("analysis") || paired === "analysis") {
-    sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill pair-toggle" aria-pressed="${paired === "analysis"}" title="選取兩到四位，各自串流回覆">多人唯讀分析</button>`);
-    sw.querySelector(".pair-toggle").onclick = () => {
-      draftApproval = null;
-      paired = paired === "analysis" ? false : "analysis";
-      if (paired) { participants = initialParticipants("analysis"); selected = participants[0]; }
-      renderComposer(); $("#input").focus(); closeSlash();
-    };
-  }
-  if (hasGroup("worktree") || (paired && paired !== "analysis")) {
-    sw.insertAdjacentHTML("beforeend", `<button type="button" class="pill worktree-toggle" aria-pressed="${!!paired && paired !== "analysis"}">獨立改檔</button>`);
-    sw.querySelector(".worktree-toggle").onclick = () => selectWorktrees();
-  }
-  sw.querySelectorAll("[data-a]").forEach(b => b.onclick = () => {
-    const a = b.dataset.a;
-    if (!paired) return pick(a);
-    if (!["analysis", "worktree", "nogit"].includes(paired)) return;
-    draftApproval = null;
-    participants = participants.includes(a) ? participants.filter(k => k !== a) : [...participants.filter(k => participantType(k) !== participantType(a)), a];
-    renderComposer(); $("#input").focus();
+    b.classList.toggle("on", on);
+    b.classList.toggle("warn", !!issue);
+    b.setAttribute("aria-pressed", on);
+    b.setAttribute("aria-label", [aname(a), {busy: "正在忙", ask: "在等你決定"}[pose] || issue || "準備好了"].join("，"));
+    b.disabled = !!paired && !eligible(paired === "analysis" ? "analysis" : "worktree").includes(a);
+    b.style.setProperty("--c", color(a));
+    if (b.dataset.pose !== pose) { b.dataset.pose = pose; b.querySelector(".hold").innerHTML = portrait(a, pose); }
   });
-  $("#composer").style.setProperty("--c", color(selected));
-  if (!runs.length) $("#input").placeholder = paired === "worktree" ? "選取兩到四位，各自在獨立 worktree 改檔…" : paired === "analysis" ? "選取兩到四位，分析同一個問題…" : selected === "claude" ? "跟 Claude 說，或請它派工給 Codex…" : `跟 ${aname(selected)} 說…`;
+  const mode = $("#modeBtn");
+  mode.hidden = !!runs.length || ORDER.length < 2;
+  const label = !paired ? "一位回答" : paired === "analysis" ? "大家一起看" : "各做一版";
+  if (mode.dataset.label !== label) { mode.dataset.label = label; mode.innerHTML = label + DOWN_SVG; }
+  if (mode.hidden) closeModes();
+  $("#composer").style.setProperty("--c", color(paired ? participants[0] : selected));
+  if (!runs.length) $("#input").placeholder = paired === "worktree" ? "想改什麼？大家各做一版…" : paired === "direct" ? "想改什麼？" : paired === "analysis" ? "問一個問題，大家各自回答…" : stateOf(selected) === "login" ? `${aname(selected)} 還在睡，登入就會醒來` : `跟 ${aname(selected)} 說…`;
+  $("#composer").classList.toggle("several", !!paired);
+  if ($("#ideas").childElementCount) renderIdeas(true);
 }
 
+function pickFromBench(a, button) {
+  const run = runOf(a);
+  if (run && awaitingApproval(run)) return showApproval(run.run_id);
+  if (!paired) {
+    const again = selected === a;
+    pick(a);
+    cheer(button.querySelector(".ch"));
+    // a second click, or someone who can't answer yet: say what can be done about it
+    if (again || stateOf(a) !== "ok") openAgentPopover(a, button, true);
+    else closeAgentPopover();
+    return;
+  }
+  if (!["analysis", "worktree", "nogit"].includes(paired)) return;
+  draftApproval = null;
+  participants = participants.includes(a) ? participants.filter(k => k !== a) : [...participants.filter(k => participantType(k) !== participantType(a)), a];
+  renderComposer(); $("#input").focus();
+}
+
+/* one answers, everyone looks, or each makes a version */
+const MODES = [
+  ["one", "mode-one", "一位回答", "選一位，需要時它可以動手改檔案。"],
+  ["analysis", "pair-toggle", "大家一起看", "選兩到四位各自回答，只看不改。"],
+  ["worktree", "worktree-toggle", "各做一版", "選兩到四位各改一份，你再挑一份用。"],
+];
+function closeModes(refocus) {
+  const menu = $("#modeMenu");
+  if (menu.hidden) return;
+  menu.hidden = true;
+  $("#modeBtn").setAttribute("aria-expanded", "false");
+  if (refocus) $("#modeBtn").focus();
+}
+function openModes() {
+  closeAgentPopover();
+  const menu = $("#modeMenu"), now = !paired ? "one" : paired === "analysis" ? "analysis" : "worktree";
+  menu.innerHTML = MODES.map(([k, cls, name, about]) => {
+    const can = k === "one" || k === now || hasGroup(k);
+    return `<button type="button" role="menuitemradio" class="${cls}" data-mode="${k}" aria-checked="${k === now}"${can ? "" : " disabled"}>${CHK_SVG}<b>${name}</b>` +
+      `<small>${can ? about : k === "worktree" ? "現在沒有兩位以上能在這個資料夾各做一版。" : "要有兩位以上準備好的夥伴。"}</small></button>`;
+  }).join("");
+  menu.hidden = false;
+  floatBy(menu, $("#modeBtn"), true);
+  $("#modeBtn").setAttribute("aria-expanded", "true");
+  menu.querySelector("[aria-checked=true]").focus({ focusVisible: false });
+}
+$("#modeBtn").onclick = () => ($("#modeMenu").hidden ? openModes() : closeModes());
+$("#modeMenu").onclick = (e) => {
+  const b = e.target.closest("button[data-mode]");
+  if (!b) return;
+  const mode = b.dataset.mode;
+  closeModes();
+  if (b.getAttribute("aria-checked") === "true") return $("#input").focus();
+  if (mode === "worktree") { paired = false; return selectWorktrees(); }
+  draftApproval = null;
+  paired = mode === "analysis" ? "analysis" : false;
+  if (paired) { participants = initialParticipants("analysis"); selected = participants[0]; }
+  renderComposer(); $("#input").focus(); closeSlash();
+};
+$("#modeMenu").onkeydown = (e) => {
+  const items = [...$("#modeMenu").querySelectorAll("button:not(:disabled)")], i = items.indexOf(document.activeElement);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeModes(true); }
+};
+
+/* put a floating card next to the thing it is about, above it when there is room */
+function floatBy(el, at, end) {
+  const r = at.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
+  el.style.left = Math.max(10, Math.min(innerWidth - w - 10, end ? r.right - w : r.left + (r.width - w) / 2)) + "px";
+  el.style.top = (r.top - h - 8 > 8 ? r.top - h - 8 : Math.max(8, Math.min(innerHeight - h - 8, r.bottom + 8))) + "px";
+}
+
+const DIRECT = "會直接執行指令，不會先問你";
 function approvalNotice(info, {agent, name, detail} = {}) {
   if (!info || info.mode === "parallel") return "";
   const interactive = info.mode === "interactive";
   let label, explanation;
   if (interactive) {
-    label = "聊天室核准";
-    explanation = `需支援 ${info.protocol}。只有 CLI 要求核准時才會顯示卡片。`;
+    label = "需要你同意時會先問你";
+    explanation = "對話裡會出現卡片，按了同意才會繼續。";
   } else if (info.mode === "worktree" || info.mode === "direct") {
-    label = "分別核准";
-    explanation = info.mode === "direct" ? "僅指定的寫入者需核准，會直接修改原專案。" : "每位 agent 需先取得本輪改檔許可。可分別審查及合併。";
+    label = info.mode === "direct" ? "動手的那位會先問你" : "每位動手前都會先問你";
+    explanation = info.mode === "direct" ? "同意後，它會直接改你的檔案。" : "同意後在各自的副本裡改，做完再由你挑。";
   } else if (info.mode === "legacy_handoff") {
-    label = "交接核准";
-    explanation = "允許本輪執行後，舊版 Hermes 會略過指令核准。";
+    label = "接手前會先問你";
+    explanation = "同意後，這個版本的 Hermes 會直接執行指令，不再逐一問你。";
   } else if (info.mode === "legacy_hermes") {
-    label = "略過核准";
-    explanation = "舊版 Hermes 會直接執行指令，無法在聊天室逐筆拒絕。";
+    label = DIRECT;
+    explanation = "這個版本的 Hermes 沒有辦法在這裡擋下來。";
   } else if (info.mode === "custom_cli") {
-    label = "無聊天室核准";
-    explanation = "自訂 CLI 依自身設定執行，可能直接改檔或執行指令。";
+    label = DIRECT;
+    explanation = "自己加的夥伴照它原本的設定做事，可能直接改檔案。";
   } else if (info.mode === "ssh") {
-    label = "SSH 無聊天室核准";
-    explanation = agent === "codex" ? "遠端 Codex 在工作區沙盒中執行。" : "遠端 CLI 可能直接修改檔案或執行指令。";
+    label = DIRECT;
+    explanation = agent === "codex" ? "在另一台電腦上工作時沒有同意卡片，Codex 只能改這個資料夾。" : "在另一台電腦上工作時沒有同意卡片，可能直接改檔案。";
   } else return "";
-  const icon = interactive
+  const icon = interactive || info.mode === "worktree" || info.mode === "direct"
     ? '<path d="M5 8l2 2 4-4"/><circle cx="8" cy="8" r="6"/>'
     : '<path d="M7 2.7a1.15 1.15 0 0 1 2 0l5.3 9.2a1.15 1.15 0 0 1-1 1.7H2.7a1.15 1.15 0 0 1-1-1.7zM8 6v3m0 2v.2"/>';
   return `<div class="approval-mode" data-mode="${esc(info.mode)}">
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">${icon}</svg>
-    <div>${name ? `<span class="no-i18n">${esc(name)}</span> · ` : ""}<strong>${label}</strong> <span>${esc(detail || explanation)}</span></div></div>`;
+    <div>${name ? `<span class="no-i18n">${esc(name)}</span> · ` : ""}<strong>${label === DIRECT ? '<i class="long">會直接執行指令，</i>不會先問你' : label}</strong> <span class="why">${esc(detail || explanation)}</span></div></div>`;
 }
 
 // Resolve @Hermes exactly as send() does, including a selected local instance.
@@ -658,7 +832,7 @@ function draftAgent(handle) {
 // Keep the original destination across catalog refreshes, even if a former
 // @nickname now parses as ordinary text or points to a different instance.
 let draftApproval = null;
-const recipientChanged = "收件對象已變更，請重新選擇 agent 或修改開頭的 @點名。";
+const recipientChanged = "收件對象已變更，請重新選一位夥伴，或修改開頭的 @點名。";
 const modeChanged = "核准方式已變更，請確認提示後再送出。";
 function startsWithHandle(text, name) {
   return text.startsWith("@") && text.slice(1, 1 + name.length).toLowerCase() === name.toLowerCase()
@@ -718,13 +892,18 @@ function renderApprovalHint(draft, running) {
     } else if (!running?.analysis && (running || ORDER.includes(agent))) {
       html = approvalNotice(info, {agent, name});
     }
-    if (!running && changedRecipient(target)) html += '<div class="approval-mode">' + recipientChanged + '</div>';
+    if (!running && changedRecipient(target)) html += '<div class="approval-mode changed">' + recipientChanged + '</div>';
   }
+  const stuck = running || draft.mode ? "" : wayOut(agent);
+  if (stuck) html = stuck + (changedRecipient(target) ? '<div class="approval-mode changed">' + recipientChanged + '</div>' : "");
   // Avoid repeating the live-region announcement on every keystroke.
   if (node._notice === html) return;
   node._notice = html;
   node.hidden = !html;
   node.innerHTML = html;
+  // The short warning sits beside the send button, so it never moves the box. The reason is one hover away.
+  const why = node.querySelector(".approval-mode:not([data-mode=interactive]):not(.changed) .why")?.textContent || "";
+  if (why) node.title = why; else { node.removeAttribute("title"); delete node.dataset.tip; }
 }
 
 function renderRunStatus() {
@@ -732,29 +911,29 @@ function renderRunStatus() {
   const waiting = runs.filter(r => r.analysis && awaitingApproval(r));
   if (runs.length) {
     const active = runs.filter(r => !awaitingApproval(r));
-    $("#input").placeholder = active.length ? `${active.map(speaker).join("、")} 正在工作…`
-      : `${runs.map(speaker).join("、")} 等待核准…`;
+    $("#input").placeholder = active.length ? `${active.map(speaker).join("、")} 正在忙…`
+      : `${runs.map(speaker).join("、")} 在等你決定…`;
     if (runs[0].analysis) {
       $("#sendBtn").textContent = !active.length ? "等待核准"
         : active.some(r => r.worktree || r.direct_writer) ? "改檔中" : "分析中";
     }
   }
-  const html = waiting.length ? `<strong>待核准 · ${waiting.length}</strong>` +
-    waiting.map(r => `<button type="button" data-run="${esc(r.run_id)}" style="--c:${color(r.agent)}"><span class="no-i18n">${esc(speaker(r))}</span></button>`).join("") : "";
+  const html = waiting.length ? `<strong>${waiting.length} 位在等你決定</strong>` +
+    waiting.map(r => `<button type="button" data-run="${esc(r.run_id)}" style="--c:${color(speakerId(r))}"><span class="tiny">${portrait(speakerId(r))}</span><span class="no-i18n">${esc(speaker(r))}</span></button>`).join("") : "";
   if (nav._notice === html) return;
   nav._notice = html;
   nav.hidden = !html;
   nav.innerHTML = html;
 }
 
-$("#approvalQueue").onclick = e => {
-  const rid = e.target.closest("button")?.dataset.run;
+$("#approvalQueue").onclick = e => showApproval(e.target.closest("button")?.dataset.run);
+function showApproval(rid) {
   const card = rid && document.getElementById("live-" + rid)?.querySelector(".approval");
   if (card) {
     card.focus({preventScroll: true});
     card.scrollIntoView({block: "center"});
   }
-};
+}
 
 function renderComposer() {
   renderSwitch();
@@ -763,17 +942,20 @@ function renderComposer() {
   restore.hidden = !failedDrafts.some(d => d.pid === cur?.id);
   if (!restore.hidden) {
     restore.disabled = !composerEmpty();
-    restore.textContent = restore.disabled ? "輸入框和附件清空後可還原未送出的草稿" : "還原未送出的草稿";
+    restore.textContent = restore.disabled ? "輸入框清空後，可以還原沒送出的草稿" : "還原未送出的草稿";
   }
-  const hint = $("#worktreeHint");
-  hint.hidden = !paired || paired === "analysis";
-  hint.textContent = repoHint;
+  // Questions get their own block above the desk. A plain note goes on the line under the box, where nothing moves.
+  const ask = paired === "nogit", hint = $("#worktreeHint"), note = $("#deskNote");
+  hint.hidden = !ask;
+  hint.textContent = ask ? repoHint : "";
+  note.hidden = ask || !paired || paired === "analysis" || !!runs.length;
+  note.textContent = note.hidden ? "" : repoHint;
   if (paired === "nogit") {
-    const choices = [["初始化 Git 並提交", () => {
-      if (confirm("將目前所有未忽略的專案檔案建立為本機起始提交？")) selectWorktrees(true);
-    }], ...participants.filter(a => validGroup("direct", participants, a)).map(a => [aname(a) + " 直接改檔", () => {
+    const choices = [["建立起始版本", () => {
+      if (confirm("用資料夾現在的內容建立一份起始版本（Git 提交）？\n只會存在這台電腦上，不會上傳。")) selectWorktrees(true);
+    }], ...participants.filter(a => validGroup("direct", participants, a)).map(a => ["只讓 " + aname(a) + " 動手", () => {
       draftApproval = null;
-      paired = "direct"; directWriter = a; repoHint = aname(a) + " 直接改原專案，其餘參與者唯讀。"; renderComposer();
+      paired = "direct"; directWriter = a; repoHint = aname(a) + " 會直接改你的檔案，其他人只看。"; renderComposer();
     }])];
     for (const [label, click] of choices) {
       const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.onclick = click; hint.append(b);
@@ -785,12 +967,12 @@ function renderComposer() {
   renderApprovalHint(draft, running);
   if (running?.analysis) {
     btn.classList.remove("stop"); btn.disabled = true;
-  } else if (running) { btn.textContent = running.hops ? "停止整條交接" : "停止 " + speaker(running); btn.classList.add("stop"); btn.disabled = false; btn.style.setProperty("--c", color(running.agent)); }
+  } else if (running) { btn.textContent = running.hops ? "停止整條交接" : "停止 " + speaker(running); btn.title = btn.textContent; btn.classList.add("stop"); btn.disabled = false; }
   else {
     const invalid = draft.mode && !validGroup(draft.mode, draft.agents, directWriter);
-    btn.textContent = "送出"; btn.classList.remove("stop"); btn.style.removeProperty("--c");
+    btn.textContent = "送出"; btn.classList.remove("stop");
     btn.disabled = invalid || !selected || hostOffline(cur) || (!draft.text && !pending.some(p => p.status === "ok"));
-    btn.title = invalid ? "請選擇目前專案中可執行這項操作的參與者。" : "Enter 送出，Shift+Enter 換行";
+    btn.title = paired === "nogit" ? "先決定要不要建立起始版本。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行";
   }
 }
 
@@ -868,50 +1050,39 @@ function pick(a) {
 
 function renderProjects() {
   const nav = $("#projects");
-  nav.innerHTML = projects.map((p) => `
-    <div class="proj${cur && cur.id === p.id ? " on" : ""}${p.exists === false ? " missing" : ""}" data-id="${p.id}">
-      <div class="n"><b>${esc(p.name)}</b><span class="pl"><em class="host">${esc(p.host === "host" ? HN : LN)}</em><span>&lrm;${esc(tilde(p.path))}&lrm;</span></span></div>
-      ${p.running ? `<i class="live" style="--c:${color(p.running)}"></i>` : ""}
-      <button class="x" title="從清單移除（不會刪資料夾）">×</button>
-    </div>`).join("");
+  const html = projects.map((p) => {
+    const state = p.running ? `，${aname(p.running)} 正在忙` : "";
+    const away = p.host === "host" ? `<em class="host">${esc(HN)}</em>` : "";
+    return `<div class="proj${cur && cur.id === p.id ? " on" : ""}${p.exists === false ? " missing" : ""}" data-id="${p.id}" role="button" tabindex="0"` +
+      ` aria-current="${!!(cur && cur.id === p.id)}" title="${esc(tilde(p.path) + (p.exists === false ? "（找不到這個資料夾）" : "") + state)}">` +
+      `<div class="n"><b>${esc(p.name)}</b></div>${away}` +
+      (p.running && cur?.id !== p.id ? `<span class="mini">${portrait(p.running, "busy")}</span>` : "") +
+      `<button class="x" title="從清單移除（不會刪資料夾）" aria-label="移除">×</button></div>`;
+  }).join("");
+  if (nav._html === html) return;
+  nav._html = html;
+  nav.innerHTML = html;
   nav.querySelectorAll(".proj").forEach((el) => {
     el.onclick = (e) => {
       if (e.target.classList.contains("x")) return removeProject(el.dataset.id);
       openProject(el.dataset.id);
     };
+    el.onkeydown = (e) => { if (e.target === el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openProject(el.dataset.id); } };
   });
 }
 
-const GEAR_SVG = `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M13.2 9.4a1.1 1.1 0 0 0 .22 1.21l.04.04a1.33 1.33 0 1 1-1.88 1.88l-.04-.04a1.1 1.1 0 0 0-1.21-.22 1.1 1.1 0 0 0-.67 1.01v.12a1.33 1.33 0 1 1-2.66 0v-.06a1.1 1.1 0 0 0-.72-1.01 1.1 1.1 0 0 0-1.21.22l-.04.04a1.33 1.33 0 1 1-1.88-1.88l.04-.04a1.1 1.1 0 0 0 .22-1.21 1.1 1.1 0 0 0-1.01-.67h-.12a1.33 1.33 0 1 1 0-2.66h.06a1.1 1.1 0 0 0 1.01-.72 1.1 1.1 0 0 0-.22-1.21l-.04-.04a1.33 1.33 0 1 1 1.88-1.88l.04.04a1.1 1.1 0 0 0 1.21.22h.05a1.1 1.1 0 0 0 .67-1.01v-.12a1.33 1.33 0 1 1 2.66 0v.06a1.1 1.1 0 0 0 .67 1.01 1.1 1.1 0 0 0 1.21-.22l.04-.04a1.33 1.33 0 1 1 1.88 1.88l-.04.04a1.1 1.1 0 0 0-.22 1.21v.05a1.1 1.1 0 0 0 1.01.67h.12a1.33 1.33 0 1 1 0 2.66h-.06a1.1 1.1 0 0 0-1.01.67z"/></svg>`;
-const CHEV_SVG = `<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4.5 6 2l2.5 2.5M3.5 7.5 6 10l2.5-2.5"/></svg>`;
-const CHK_SVG = `<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 6.4 4.8 9l5-5.8"/></svg>`;
-let menuState = null;
-
-function closeModelMenu(refocus = false) {
-  const menu = $("#modelMenu");
-  if (!menuState) return;
-  const { btn } = menuState;
-  menu.hidden = true;
-  menu.innerHTML = "";
-  if (btn) { btn.classList.remove("open"); btn.setAttribute("aria-expanded", "false"); if (refocus) btn.focus(); }
-  menuState = null;
-}
+const GEAR_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>`;
+const SKILL_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l2.2 4.9 5.3.6-3.9 3.6 1.1 5.2L12 15.6l-4.7 2.7 1.1-5.2-3.9-3.6 5.3-.6z"/></svg>`;
+const SUN_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.5M12 19.5V21M3 12h1.5M19.5 12H21M5.6 5.6l1 1M17.4 17.4l1 1M18.4 5.6l-1 1M6.6 17.4l-1 1"/></svg>`;
+const MOON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></svg>`;
+const DOWN_SVG = `<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg>`;
+const CHK_SVG = `<svg viewBox="0 0 14 14" aria-hidden="true"><path d="m2.5 7.5 3 3 6-7"/></svg>`;
 
 function modelOptionsOf(a, sOverride) {
   const s = sOverride || AG[a];
   if (!s || !s.models) return [];
-  const curId = s.model || "";
-  return s.models.some(([id]) => id === curId) ? s.models : s.models.concat([[curId, curId]]);
-}
-
-function setMenuActive(idx) {
-  if (!menuState) return;
-  const items = Array.from($("#modelMenu").querySelectorAll(".mopt"));
-  if (!items.length) return;
-  const n = (idx + items.length) % items.length;
-  menuState.idx = n;
-  items.forEach((el, i) => el.classList.toggle("act", i === n));
-  items[n].scrollIntoView({ block: "nearest" });
+  const curId = s.model || "", models = s.models.map(([id, name]) => [id, id ? name : "預設"]);
+  return models.some(([id]) => id === curId) ? models : models.concat([[curId, curId]]);
 }
 
 async function setAgentModel(a, val, lab, hostMode) {
@@ -938,20 +1109,15 @@ async function setAgentReasoning(a, setting, id, hostMode, sOverride) {
   } catch (e) { toast(e.message); loadAgents(false); }
 }
 
-async function chooseModel(a, val, lab) {
-  closeModelMenu(true);
-  await setAgentModel(a, val, lab);
-}
-
-const effortNames = { none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max", ultra: "Ultra" };
-const ultraOptions = [["", "跟隨 CLI"], ["on", "開啟"], ["off", "關閉"]];
+const effortNames = { none: "不多想", minimal: "最快", low: "快一點", medium: "適中", high: "深入", xhigh: "很深入", max: "最深入", ultra: "最深入，並分工" };
+const ultraOptions = [["", "預設"], ["on", "開啟"], ["off", "關閉"]];
 function reasoningOption(s, setting) {
   if (setting === "ultracode") return s.ultracode == null ? "" : s.ultracode ? "on" : "off";
   return s.effort || "";
 }
 function reasoningOptions(s, setting) {
   if (setting === "ultracode") return ultraOptions;
-  return [["", "跟隨 CLI"], ...(s.efforts || []).map(id => [id, id === "xhigh" && s.name === "Claude" ? "Extra" : effortNames[id] || id])];
+  return [["", "預設"], ...(s.efforts || []).map(id => [id, effortNames[id] || id])];
 }
 
 /* Hermes agents (profiles): [id, name, second line, model]. Each profile is its own agent with its own
@@ -973,19 +1139,19 @@ function profileOpts() {
 function profileName(id) { return agentName(id, ((AG.hermes && AG.hermes.profiles) || []).find((p) => p.id === id)?.label); }
 
 async function chooseProfile(id, lab) {
-  closeModelMenu(true);
-  if (!cur) { toast("先選一個專案；agent 是記在各個專案上的"); return; }
+  if (!cur) { toast("先選一個資料夾，每個資料夾可以用不同的身分"); return; }
   if (id === hermesProfile) return;
   try {
     const j = await api(`/projects/${cur.id}/hermes-profile`, { method: "POST", body: { profile: id } });
     hermesProfile = j.hermes_profile || "";
     sl.cache = {};
     selectAgentStatuses(); renderAgentStatus(); renderComposer();
-    toast(`這個專案的 Hermes 改用 ${lab}，下一則訊息起由它接手（會把前面的對話交接過去）`);
+    toast(`下一則訊息開始由 ${lab} 接手，前面的對話會一起交給它`);
   } catch (e) { toast(e.message); renderAgentStatus(); }
 }
 
-const STATE_LABELS = { ok: "可用", login: "未登入", missing: "未安裝", cli_missing: "缺少 CLI", off: "已關閉", checking: "檢查中", error: "連不上" };
+const STATE_LABELS = { ok: "準備好了", login: "還沒登入", missing: "還沒安裝", cli_missing: "少了指令工具", off: "目前關閉", checking: "正在確認", error: "連不上" };
+const INSTALL_PAGES = { claude: "https://code.claude.com/docs/en/setup", codex: "https://github.com/openai/codex", gemini: "https://antigravity.google/", hermes: "https://github.com/NousResearch/hermes-agent" };
 const statusLight = (st) => st === "ok" ? "ok" : st === "checking" ? "chk" : "bad";
 
 function agentDisplayData(a) {
@@ -994,162 +1160,111 @@ function agentDisplayData(a) {
   return { s, hostAgent, isHermes: a === "hermes" || !!s.instance };
 }
 
-/* Hover quick-switch popover next to the left sidebar */
-const popState = { agent: null, row: null, timer: null, pinned: false };
-
-function cancelPopoverClose() {
-  if (popState.timer) { clearTimeout(popState.timer); popState.timer = null; }
-}
+/* The card about one agent. Hover opens it, a click keeps it open. */
+const popState = { agent: null, at: null, timer: null, pinned: false };
+const popClosing = () => clearTimeout(popState.timer);
 
 function schedulePopoverClose() {
-  if (popState.pinned) return;
-  cancelPopoverClose();
-  popState.timer = setTimeout(() => closeAgentPopover(), 210);
+  popClosing();
+  popState.timer = setTimeout(() => {
+    if (!popState.pinned && !$("#agentPopover").contains(document.activeElement)) closeAgentPopover();
+  }, 210);
 }
 
 function closeAgentPopover() {
-  cancelPopoverClose();
+  popClosing();
   const pop = $("#agentPopover");
-  if (!pop || (pop.hidden && !popState.agent)) return;
+  if (pop.hidden) return;
   pop.hidden = true;
   pop.innerHTML = "";
-  document.querySelectorAll(".ag.pop-open").forEach((el) => el.classList.remove("pop-open"));
-  document.querySelectorAll(".ag-hit[aria-expanded='true']").forEach((el) => el.setAttribute("aria-expanded", "false"));
-  popState.agent = null;
-  popState.row = null;
-  popState.pinned = false;
+  popState.at?.setAttribute("aria-expanded", "false");
+  Object.assign(popState, { agent: null, at: null, pinned: false });
 }
 
-function positionAgentPopover(row) {
-  const pop = $("#agentPopover");
-  if (!pop || !row) return;
-  const r = row.getBoundingClientRect();
-  const side = $("#side").getBoundingClientRect();
-  const pw = pop.offsetWidth || 280;
-  const ph = pop.offsetHeight || 220;
-  let left = side.right + 6;
-  if (left + pw > window.innerWidth - 10) {
-    left = Math.max(10, Math.min(r.left, window.innerWidth - pw - 10));
-  }
-  const top = Math.max(10, Math.min(r.top - 6, window.innerHeight - ph - 10));
-  pop.style.left = `${Math.round(left)}px`;
-  pop.style.top = `${Math.round(top)}px`;
+function openAgentPopover(a, at, pinned = false) {
+  popClosing();
+  if (!AG[a]) return;
+  if (popState.at !== at) closeAgentPopover();
+  closeModes();
+  Object.assign(popState, { agent: a, at, pinned: popState.pinned || pinned });
+  at.setAttribute("aria-expanded", "true");
+  renderAgentPopoverContent(a);
+  $("#agentPopover").hidden = false;
+  floatBy($("#agentPopover"), at);
 }
+
+function hoverCard(el, a) {
+  let timer;
+  el.setAttribute("aria-haspopup", "dialog");
+  el.setAttribute("aria-expanded", "false");
+  let over = false;
+  // pointermove, not pointerenter: a menu closing above a resting pointer is not a hover
+  el.addEventListener("pointermove", (e) => {
+    // while someone waits for a decision, nothing may cover the card that asks for it
+    if (over || e.pointerType === "touch" || runs.some(awaitingApproval) || !$("#modeMenu").hidden) return;
+    over = true;
+    popClosing();
+    timer = setTimeout(() => el.isConnected && openAgentPopover(a, el), 320);
+  });
+  el.addEventListener("pointerleave", () => { over = false; clearTimeout(timer); schedulePopoverClose(); });
+  el.addEventListener("click", () => { over = true; clearTimeout(timer); });
+}
+
+function agentAction(a, s, hostAgent) {
+  if (s.state === "login") return `<button type="button" class="btn main sm" ${hostAgent ? "data-pop-host-login" : "data-pop-login"}="${esc(a)}">登入 ${esc(allAgents[a]?.name || s.name)}</button>`;
+  if (["missing", "cli_missing"].includes(s.state) && INSTALL_PAGES[a]) return `<a class="btn main sm" href="${INSTALL_PAGES[a]}" target="_blank" rel="noopener">看怎麼安裝</a>`;
+  return "";
+}
+
+const pickList = (attr, options, now, label) => `<label class="fld">${label}<select class="sp-select" ${attr}>` +
+  options.map(([id, lab]) => `<option value="${esc(id)}"${id === now ? " selected" : ""}>${esc(lab)}</option>`).join("") + `</select></label>`;
 
 function renderAgentPopoverContent(a) {
   const pop = $("#agentPopover");
-  if (!pop || !AG[a]) return closeAgentPopover();
+  if (!AG[a]) return closeAgentPopover();
   const { s, hostAgent, isHermes } = agentDisplayData(a);
-  const bad = s.state && s.state !== "ok";
-  const light = statusLight(s.state);
-  const stLab = STATE_LABELS[s.state] || "連不上";
-  const act = s.state === "login"
-    ? `<button type="button" class="ag-act" ${hostAgent ? "data-pop-host-login" : "data-pop-login"}="${esc(a)}">登入</button>` : "";
+  const ok = !s.state || s.state === "ok";
+  const run = runOf(a);
+  const doing = run ? (awaitingApproval(run) ? "在等你決定" : "正在忙") : s.custom ? "準備好了" : STATE_LABELS[s.state] || "連不上";
 
-  let body = approvalNotice(s.approval, {agent: a});
-  if (bad && s.hint) {
-    body += `<div class="pop-hint">${esc(s.hint)}</div>`;
+  let body = !ok && s.hint ? `<p class="pop-hint">${esc(s.hint)}</p>` : "";
+  const act = agentAction(a, s, hostAgent);
+  if (act || !ok) body += `<div class="pop-actions">${act}${ok || s.state === "checking" || s.state === "off" ? "" : '<button type="button" class="btn soft sm" data-pop-check>再檢查一次</button>'}</div>`;
+  if (ok && isHermes) {
+    const profs = a === "hermes" ? profileOpts() : [];
+    if (profs.length > 1) body += pickList("data-pop-profile", profs.map(([id, lab]) => [id, lab]), hermesProfile || profs[0][0], "這個資料夾用哪個身分");
+    body += `<div class="fld"><span>模型</span><span class="val no-i18n">${esc(s.model || "由 Hermes 決定")}</span></div>`;
+    if (s.nickname_key) body += `<div class="fld"><span>暱稱</span><button type="button" class="link" data-pop-rename>${s.nickname ? `<span class="no-i18n">${esc(s.nickname)}</span>` : "取一個"}</button></div>`;
+  } else if (ok && !s.custom) {
+    const opts = modelOptionsOf(a, s);
+    if (opts.length > 1 || (a === "codex" && s.model)) body += pickList("data-pop-model", opts, s.model || "", "模型");
+    if (s.efforts?.length) body += pickList("data-pop-effort", reasoningOptions(s, "effort"), reasoningOption(s, "effort"), "想多深");
+    if (s.supports_ultracode) body += pickList("data-pop-ultra", ultraOptions, reasoningOption(s, "ultracode"), "Ultracode");
   }
-  if (s.state === "ok") {
-    if (isHermes) {
-      body += `<div class="pop-sec"><div class="pop-lab"><span>目前模型</span><button type="button" class="pop-mini" data-pop-refresh-hermes title="重新讀取 Hermes 模型">↻</button></div>` +
-        `<div class="pop-model-val">${esc(s.model || "讀不到模型設定")}</div></div>`;
-      const profs = a === "hermes" ? profileOpts() : [];
-      if (profs.length > 1) {
-        body += `<div class="pop-sec"><div class="pop-lab"><span>此專案使用的身分</span></div><div class="pop-list">` +
-          profs.map(([id, lab, desc, mod]) => {
-            const on = id === hermesProfile;
-            const sub = [mod, desc].filter(Boolean).join(" · ");
-            return `<button type="button" class="pop-opt${on ? " on" : ""}" data-pop-profile="${esc(id)}" data-pop-label="${esc(lab)}">` +
-              `<span class="chk">${on ? CHK_SVG : ""}</span><span class="txt two"><span>${esc(lab)}</span>${sub ? `<small>${esc(sub)}</small>` : ""}</span></button>`;
-          }).join("") + `</div></div>`;
-      }
-      if (cur) {
-        body += `<div class="pop-actions">` +
-          (selected === a ? `<span class="pop-picked">目前對話已選用</span>`
-            : `<button type="button" class="pop-btn primary-soft" data-pop-pick="${esc(a)}">以此 Hermes 回答</button>`) +
-          (s.nickname_key ? `<button type="button" class="pop-btn" data-pop-rename="${esc(a)}">編輯暱稱</button>` : "") +
-          `</div>`;
-      }
-    } else {
-      const opts = modelOptionsOf(a, s);
-      if (opts.length > 1 || (a === "codex" && s.model)) {
-        const curId = s.model || "";
-        const curLab = (opts.find(([id]) => id === curId) || opts[0])[1];
-        body += `<div class="pop-sec"><div class="pop-lab"><span>模型</span><small>${esc(curLab)}</small></div><div class="pop-list">` +
-          opts.map(([id, lab]) => {
-            const on = id === curId;
-            return `<button type="button" class="pop-opt${on ? " on" : ""}" data-pop-model="${esc(id)}" data-pop-label="${esc(lab)}">` +
-              `<span class="chk">${on ? CHK_SVG : ""}</span><span class="txt">${esc(lab)}</span></button>`;
-          }).join("") + `</div></div>`;
-      } else if (a === "codex") {
-        body += `<div class="pop-note">${esc(s.hint || "使用 CLI 預設。讀不到模型清單時可按「重新檢查」。")}</div>`;
-      }
-      if (s.efforts?.length) {
-        const curEff = reasoningOption(s, "effort");
-        body += `<div class="pop-sec"><div class="pop-lab"><span>推理強度</span></div><div class="pop-pills">` +
-          reasoningOptions(s, "effort").map(([id, lab]) =>
-            `<button type="button" class="pop-pill${id === curEff ? " on" : ""}" data-pop-effort="${esc(id)}">${esc(lab)}</button>`
-          ).join("") + `</div></div>`;
-      }
-      if (s.supports_ultracode) {
-        const curUlt = reasoningOption(s, "ultracode");
-        body += `<div class="pop-sec"><div class="pop-lab"><span>Ultracode</span></div><div class="pop-pills">` +
-          ultraOptions.map(([id, lab]) =>
-            `<button type="button" class="pop-pill${id === curUlt ? " on" : ""}" data-pop-ultra="${esc(id)}">${esc(lab)}</button>`
-          ).join("") + `</div></div>`;
-      }
-    }
-  }
-
+  if (ok) body += approvalNotice(s.approval, {agent: a});
   if (!hostAgent && cur?.host !== "local" && HOST_SSH && a !== "hermes" && s.host && s.host.state !== "ok") {
-    const ns = s.host.state;
-    const nl = { login: "未登入", missing: "未安裝", cli_missing: "已安裝桌面版，缺少 CLI", error: "查不到" }[ns] || "檢查中";
-    const nact = ns === "login" ? `<button type="button" class="ag-act" data-pop-host-login="${esc(a)}">登入</button>` : "";
-    body += `<div class="pop-host-warn"><span>${esc(HN)} 上${esc(nl)}</span>${nact}</div>`;
+    body += `<div class="fld"><span>在${esc(HN)}上${esc(STATE_LABELS[s.host.state] || "連不上")}</span>` +
+      (s.host.state === "login" ? `<button type="button" class="link" data-pop-host-login="${esc(a)}">登入</button>` : "") + `</div>`;
   }
-  if (hostAgent && a === "claude" && s.state === "ok" && s.host?.can_delegate === false) {
-    body += `<div class="pop-note">要自動派工，請在遠端資料夾選擇器按「重新配對」。</div>`;
+  if (hostAgent && a === "claude" && ok && s.host?.can_delegate === false) {
+    body += `<p class="pop-hint">想讓它自動分工給 Codex，要先重新配對另一台電腦。</p>`;
   }
 
   pop.style.setProperty("--c", s.color);
-  pop.innerHTML =
-    `<div class="pop-head"><i class="ag-dot ${light}" aria-hidden="true"></i><b>${esc(s.name)}</b>` +
-    (s.where ? `<span class="where">${esc(s.where)}</span>` : "") +
-    `<span class="pop-st ${light}">${esc(stLab)}</span>${act}</div>` +
-    body +
-    `<div class="pop-foot"><button type="button" class="pop-more" data-pop-settings="${esc(a)}">前往完整設定（開關與詳細配置）→</button></div>`;
+  pop.innerHTML = `<h3>${anyName(a, s.name)}</h3><p class="pop-st">${[s.where && esc(s.where), esc(doing)].filter(Boolean).join(" · ")}</p>${body}` +
+    `<button type="button" class="pop-more" data-pop-settings>換角色與更多設定</button>`;
 
-  pop.querySelector("[data-pop-login]")?.addEventListener("click", () => { closeAgentPopover(); login(a); });
-  pop.querySelectorAll("[data-pop-host-login]").forEach((b) => b.addEventListener("click", () => { closeAgentPopover(); login(a, true); }));
-  pop.querySelector("[data-pop-refresh-hermes]")?.addEventListener("click", () => { refreshHermes(); });
-  pop.querySelectorAll("[data-pop-model]").forEach((b) => b.addEventListener("click", () => setAgentModel(a, b.dataset.popModel, b.dataset.popLabel)));
-  pop.querySelectorAll("[data-pop-effort]").forEach((b) => b.addEventListener("click", () => setAgentReasoning(a, "effort", b.dataset.popEffort)));
-  pop.querySelectorAll("[data-pop-ultra]").forEach((b) => b.addEventListener("click", () => setAgentReasoning(a, "ultracode", b.dataset.popUltra)));
-  pop.querySelectorAll("[data-pop-profile]").forEach((b) => b.addEventListener("click", () => chooseProfile(b.dataset.popProfile, b.dataset.popLabel)));
-  pop.querySelector("[data-pop-pick]")?.addEventListener("click", () => { pick(a); renderAgentPopoverContent(a); });
-  pop.querySelector("[data-pop-rename]")?.addEventListener("click", () => renameHermesPrompt(a));
-  pop.querySelector("[data-pop-settings]")?.addEventListener("click", () => {
-    const base = a.startsWith("hermes:") ? "hermes" : a;
-    closeAgentPopover();
-    openSettings("sp-agent-" + base);
-  });
-}
-
-function openAgentPopover(a, row, pinned = false) {
-  cancelPopoverClose();
-  if (!AG[a] || !row) return;
-  const pop = $("#agentPopover");
-  document.querySelectorAll(".ag.pop-open").forEach((el) => el.classList.remove("pop-open"));
-  document.querySelectorAll(".ag-hit[aria-expanded='true']").forEach((el) => el.setAttribute("aria-expanded", "false"));
-  popState.agent = a;
-  popState.row = row;
-  popState.pinned = popState.pinned && popState.agent === a ? true : pinned;
-  row.classList.add("pop-open");
-  row.querySelector(".ag-hit")?.setAttribute("aria-expanded", "true");
-  renderAgentPopoverContent(a);
-  pop.hidden = false;
-  positionAgentPopover(row);
+  const on = (q, f, type = "click") => pop.querySelectorAll(q).forEach((b) => b.addEventListener(type, () => f(b)));
+  const picked = (b) => b.options[b.selectedIndex].textContent;
+  on("[data-pop-login]", () => { closeAgentPopover(); login(a); });
+  on("[data-pop-host-login]", () => { closeAgentPopover(); login(a, true); });
+  on("[data-pop-check]", async (b) => { b.disabled = true; b.textContent = "檢查中…"; if (!await loadAgents(true)) toast("狀態檢查失敗，請再試一次。"); });
+  on("[data-pop-model]", (b) => { b.blur(); setAgentModel(a, b.value, picked(b)); }, "change");
+  on("[data-pop-effort]", (b) => { b.blur(); setAgentReasoning(a, "effort", b.value); }, "change");
+  on("[data-pop-ultra]", (b) => { b.blur(); setAgentReasoning(a, "ultracode", b.value); }, "change");
+  on("[data-pop-profile]", (b) => { b.blur(); chooseProfile(b.value, picked(b)); }, "change");
+  on("[data-pop-rename]", () => renameHermesPrompt(a));
+  on("[data-pop-settings]", () => { closeAgentPopover(); openSettings(a); });
 }
 
 async function renameHermesPrompt(a) {
@@ -1164,119 +1279,118 @@ async function renameHermesPrompt(a) {
 }
 
 function renderAgentStatus() {
-  closeModelMenu();
-  const list = hostOffline(cur) ? [] : ORDER.filter(a => !AG[a].custom);
-  const rowsHTML = list.length ? list.map((a) => {
-    const { s, isHermes } = agentDisplayData(a);
-    const bad = s.state && s.state !== "ok";
-    const light = statusLight(s.state);
-    const shortBad = { login: "未登入", missing: "未安裝", cli_missing: "缺少 CLI", off: "已關閉", checking: "檢查中", error: "連不上" }[s.state] || "異常";
-    const hostAgent = onHost() && a !== "hermes";
-    const act = s.state === "login"
-      ? `<button type="button" class="ag-act" ${hostAgent ? "data-host-login" : "data-login"}="${esc(a)}">登入</button>`
-      : "";
-    const right = act || (bad ? `<span class="ag-st">${esc(shortBad)}</span>` : `<span class="ag-chev" aria-hidden="true">›</span>`);
-    const isHermesSel = cur && isHermes;
-    return `<div class="ag${bad ? " bad" : ""}" data-ag="${esc(a)}" style="--c:${s.color}">` +
-      `<div class="ag-row">` +
-        `<button type="button" class="ag-hit${isHermesSel ? " ag-select" : ""}" data-ag-hit="${esc(a)}"` +
-          `${isHermesSel ? ` aria-pressed="${a === selected}"` : ""} aria-haspopup="dialog" aria-expanded="${popState.agent === a}"` +
-          ` title="${esc(s.hint || `${s.name}：移動到這裡可快速切換模型與推理強度`)}">` +
-          `<i class="ag-dot ${light}" aria-hidden="true"></i>` +
-          `<b class="ag-name">${esc(s.name)}</b>` +
-          (s.where ? `<span class="where">${esc(s.where)}</span>` : "") +
-        `</button>` +
-        right +
-      `</div>` +
-    `</div>`;
-  }).join("") : (hostOffline(cur) || ORDER.length ? "" : `<div class="ag-empty">尚未啟用 agent，點右下角齒輪開啟</div>`);
-
-  $("#agentStatus").innerHTML = rowsHTML + customAgentErrors.map(error =>
-    `<div class="err-box">${esc(error)}</div>`).join("") +
-    `<div class="ag-foot">` +
-      `<button id="recheck" title="重新檢查 agent 的狀態">重新檢查</button>` +
-      `<button id="skillsBtn" title="幫 agent 安裝 skill">Skills</button>` +
-      `<button id="settingsBtn" class="ag-gear" title="設定（逐項開關、說明、模型配置）" aria-label="設定">${GEAR_SVG}</button>` +
-    `</div>`;
-
-  document.querySelectorAll("[data-login]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); login(b.dataset.login); }));
-  document.querySelectorAll("[data-host-login]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); login(b.dataset.hostLogin, true); }));
-
-  const canHover = window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
-  document.querySelectorAll("#agentStatus .ag[data-ag]").forEach((row) => {
-    const a = row.dataset.ag;
-    const hit = row.querySelector(".ag-hit");
-    if (canHover) {
-      row.addEventListener("mouseenter", () => {
-        if (!popState.pinned || popState.agent !== a) openAgentPopover(a, row, false);
-      });
-      row.addEventListener("mouseleave", schedulePopoverClose);
-    }
-    hit.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (cur && (a === "hermes" || AG[a]?.instance)) pick(a);
-      if (popState.agent === a && popState.pinned) closeAgentPopover();
-      else openAgentPopover(a, row, true);
-    });
-  });
-
-  $("#recheck").onclick = async () => { toast("檢查中…"); toast(await loadAgents(true) ? "已更新" : "狀態檢查失敗，請再試一次。"); };
-  $("#skillsBtn").onclick = openSkills;
-  $("#settingsBtn").onclick = () => openSettings();
+  const el = $("#agentStatus");
+  if (!el.childElementCount) {
+    el.innerHTML = `<div class="side-errors"></div><div class="ag-foot">` +
+      `<button id="settingsBtn" class="nav-i">${GEAR_SVG}設定</button>` +
+      `<button id="skillsBtn" class="icon" title="技能：教夥伴新的做事方法" aria-label="技能">${SKILL_SVG}</button>` +
+      `<button id="lookBtn" class="icon"></button></div>`;
+    $("#skillsBtn").onclick = openSkills;
+    $("#settingsBtn").onclick = () => openSettings();
+    $("#lookBtn").onclick = () => {
+      const followed = Look.follow;
+      Look.set({ follow: false, manual: Look.dark ? "light" : "dark" });
+      if (followed) toast("改成手動切換了，想跟著系統可以到設定打開");
+    };
+    Look.onchange(renderLookButton);
+    renderLookButton();
+  }
+  el.querySelector(".side-errors").innerHTML = customAgentErrors.map(error => `<div class="err-box">${esc(error)}</div>`).join("");
+  renderCrew();
+  Setup.draw();
 
   if (popState.agent) {
-    const newRow = document.querySelector(`#agentStatus .ag[data-ag="${CSS.escape(popState.agent)}"]`);
-    if (newRow && AG[popState.agent]) {
-      popState.row = newRow;
-      newRow.classList.add("pop-open");
+    if (!AG[popState.agent] || !popState.at?.isConnected) closeAgentPopover();
+    else if (!$("#agentPopover").contains(document.activeElement)) {
       renderAgentPopoverContent(popState.agent);
-      positionAgentPopover(newRow);
-    } else {
-      closeAgentPopover();
+      floatBy($("#agentPopover"), popState.at);
     }
   }
 }
 
-const popEl = $("#agentPopover");
-if (popEl) {
-  popEl.addEventListener("mouseenter", cancelPopoverClose);
-  popEl.addEventListener("mouseleave", schedulePopoverClose);
+function renderLookButton() {
+  const b = $("#lookBtn"), label = Look.dark ? "換成淺色" : "換成深色";
+  b.innerHTML = Look.dark ? SUN_SVG : MOON_SVG;
+  b.setAttribute("aria-label", label);
+  b.title = label + (Look.follow ? "（現在跟隨系統）" : "");
+  if (!$("#settingsPage").hidden && settingsData) renderSettingsPage();
 }
+
+/* the same four in the corner, and everyone in the empty room */
+function renderCrew() {
+  const draw = (el, key, html) => { if (el._key !== key) { el._key = key; el.innerHTML = html(); return true; } };
+  draw($("#logo"), agentOrder.slice(0, 4).map(faceOf).join(), () => agentOrder.slice(0, 4).map((a) => portrait(a)).join(""));
+  const crew = ORDER.filter((a) => !AG[a].custom);
+  if (draw($("#crew"), JSON.stringify(crew.map((a) => [a, faceOf(a), poseOf(a), aname(a)])), () => crew.map((a) =>
+    `<button type="button" data-crew="${esc(a)}">${portrait(a, poseOf(a))}<span>${anyName(a, aname(a))}</span></button>`).join(""))) {
+    $("#crew").querySelectorAll("button").forEach((b) => {
+      hoverCard(b, b.dataset.crew);
+      b.onclick = () => openAgentPopover(b.dataset.crew, b, true);
+    });
+  }
+}
+
+$("#agentPopover").addEventListener("pointerenter", popClosing);
+$("#agentPopover").addEventListener("pointerleave", schedulePopoverClose);
 
 /* ------------------------------------------------------------ full-page settings */
 let settingsData = null;
+let settingsPane = "sp-agents", settingsAgent = "claude";
 const AGENT_DESC = {
-  claude: "Claude Code CLI：負責程式開發、架構分析與自動派工給 Codex。",
-  hermes: "Hermes Agent：支援遠端主機（SSH）Profile、原生安裝與 Docker 實例，並有獨立記憶與人設。",
-  gemini: "Antigravity（agy CLI）：Google Gemini 代理與多模型推理。",
-  codex: "Codex CLI：在 workspace-write 沙盒中執行修改與測試，可單獨對話或由 Claude 委派。",
+  claude: "會寫也會改，還能把工作分給 Codex。",
+  hermes: "有自己的記憶，也可以住在另一台電腦上。",
+  gemini: "Google 的夥伴，可以選用不同的模型。",
+  codex: "動手改檔案、跑檢查，做完會回報。",
 };
 
-async function openSettings(focusId) {
+/* where: a settings pane ("sp-…") or an agent */
+async function openSettings(where) {
   closeAgentPopover();
-  closeModelMenu();
   document.body.classList.remove("drawer");
+  if (where) showSettingsFor(where);
   const page = $("#settingsPage");
   page.hidden = false;
   customManager.refresh();
-  if (!settingsData) {
-    page.querySelector(".sp-body").innerHTML = `<div class="sp-loading">讀取設定中…</div>`;
-  } else {
-    renderSettingsPage();
-  }
+  if (settingsData) renderSettingsPage();
+  else page.querySelector(".sp-body").innerHTML = `<div class="sp-loading">讀取設定中…</div>`;
   try {
     settingsData = await api("/settings");
-    if (!page.hidden) {
-      renderSettingsPage();
-      if (focusId) document.getElementById(focusId)?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    if (!page.hidden) renderSettingsPage();
   } catch (e) {
     if (!page.hidden) page.querySelector(".sp-body").innerHTML = `<div class="sp-loading err">${esc(e.message)}</div>`;
   }
 }
 
+function showSettingsFor(where) {
+  settingsPane = where.startsWith("sp-") ? where : AG[where]?.custom ? "sp-custom" : where.startsWith("hermes:") ? "sp-hermes" : "sp-agents";
+  if (settingsPane === "sp-agents" && !where.startsWith("sp-")) settingsAgent = where;
+}
+
 function closeSettings() {
   $("#settingsPage").hidden = true;
+}
+
+/* choose a character; ones that belong to someone else can't be taken */
+function facePicker(a, now = faceOf(a)) {
+  const owner = {};
+  for (const [id, face] of Object.entries(faceMap)) if (face && id !== a) owner[face] = id;
+  return `<div class="faces" role="radiogroup" aria-label="角色" data-faces="${esc(a)}">` + Object.entries(FACES).map(([face, f]) => {
+    const by = owner[face];
+    const name = by && allAgents[by]?.name || localHermes.find((x) => "hermes:" + x.id === by)?.name || "別人";
+    return `<button type="button" class="face" role="radio" aria-checked="${face === now}" data-face="${face}"${by ? ` disabled aria-label="${esc(f.name)}，${esc(name)} 正在用"` : ""}>` +
+      `${character(face)}<span class="no-i18n">${esc(f.name)}</span>${by ? `<small><span class="no-i18n">${esc(name)}</span> 在用</small>` : ""}</button>`;
+  }).join("") + `</div>`;
+}
+function wireFaces(root) {
+  root.querySelectorAll("[data-faces]").forEach((box) => box.querySelectorAll("[data-face]:not(:disabled)").forEach((b) => (b.onclick = async () => {
+    const a = box.dataset.faces, face = b.dataset.face;
+    if (face === faceOf(a)) return;
+    if (!await patchSettings({ faces: { [a]: face } }, `換成 ${FACES[face].name} 的樣子了`)) return;
+    render();
+    const again = document.querySelector(`[data-faces="${CSS.escape(a)}"] [data-face="${face}"]`);
+    again?.focus({ focusVisible: false });
+    cheer(again?.querySelector(".ch"));
+  })));
 }
 
 async function patchSettings(payload, okMsg = "已儲存設定") {
@@ -1302,24 +1416,22 @@ function settingsModelBlock(a, labelPrefix, sObj, hostMode) {
   let html = "";
   if (opts.length) {
     html += `<div class="sp-subrow">` +
-      `<div class="sp-info"><b>${esc(labelPrefix)}模型</b><p class="sp-desc">選擇在 ${hostMode === "host" ? esc(HN) : esc(LN)} 執行 ${esc(aname(a))} 時使用的模型。</p></div>` +
-      `<div class="sp-ctrl"><select class="sp-select" data-sp-model="${esc(a)}" data-sp-host="${hostMode}">` +
+      `<div class="sp-info"><b>${esc(labelPrefix)}模型</b></div>` +
+      `<div class="sp-ctrl"><select class="sp-select" data-sp-model="${esc(a)}" data-sp-host="${hostMode}" aria-label="模型">` +
       opts.map(([id, lab]) => `<option value="${esc(id)}"${id === curId ? " selected" : ""}>${esc(lab)}</option>`).join("") +
       `</select></div></div>`;
   }
   if (sObj.efforts?.length) {
     const curEff = reasoningOption(sObj, "effort");
     html += `<div class="sp-subrow">` +
-      `<div class="sp-info"><b>${esc(labelPrefix)}推理強度</b><p class="sp-desc">控制思考深度。調高較嚴謹但耗時較久，調低回覆較快。</p></div>` +
-      `<div class="sp-ctrl"><div class="sp-pills">` +
-      reasoningOptions(sObj, "effort").map(([id, lab]) =>
-        `<button type="button" class="sp-pill${id === curEff ? " on" : ""}" data-sp-effort="${esc(a)}" data-sp-host="${hostMode}" data-val="${esc(id)}">${esc(lab)}</button>`
-      ).join("") + `</div></div></div>`;
+      `<div class="sp-info"><b>${esc(labelPrefix)}想多深</b><p class="sp-desc">想得越深越仔細，也越花時間。</p></div>` +
+      `<div class="sp-ctrl"><select class="sp-select" data-sp-effort="${esc(a)}" data-sp-host="${hostMode}" aria-label="想多深">` +
+      reasoningOptions(sObj, "effort").map(([id, lab]) => `<option value="${esc(id)}"${id === curEff ? " selected" : ""}>${esc(lab)}</option>`).join("") + `</select></div></div>`;
   }
   if (sObj.supports_ultracode) {
     const curUlt = reasoningOption(sObj, "ultracode");
     html += `<div class="sp-subrow">` +
-      `<div class="sp-info"><b>${esc(labelPrefix)} Ultracode</b><p class="sp-desc">啟用 Claude CLI 的深度編程模式（支援的版本適用）。</p></div>` +
+      `<div class="sp-info"><b>${esc(labelPrefix)} Ultracode</b><p class="sp-desc">Claude 的深度寫程式模式。</p></div>` +
       `<div class="sp-ctrl"><div class="sp-pills">` +
       ultraOptions.map(([id, lab]) =>
         `<button type="button" class="sp-pill${id === curUlt ? " on" : ""}" data-sp-ultra="${esc(a)}" data-sp-host="${hostMode}" data-val="${esc(id)}">${esc(lab)}</button>`
@@ -1334,20 +1446,30 @@ function renderSettingsPage() {
   const nav = page.querySelector(".sp-nav");
   const body = page.querySelector(".sp-body");
   const sections = [
-    ["sp-agents", "Agent 與模型配置"],
-    ["sp-custom", "自訂 Agent"],
-    ["sp-hermes", "Hermes 實例與暱稱"],
-    ["sp-machines", "機器與遠端連線"],
-    ["sp-behavior", "對話與執行行為"],
-    ["sp-system", "介面與除錯"],
+    ["sp-agents", "夥伴"],
+    ["sp-custom", "自己加的夥伴"],
+    ["sp-hermes", "Hermes 的身分"],
+    ["sp-look", "外觀與語言"],
+    ["sp-behavior", "對話習慣"],
+    ["sp-machines", "電腦與連線"],
+    ["sp-system", "進階"],
   ];
-  const activeSection = nav.querySelector(".on")?.dataset.spJump || "sp-agents";
+  if (!settingsData.agents[settingsAgent]) settingsAgent = "claude";
   nav.innerHTML = sections.map(([id, title]) =>
-    `<button type="button" class="sp-nav-btn${id === activeSection ? " on" : ""}" data-sp-jump="${id}">${esc(title)}</button>`
-  ).join("");
+    `<button type="button" class="sp-nav-btn" aria-current="${id === settingsPane}" data-sp-jump="${id}">${esc(title)}</button>`).join("");
+
+  // everyone stands in a row; pick one to see their settings
+  const known = [...Object.keys(settingsData.agents), ...localHermes.map((x) => "hermes:" + x.id), ...agentOrder.filter((a) => allAgents[a].custom)];
+  const nameOf = (a) => allAgents[a]?.name || AG[a]?.name || a;
+  const castHTML = `<div class="cast" role="tablist" aria-label="夥伴">` + known.map((a) => {
+    const on = settingsData.agents[a]?.enabled !== false;
+    const pose = !on ? "missing" : {login: "sleep", error: "sleep", missing: "missing", cli_missing: "missing", off: "missing"}[(allAgents[a] || AG[a])?.state] || "ok";
+    return `<button type="button" role="tab" aria-selected="${a === settingsAgent}" data-cast="${esc(a)}"><span class="hold">${portrait(a, pose)}</span><span class="nm">${anyName(a, nameOf(a))}</span></button>`;
+  }).join("") + `<button type="button" role="tab" aria-selected="false" data-cast="+"><i class="plus"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></i><span class="nm">加一位</span></button></div>`;
 
   const agHTML = Object.keys(settingsData.agents).map((a) => {
     const cfgA = settingsData.agents[a] || { enabled: true, bin: a, default_bin: a };
+    if (a !== settingsAgent) return "";
     const st = allAgents[a] || {};
     const activeState = cfgA.enabled ? (st.state || "checking") : "off";
     // Hermes on two machines: say each one's state (this card used to show only the host's, the sidebar only the laptop's)
@@ -1364,20 +1486,20 @@ function renderSettingsPage() {
       if (a === "hermes") {
         cfgRows += approvalNotice(st.local?.approval, {agent: a, name: LN});
         if (dual) cfgRows += approvalNotice({mode: "ssh"}, {agent: a, name: HN});
-        const mod = st.model || st.local?.model || "由各 Hermes 設定檔決定";
+        const mod = st.model || st.local?.model || "由 Hermes 決定";
         if (dual && st.local.state !== "ok") {
           cfgRows += `<div class="sp-subrow">` +
             `<div class="sp-info"><b>${esc(LN)} 的 Hermes</b><p class="sp-desc">${esc(hermesLocalHint(st))}</p></div>` +
             `<div class="sp-ctrl"><span class="sp-badge">${esc(STATE_LABELS[st.local.state] || "連不上")}</span></div></div>`;
         }
         cfgRows += `<div class="sp-subrow">` +
-          `<div class="sp-info"><b>${dual ? esc(HN) + " " : ""}目前模型</b><p class="sp-desc">Hermes 的模型由實例或主機上的 Hermes 設定決定；更換後按右上角「重新檢查狀態」即可同步。</p></div>` +
+          `<div class="sp-info"><b>${dual ? esc(HN) + " " : ""}目前模型</b><p class="sp-desc">要在 Hermes 自己的設定裡更換。換好後按左下角「重新檢查夥伴」。</p></div>` +
           `<div class="sp-ctrl"><span class="sp-badge">${esc(mod)}</span></div></div>`;
         const profs = st.profiles || [];
         if (profs.length > 1) {
           const curProf = cfgA.profile || "";
           cfgRows += `<div class="sp-subrow">` +
-            `<div class="sp-info"><b>預設 Hermes Profile</b><p class="sp-desc">尚未個別指定的專案預設使用哪個 Hermes 身分；每個專案仍可在左側懸浮選單單獨切換。</p></div>` +
+            `<div class="sp-info"><b>平常用哪個身分</b><p class="sp-desc">每個資料夾也可以單獨換，把滑鼠移到對話框上的 Hermes 就能選。</p></div>` +
             `<div class="sp-ctrl"><select class="sp-select" data-sp-hermes-profile>` +
             profs.map((p) => `<option value="${esc(p.id)}"${p.id === curProf ? " selected" : ""}>${esc(p.nickname || agentName(p.id, p.label))}${p.model ? ` (${p.model})` : ""}</option>`).join("") +
             `</select></div></div>`;
@@ -1390,20 +1512,21 @@ function renderSettingsPage() {
         }
       }
       cfgRows += `<div class="sp-subrow">` +
-        `<div class="sp-info"><b>CLI 指令或路徑</b><p class="sp-desc">${settingsData.can_edit_cli
-          ? `指定執行的 CLI 名稱或完整路徑（預設 <code>${esc(cfgA.default_bin)}</code>）。`
-          : "請在這台 Mac 的 AgentRoom 視窗或本機網址變更執行檔。"}</p></div>` +
+        `<div class="sp-info"><b>執行檔</b><p class="sp-desc">${settingsData.can_edit_cli
+          ? `想換成其他版本時才需要改，平常是 <code>${esc(cfgA.default_bin)}</code>。`
+          : "只能在執行 AgentRoom 的那台 Mac 上更改。"}</p></div>` +
         `<div class="sp-ctrl sp-inline"><input class="sp-in mono" data-sp-bin="${esc(a)}" value="${esc(cfgA.bin || "")}" placeholder="${esc(cfgA.default_bin)}" ${settingsData.can_edit_cli ? "" : "readonly"}>` +
         `<button type="button" class="sp-btn" data-sp-bin-save="${esc(a)}" ${settingsData.can_edit_cli ? "" : "disabled"}>套用</button></div></div>`;
     }
-    return `<div class="sp-card" id="sp-agent-${esc(a)}" style="--c:${st.color || "#888"}">` +
+    return `<div class="sp-card" id="sp-agent-${esc(a)}" style="--c:${color(a)}">` +
       `<div class="sp-card-head">` +
-        `<div class="sp-agent-id"><i class="ag-dot ${light}"></i><div><h3>${esc(st.name || a)}</h3><p class="sp-desc">${esc(AGENT_DESC[a] || "")}</p></div></div>` +
-        `<div class="sp-card-right">${stPills}` +
-        (cfgA.enabled && activeState === "login" ? `<button type="button" class="sp-btn" data-sp-login="${esc(a)}">登入</button>` : "") +
+        `<div class="sp-agent-id"><div><h3>${esc(st.name || a)}</h3><p class="sp-desc">${esc(cfgA.enabled ? AGENT_DESC[a] || "" : "關閉中，不會出現在對話框上。")}</p></div></div>` +
+        `<div class="sp-card-right">${activeState === "ok" && !dual ? "" : stPills}` +
+        (cfgA.enabled && activeState === "login" ? `<button type="button" class="btn main sm" data-sp-login="${esc(a)}">登入</button>` : "") +
         `<label class="sp-switch" title="開啟或關閉 ${esc(st.name || a)}"><input type="checkbox" data-sp-enable="${esc(a)}"${cfgA.enabled ? " checked" : ""}><span></span></label></div>` +
       `</div>` +
       (cfgA.enabled && st.hint && activeState !== "ok" ? `<div class="sp-warn">${esc(st.hint)}</div>` : "") +
+      `<div class="face-sec"><b>角色</b><span class="sp-desc">選一個喜歡的樣子，同一個角色只能給一位。</span>${facePicker(a)}</div>` +
       (cfgRows ? `<div class="sp-subrows">${cfgRows}</div>` : "") +
     `</div>`;
   }).join("");
@@ -1412,7 +1535,7 @@ function renderSettingsPage() {
   const hermesItems = [];
   if (HOST_SSH && allAgents.hermes?.profiles?.length) {
     for (const p of allAgents.hermes.profiles) {
-      hermesItems.push({ key: p.nickname_key, name: agentName(p.id, p.label), kind: `${HN} Profile`, model: p.model, state: allAgents.hermes.state, nickname: p.nickname || "" });
+      hermesItems.push({ key: p.nickname_key, name: agentName(p.id, p.label), kind: `在${HN}上`, model: p.model, state: allAgents.hermes.state, nickname: p.nickname || "" });
     }
   }
   if (allAgents.hermes?.local?.nickname_key && !unavailableHermes.has("native")) {
@@ -1420,30 +1543,30 @@ function renderSettingsPage() {
     hermesItems.push({ key: "native", name: "Hermes · 原生", kind: LN, model: loc.model, state: loc.state, nickname: loc.nickname || "" });
   }
   for (const item of localHermes) {
-    hermesItems.push({ key: "instance:" + item.id, name: "Hermes · " + item.name, kind: item.kind, model: item.model, state: item.state, nickname: item.nickname || "" });
+    hermesItems.push({ who: "hermes:" + item.id, key: "instance:" + item.id, name: "Hermes · " + item.name, kind: item.kind, model: item.model, state: item.state, nickname: item.nickname || "" });
   }
   const unboundList = Object.entries(unboundHermes);
   const hermesHTML = `<div class="sp-card">` +
     (hermesItems.length ? hermesItems.map((item) => `
       <div class="sp-subrow">
         <div class="sp-info">
-          <div class="sp-hrow"><i class="ag-dot ${statusLight(item.state)}"></i><b>${esc(item.name)}</b><span class="sp-tag">${esc(item.kind)}</span>${item.model ? `<span class="sp-tag">${esc(item.model)}</span>` : ""}</div>
-          <p class="sp-desc">設定暱稱後，在訊息開頭輸入 <code>@暱稱</code> 可直接呼叫，或讓其他 agent 自動點名交接。</p>
+          <div class="sp-hrow">${item.who ? `<span class="tiny">${portrait(item.who)}</span>` : ""}<b>${esc(item.name)}</b><span class="sp-tag">${esc(item.kind)}</span>${item.model ? `<span class="sp-tag">${esc(item.model)}</span>` : ""}</div>
+          <p class="sp-desc">${esc(STATE_LABELS[item.state] || "連不上")}。取了暱稱後，在訊息開頭打 <code>@暱稱</code> 就能直接叫它。</p>
         </div>
         <div class="sp-ctrl sp-inline">
           <input class="sp-in sm" data-sp-nick="${esc(item.key)}" value="${esc(item.nickname)}" placeholder="暱稱（選填）" maxlength="32">
           <button type="button" class="sp-btn" data-sp-nick-save="${esc(item.key)}">儲存</button>
-          <button type="button" class="sp-btn ghost-danger" data-sp-unbind="${esc(item.key)}">解除綁定</button>
+          <button type="button" class="sp-btn ghost-danger" data-sp-unbind="${esc(item.key)}">請它離開</button>
         </div>
-      </div>`).join("")
-      : `<div class="sp-empty">目前沒有已綁定的 Hermes 實例或遠端 Profile。</div>`) +
-    (unboundList.length ? `<div class="sp-unbound"><h4>已解除綁定的 Hermes（${unboundList.length}）</h4>` +
+      </div>${item.who ? `<details class="face-more"><summary>換角色</summary>${facePicker(item.who)}</details>` : ""}`).join("")
+      : `<div class="sp-empty">目前沒有 Hermes 在房間裡。</div>`) +
+    (unboundList.length ? `<div class="sp-unbound"><h4>已經離開的 Hermes（${unboundList.length}）</h4>` +
       unboundList.map(([key, label]) => `
         <div class="sp-subrow">
-          <div class="sp-info"><b class="no-i18n">${esc(label)}</b><p class="sp-desc">重新綁定可恢復使用；永久刪除只會從 AgentRoom 清單移除，不影響 Docker 或檔案。</p></div>
+          <div class="sp-info"><b class="no-i18n">${esc(label)}</b><p class="sp-desc">請它回來就能繼續用。永久移除只會讓它不再出現在這裡，Hermes 本身和檔案都還在。</p></div>
           <div class="sp-ctrl sp-inline">
-            <button type="button" class="sp-btn" data-sp-rebind="${esc(key)}">重新綁定</button>
-            <button type="button" class="sp-btn ghost-danger" data-sp-del-hermes="${esc(key)}">永久刪除</button>
+            <button type="button" class="sp-btn" data-sp-rebind="${esc(key)}">請它回來</button>
+            <button type="button" class="sp-btn ghost-danger" data-sp-del-hermes="${esc(key)}">永久移除</button>
           </div>
         </div>`).join("") + `</div>` : "") +
     `</div>`;
@@ -1460,27 +1583,27 @@ function renderSettingsPage() {
 
   const machinesHTML = `<div class="sp-card">
     <div class="sp-subrow">
-      <div class="sp-info"><b>兩台機器的顯示名稱</b><p class="sp-desc">自訂本機與遠端主機在專案清單與狀態列裡的名稱（例如 MacBook / Mac mini）。</p></div>
+      <div class="sp-info"><b>怎麼稱呼這兩台電腦</b><p class="sp-desc">例如 MacBook、Mac mini。</p></div>
       <div class="sp-ctrl sp-inline">
-        <label class="sp-field"><small>筆電</small><input class="sp-in sm" id="spLaptopName" value="${esc(names.laptop)}" maxlength="20"></label>
-        <label class="sp-field"><small>主機</small><input class="sp-in sm" id="spHostName" value="${esc(names.host)}" maxlength="20"></label>
-        <button type="button" class="sp-btn" id="spSaveNames">儲存名稱</button>
+        <label class="sp-field"><small>這台</small><input class="sp-in sm" id="spLaptopName" value="${esc(names.laptop)}" maxlength="20"></label>
+        <label class="sp-field"><small>另一台</small><input class="sp-in sm" id="spHostName" value="${esc(names.host)}" maxlength="20"></label>
+        <button type="button" class="sp-btn" id="spSaveNames">儲存</button>
       </div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>遠端 SSH 主機連線</b><p class="sp-desc">${HOST_SSH ? `目前已配對遠端主機 <code>${esc(HOST_SSH)}</code>。` : "尚未配對遠端主機；單機使用可略過此項。"}</p></div>
+      <div class="sp-info"><b>另一台電腦</b><p class="sp-desc">${HOST_SSH ? `已經連上 <code>${esc(HOST_SSH)}</code>。` : "讓夥伴在別台 Mac 上工作。只用這台就不必設定。"}</p></div>
       <div class="sp-ctrl sp-inline">
-        <button type="button" class="sp-btn" id="spPairHost">${HOST_SSH ? "管理 / 重新配對" : "連線遠端主機"}</button>
-        ${HOST_SSH ? `<button type="button" class="sp-btn ghost-danger" id="spUnpairHost">解除綁定</button>` : ""}
+        <button type="button" class="sp-btn" id="spPairHost">${HOST_SSH ? "重新配對" : "連線"}</button>
+        ${HOST_SSH ? `<button type="button" class="sp-btn ghost-danger" id="spUnpairHost">中斷連線</button>` : ""}
       </div>
     </div>
     <div class="sp-subrow col">
-      <div class="sp-info"><b>同步資料夾路徑對照（path_map）</b><p class="sp-desc">當兩台機器透過 Resilio Sync 等工具同步專案時，設定兩端資料夾根路徑對應，讓遠端 Hermes 能讀寫同一份檔案。</p></div>
-      <div class="sp-pm-list" id="spPathMap">${pmRows || `<div class="sp-desc">尚未設定路徑對照</div>`}</div>
-      <div class="sp-inline"><button type="button" class="sp-btn" id="spAddPathMap">＋ 新增路徑對照</button><button type="button" class="sp-btn primary-soft" id="spSavePathMap">儲存路徑對照</button></div>
+      <div class="sp-info"><b>資料夾對照</b><p class="sp-desc">兩台電腦用 Resilio Sync 之類的工具同步同一份檔案時才需要。左邊填這台的位置，右邊填另一台的。</p></div>
+      <div class="sp-pm-list" id="spPathMap">${pmRows || `<div class="sp-desc">還沒有對照</div>`}</div>
+      <div class="sp-inline"><button type="button" class="sp-btn" id="spAddPathMap">＋ 加一組</button><button type="button" class="sp-btn primary-soft" id="spSavePathMap">儲存對照</button></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>額外允許連線的主機名稱（extra_hosts）</b><p class="sp-desc">若透過 Tailscale 名稱或自訂域名連入此服務，請以逗號分隔填入允許的主機名稱（可含埠號）。</p></div>
+      <div class="sp-info"><b>允許連進來的網址</b><p class="sp-desc">從手機或別台電腦打開 AgentRoom 時會用到，例如 Tailscale 給你的名稱。有好幾個就用逗號隔開。</p></div>
       <div class="sp-ctrl sp-inline">
         <input class="sp-in mono" id="spExtraHosts" value="${esc((gen.extra_hosts || []).join(", "))}" placeholder="例如 my-mac.tailnet.ts.net">
         <button type="button" class="sp-btn" id="spSaveExtraHosts">儲存</button>
@@ -1490,69 +1613,95 @@ function renderSettingsPage() {
 
   const behaviorHTML = `<div class="sp-card">
     <div class="sp-subrow">
-      <div class="sp-info"><b>每則訊息最多自動交接次數</b><p class="sp-desc">派工和交回驗收各算一次。設為 0 會關閉自動交接。</p></div>
+      <div class="sp-info"><b>夥伴之間最多接力幾次</b><p class="sp-desc">一則訊息裡，超過次數就停下來等你。交出去和交回來各算一次，設成 0 就不會自己接力。</p></div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spHandoffLimit" min="0" max="20" value="${gen.handoff_limit}"></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>久無輸出自動逾時（秒）</b><p class="sp-desc">Agent 啟動後若超過這段時間完全沒有任何輸出，會自動停止並提示重試，避免卡住。</p></div>
+      <div class="sp-info"><b>多久沒反應就停下來（秒）</b><p class="sp-desc">避免卡住還一直等。</p></div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spFirstOut" min="10" max="3600" value="${gen.first_output_seconds}"></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>等待遠端同步上限（秒）</b><p class="sp-desc">本機專案呼叫遠端 Hermes 時，等待同步工具將檔案同步到主機的最長秒數（設為 0 表示不等待）。</p></div>
+      <div class="sp-info"><b>最多等另一台電腦同步多久（秒）</b><p class="sp-desc">請另一台電腦上的 Hermes 幫忙時，會先等檔案同步過去。設成 0 就不等。</p></div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spSyncWait" min="0" max="3600" value="${gen.sync_wait_seconds}"></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>交接上下文總字數上限</b><p class="sp-desc">切換不同 agent 接手對話時，最多帶入多少字元的先前歷史紀錄給新接手的 agent。</p></div>
+      <div class="sp-info"><b>接手時帶多少對話（字）</b><p class="sp-desc">字數越多，接手的夥伴越清楚前面說過什麼。</p></div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spCtxChars" min="1000" max="200000" step="500" value="${gen.context_chars}"></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>單則交接訊息上限（字元）</b><p class="sp-desc">交接歷史紀錄中單一則訊息最多保留的字元數，避免單次長回覆佔滿所有額度。</p></div>
+      <div class="sp-info"><b>單則訊息最多帶多少字</b><p class="sp-desc">避免一則很長的回覆佔滿空間。</p></div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spPerMsg" min="500" max="100000" step="500" value="${gen.per_message_chars}"></div>
     </div>
-    <div class="sp-card-foot"><button type="button" class="sp-btn primary-soft" id="spSaveBehavior">儲存執行與交接設定</button></div>
+    <div class="sp-card-foot"><button type="button" class="sp-btn primary-soft" id="spSaveBehavior">儲存</button></div>
   </div>`;
 
   const curLang = window.I18N ? window.I18N.lang : "zh-TW";
   const pvAutoOn = store.get("pvAuto", "1") === "1";
-  const systemHTML = `<div class="sp-card">
+  const mode = (k, name) => `<button type="button" class="mode ${k}" role="radio" aria-checked="${Look.dark === (k === "dark")}" data-look="${k}">` +
+    `<span class="pic" aria-hidden="true">${portrait("claude")}${portrait("codex")}</span><span class="cap">${name}</span></button>`;
+  const lookHTML = `<div class="sp-card">
     <div class="sp-subrow">
-      <div class="sp-info"><b>介面語言</b><p class="sp-desc">切換 AgentRoom 介面文字為繁體中文或简体中文（不會修改對話與程式碼內容）。</p></div>
+      <div class="sp-info"><b>跟隨系統</b><p class="sp-desc">${Look.follow ? `Mac 現在是${Look.systemDark ? "深色" : "淺色"}，AgentRoom 會一起切換。` : "打開後，會跟著 Mac 的深淺色一起切換。"}</p></div>
+      <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spFollow" aria-label="跟隨系統外觀"${Look.follow ? " checked" : ""}><span></span></label></div>
+    </div>
+    <div class="modes" role="radiogroup" aria-label="外觀">${mode("light", "淺色")}${mode("dark", "深色")}</div>
+    <div class="sp-subrow">
+      <div class="sp-info"><b>語言</b><p class="sp-desc">只會換介面的文字，對話內容不會變。</p></div>
       <div class="sp-ctrl"><div class="sp-pills no-i18n">
         <button type="button" class="sp-pill${curLang === "zh-TW" ? " on" : ""}" data-sp-lang="zh-TW">繁體中文</button>
         <button type="button" class="sp-pill${curLang === "zh-CN" ? " on" : ""}" data-sp-lang="zh-CN">简体中文</button>
       </div></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>Agent 回覆後自動重新整理網頁預覽</b><p class="sp-desc">開啟右側預覽面板時，每次 agent 完成一輪回覆後自動重新整理預覽畫面。</p></div>
-      <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spPvAuto"${pvAutoOn ? " checked" : ""}><span></span></label></div>
+      <div class="sp-info"><b>改完自動更新預覽</b><p class="sp-desc">預覽打開時，夥伴每次做完就重新整理。</p></div>
+      <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spPvAuto" aria-label="改完自動更新預覽"${pvAutoOn ? " checked" : ""}><span></span></label></div>
     </div>
+  </div>`;
+  const systemHTML = `<div class="sp-card">
     <div class="sp-subrow">
-      <div class="sp-info"><b>記錄 Agent 原始輸出（debug_raw）</b><p class="sp-desc">除錯專用：將每次執行的命令列與 CLI 原始輸出存進專案的 <code>.agentroom/raw/</code> 資料夾，平時建議關閉。</p></div>
+      <div class="sp-info"><b>保留原始輸出</b><p class="sp-desc">找問題時才需要打開。會把每次執行的指令和輸出存進資料夾裡的 <code>.agentroom/raw/</code>。</p></div>
       <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spDebugRaw"${gen.debug_raw ? " checked" : ""}><span></span></label></div>
     </div>
   </div>`;
 
+  const scroll = body.dataset.pane === settingsPane ? body.scrollTop : 0;
+  const opened = [...body.querySelectorAll("details[open] [data-faces]")].map((x) => x.dataset.faces);
+  const pane = (id, title, lead, html) => `<section class="sp-sec" id="${id}"${id === settingsPane ? "" : " hidden"}>${title ? `<h2>${title}</h2>` : ""}${lead ? `<p class="sp-lead">${lead}</p>` : ""}${html}</section>`;
   body.innerHTML =
-    `<section class="sp-sec" id="sp-agents"><h2>Agent 開關與模型配置</h2><p class="sp-lead">決定哪些 agent 出現在房間裡，並配置各端執行的模型、推理強度與 CLI 路徑。</p>${agHTML}</section>` +
-    `<section class="sp-sec" id="sp-custom"></section>` +
-    `<section class="sp-sec" id="sp-hermes"><h2>Hermes 實例與暱稱</h2><p class="sp-lead">管理原生、Docker 與遠端主機上的 Hermes 身分、<code>@暱稱</code> 點名與綁定狀態。</p>${hermesHTML}</section>` +
-    `<section class="sp-sec" id="sp-machines"><h2>機器與遠端連線</h2><p class="sp-lead">設定本機與遠端主機的顯示名稱、SSH 連線配對與同步資料夾路徑對照。</p>${machinesHTML}</section>` +
-    `<section class="sp-sec" id="sp-behavior"><h2>對話與執行行為</h2><p class="sp-lead">調整無輸出逾時保護、遠端同步等待時間與跨 agent 交接的記憶字數限制。</p>${behaviorHTML}</section>` +
-    `<section class="sp-sec" id="sp-system"><h2>介面與除錯</h2><p class="sp-lead">個人化顯示語言、預覽自動刷新與除錯紀錄開關。</p>${systemHTML}</section>`;
+    pane("sp-agents", "", "", castHTML + agHTML) +
+    pane("sp-custom", "", "", "") +
+    pane("sp-hermes", "Hermes 的身分", "同一個 Hermes 可以有好幾個分身，各有自己的記憶和個性。", hermesHTML) +
+    pane("sp-look", "外觀與語言", "", lookHTML) +
+    pane("sp-behavior", "對話習慣", "", behaviorHTML) +
+    pane("sp-machines", "電腦與連線", "", machinesHTML) +
+    pane("sp-system", "進階", "", systemHTML);
+  body.dataset.pane = settingsPane;
 
-  // Wire navigation
   customManager.render();
+  for (const a of opened) body.querySelector(`details [data-faces="${CSS.escape(a)}"]`)?.closest("details").setAttribute("open", "");
+  body.scrollTop = scroll;
+  wireFaces(body);
+  body.querySelector(`.cast [aria-selected=true]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   nav.querySelectorAll("[data-sp-jump]").forEach((b) => {
+    b.onclick = () => { settingsPane = b.dataset.spJump; renderSettingsPage(); nav.querySelector(`[data-sp-jump="${settingsPane}"]`).focus({ focusVisible: false }); };
+  });
+  body.querySelectorAll("[data-cast]").forEach((b) => {
     b.onclick = () => {
-      nav.querySelectorAll("[data-sp-jump]").forEach((x) => x.classList.toggle("on", x === b));
-      document.getElementById(b.dataset.spJump)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      const a = b.dataset.cast;
+      if (a === "+") { settingsPane = "sp-custom"; renderSettingsPage(); return $("#cliAdd")?.click(); }
+      showSettingsFor(a);
+      renderSettingsPage();
+      const again = body.querySelector(`[data-cast="${CSS.escape(settingsAgent)}"]`);
+      if (settingsPane === "sp-agents") { again.focus({ focusVisible: false }); cheer(again.querySelector(".ch")); }
     };
   });
+  body.querySelector("#spFollow").onchange = (e) => Look.set({ follow: e.target.checked, manual: Look.dark ? "dark" : "light" });
+  body.querySelectorAll("[data-look]").forEach((b) => (b.onclick = () => Look.set({ follow: false, manual: b.dataset.look })));
 
   // Wire Agent enable toggles, models, reasoning, bin, login
   body.querySelectorAll("[data-sp-enable]").forEach((cb) => {
     cb.onchange = () => patchSettings({ agents: { [cb.dataset.spEnable]: { enabled: cb.checked } } },
-      `${aname(cb.dataset.spEnable)} 已${cb.checked ? "開啟" : "關閉"}`);
+      `${aname(cb.dataset.spEnable)} ${cb.checked ? "回來了" : "先休息"}`);
   });
   body.querySelectorAll("[data-sp-login]").forEach((b) => {
     b.onclick = () => login(b.dataset.spLogin);
@@ -1564,10 +1713,10 @@ function renderSettingsPage() {
     };
   });
   body.querySelectorAll("[data-sp-effort]").forEach((b) => {
-    b.onclick = () => {
+    b.onchange = () => {
       const a = b.dataset.spEffort, host = b.dataset.spHost;
       const sObj = host === "host" && allAgents[a]?.host ? allAgents[a].host : allAgents[a];
-      setAgentReasoning(a, "effort", b.dataset.val, host, sObj);
+      setAgentReasoning(a, "effort", b.value, host, sObj);
     };
   });
   body.querySelectorAll("[data-sp-ultra]").forEach((b) => {
@@ -1578,13 +1727,13 @@ function renderSettingsPage() {
     };
   });
   body.querySelector("[data-sp-hermes-profile]")?.addEventListener("change", (e) => {
-    patchSettings({ agents: { hermes: { profile: e.target.value } } }, "預設 Hermes Profile 已更新");
+    patchSettings({ agents: { hermes: { profile: e.target.value } } }, "平常用的身分已更新");
   });
   body.querySelectorAll("[data-sp-bin-save]").forEach((b) => {
     b.onclick = () => {
       const a = b.dataset.spBinSave;
       const val = body.querySelector(`[data-sp-bin="${a}"]`).value;
-      patchSettings({ agents: { [a]: { bin: val } } }, `${aname(a)} CLI 路徑已儲存`);
+      patchSettings({ agents: { [a]: { bin: val } } }, `${aname(a)} 執行檔已儲存`);
     };
   });
 
@@ -1608,7 +1757,7 @@ function renderSettingsPage() {
       try {
         showAgentStatus(await api("/agents/hermes/binding", { method: "POST", body: { key, bound } }));
         sk.places = null;
-        toast(bound ? "已重新綁定 Hermes" : "已解除 Hermes 綁定");
+        toast(bound ? "Hermes 回來了" : "Hermes 離開了");
         if (bound) await loadAgents(true);
         renderSettingsPage();
       } catch (e) { toast(e.message); }
@@ -1618,12 +1767,12 @@ function renderSettingsPage() {
   body.querySelectorAll("[data-sp-del-hermes]").forEach((b) => {
     b.onclick = async () => {
       const key = b.dataset.spDelHermes;
-      if (!confirm(`從 AgentRoom 永久刪除「${unboundHermes[key]}」？\n這個實例將無法重新綁定，重新檢查也會略過它。Hermes 安裝、Docker 資料和專案對話都會保留。`)) return;
+      if (!confirm(`永久移除「${unboundHermes[key]}」？\n之後重新檢查也不會再出現。Hermes 本身、Docker 資料和對話都會保留。`)) return;
       b.disabled = true;
       try {
         showAgentStatus(await api("/agents/hermes/binding", { method: "DELETE", body: { key } }));
         renderSettingsPage();
-        toast("已從 AgentRoom 永久刪除 Hermes");
+        toast("已永久移除");
       } catch (e) { toast(e.message); }
       finally { b.disabled = false; }
     };
@@ -1631,7 +1780,7 @@ function renderSettingsPage() {
 
   // Wire Machine names, SSH, Path Map, Extra Hosts
   body.querySelector("#spSaveNames").onclick = () => {
-    patchSettings({ names: { laptop: body.querySelector("#spLaptopName").value, host: body.querySelector("#spHostName").value } }, "機器名稱已更新");
+    patchSettings({ names: { laptop: body.querySelector("#spLaptopName").value, host: body.querySelector("#spHostName").value } }, "名稱已更新");
   };
   body.querySelector("#spPairHost").onclick = () => { closeSettings(); askFolder(); if (!HOST_SSH) pairHost(false); };
   body.querySelector("#spUnpairHost")?.addEventListener("click", () => { $("#disconnectHost").click(); });
@@ -1651,11 +1800,11 @@ function renderSettingsPage() {
     const pairs = Array.from(pmList.querySelectorAll(".sp-pm-row"))
       .map((r) => [r.querySelector("[data-pm-local]").value.trim(), r.querySelector("[data-pm-remote]").value.trim()])
       .filter(([a, b]) => a || b);
-    patchSettings({ general: { path_map: pairs } }, "同步路徑對照已儲存");
+    patchSettings({ general: { path_map: pairs } }, "資料夾對照已儲存");
   };
   body.querySelector("#spSaveExtraHosts").onclick = () => {
     const list = body.querySelector("#spExtraHosts").value.split(",").map((x) => x.trim()).filter(Boolean);
-    patchSettings({ general: { extra_hosts: list } }, "額外允許主機已儲存");
+    patchSettings({ general: { extra_hosts: list } }, "允許的網址已儲存");
   };
 
   // Wire Behavior numbers
@@ -1668,7 +1817,7 @@ function renderSettingsPage() {
         context_chars: Number(body.querySelector("#spCtxChars").value),
         per_message_chars: Number(body.querySelector("#spPerMsg").value),
       },
-    }, "執行與交接設定已儲存");
+    }, "對話習慣已儲存");
   };
 
   // Wire System toggles
@@ -1686,7 +1835,8 @@ function renderSettingsPage() {
   };
 }
 
-$("#settingsPage .sp-back").onclick = closeSettings;
+$("#settingsPage").addEventListener("mousedown", (e) => { if (e.target.id === "settingsPage") closeSettings(); });
+$("#settingsPage .sp-guide").onclick = () => { closeSettings(); Setup.start(true); };
 $("#settingsPage .sp-x").onclick = closeSettings;
 $("#settingsPage .sp-recheck").onclick = async () => {
   toast("檢查中…");
@@ -1695,21 +1845,20 @@ $("#settingsPage .sp-recheck").onclick = async () => {
   if (ok) {
     try { settingsData = await api("/settings"); } catch (e) {}
     renderSettingsPage();
-    toast("所有狀態已更新");
+    toast("都檢查過了");
   } else toast("狀態檢查失敗，請再試一次。");
 };
 
-/* the project's folder under its name, with the machine it lives on */
+/* The folder itself is one hover away. Only another computer is worth a word in the header. */
 function renderPath() {
-  const where = hostOffline(cur) ? `${cur.ssh_target || HN}（未連線）` : onHost() ? HN : LN;
-  $("#ppath").textContent = `${where} · ${tilde(cur.path)}`;
-  $("#ppath").title = onHost() ? (cur.local ? `在 Finder 顯示 ${LN} 上的同步副本` : `這個資料夾只在 ${HN} 上`) : "在 Finder 顯示";
+  $("#ppath").textContent = hostOffline(cur) ? `在${cur.ssh_target || HN}上，還沒連線` : onHost() ? `在${HN}上` : "";
+  $("#pname").title = tilde(cur.path) + (onHost() ? (cur.local ? `，點一下在 Finder 打開這台電腦上的副本` : `，只在${HN}上`) : "，點一下在 Finder 打開");
 }
 
 /* the two machines' names, shown everywhere instead of fixed words */
 function applyNames() {
-  $("#pkTitle").textContent = pk.where === "host" ? `選${HN}上的專案資料夾` : "選這台 Mac 上的專案資料夾";
-  const m = document.querySelector(".pk-mac"); if (m) m.textContent = `改選${LN}的資料夾`;
+  $("#pkTitle").textContent = pk.where === "host" ? `選${HN}上的資料夾` : "選一個資料夾";
+  const m = document.querySelector(".pk-mac"); if (m) m.textContent = "改選這台電腦的資料夾";
 }
 
 /* ------------------------------------------------------------ actions */
@@ -1723,6 +1872,7 @@ function showAgentStatus(j) {
   agentOrder = j.order; allAgents = j.agents; localHermes = j.hermes_instances || [];
   unboundHermes = j.unbound_hermes || {};
   unavailableHermes = new Set([...Object.keys(unboundHermes), ...(j.deleted_hermes || [])]);
+  wearFaces(j.faces);
   HOST_SSH = j.host || ""; selectAgentStatuses();
   if (j.names) { HN = j.names.host || HN; LN = j.names.laptop || LN; applyNames(); }
   renderAgentStatus();
@@ -1742,7 +1892,7 @@ async function loadAgents(refresh) {
 
 let hermesRefresh;
 function refreshHermes() {
-  if (document.hidden || !$("#modelMenu").hidden || !$("#agentPopover").hidden) return;
+  if (document.hidden) return;
   if (!hermesRefresh) {
     const revision = agentStatusRevision;
     hermesRefresh = api("/agents/hermes/refresh", { method: "POST" })
@@ -1796,9 +1946,11 @@ async function login(a, host) {
   else toast(`在終端機執行：${cmd}`);
 }
 
+let firstRun = false;
 async function loadProjects() {
   const j = await api("/projects");
   projects = j.projects;
+  firstRun = !!j.first_run;
   if (cur) cur = projects.find((p) => p.id === cur.id) || cur;
   renderProjects();
 }
@@ -1810,7 +1962,8 @@ async function addProject(path, host, name) {
     if (name) body.name = name;
     const j = await api("/projects", { method: "POST", body });
     await loadProjects();
-    if (host !== "host" && !j.project.host && HOST_SSH) toast("已開啟原有專案，沿用原本的 Hermes 連線");
+    Setup.folderChosen(j.project);
+    if (host !== "host" && !j.project.host && HOST_SSH) toast("這個資料夾已經在清單裡了");
     openProject(j.project.id);
     return true;
   } catch (e) { toast(e.message); return false; }
@@ -1827,13 +1980,13 @@ let setupRequest = 0;
 function askFolder() {
   $("#sshSetup").hidden = true;
   $("#disconnectHost").hidden = !HOST_SSH;
-  $("#hostChoiceHint").textContent = HOST_SSH || "設定連線並選擇遠端資料夾";
+  $("#hostChoiceHint").textContent = HOST_SSH || "讓夥伴在別台 Mac 上工作";
   $("#setupStatus").textContent = "";
   locationBox.showModal();
 }
 $("#disconnectHost").onclick = async () => {
   const target = HOST_SSH;
-  if (!target || !confirm(`解除與 ${target} 的 AgentRoom 綁定？\n專案對話、遠端 SSH 金鑰授權與 CLI 登入狀態都會保留。`)) return;
+  if (!target || !confirm(`中斷和 ${target} 的連線？\n對話、那台電腦的授權和夥伴的登入狀態都會保留。`)) return;
   const button = $("#disconnectHost");
   button.disabled = true;
   try {
@@ -1845,7 +1998,7 @@ $("#disconnectHost").onclick = async () => {
     showAgentStatus(status);
     if (cur) renderPath();
     locationBox.close();
-    toast("已解除遠端主機綁定");
+    toast("已中斷連線");
   } catch (e) { toast(e.message); }
   finally { button.disabled = false; }
 };
@@ -1877,7 +2030,7 @@ async function pairHost(submit) {
     }
     const id = job.id;
     while (job.state === "working") {
-      status.textContent = "請在筆電的終端機依提示登入。連線驗證完成後，這裡會顯示 Mac mini 的資料夾。";
+      status.textContent = "請在剛打開的終端機照著登入。連上之後，這裡會列出另一台電腦的資料夾。";
       await new Promise(resolve => setTimeout(resolve, 700));
       if (!active()) return;
       job = await api(endpoint);
@@ -1972,7 +2125,7 @@ function pkRender() {
   ok.disabled = !info.ok;
   ok.textContent = info.ok ? `選「${name.length > 18 ? name.slice(0, 17) + "…" : name}」` : "選這個資料夾";
   pkEl(".pk-why").textContent = info.why || "";
-  if (info.ok && pk.where === "host") pkEl(".pk-why").textContent = `agent 會在 ${HN} 上的這個資料夾執行。`;
+  if (info.ok && pk.where === "host") pkEl(".pk-why").textContent = `夥伴會在${HN}上的這個資料夾工作。`;
   pkEl(".pk-mk").disabled = false;
 }
 
@@ -2141,10 +2294,10 @@ function skRenderFound() {
   if (!st) return;
   const many = st.skills.length > 1;
   skEl(".sk-found").innerHTML =
-    `<div class="sk-from">來源：${esc(st.source)}${many ? ` · 找到 ${st.skills.length} 個 skill，勾要裝的` : ""}</div>` +
+    `<div class="sk-from">來源：${esc(st.source)}${many ? ` · 找到 ${st.skills.length} 份技能，勾要裝的` : ""}</div>` +
     st.skills.map((x, i) => {
       const warn = x.warn.slice();
-      if (x.scripts.length) warn.push(`內含 ${x.scripts.length} 個程式檔（${x.scripts.slice(0, 3).map(esc).join("、")}${x.scripts.length > 3 ? "…" : ""}），agent 可能會執行它們，來源要可信`);
+      if (x.scripts.length) warn.push(`內含 ${x.scripts.length} 個程式檔（${x.scripts.slice(0, 3).map(esc).join("、")}${x.scripts.length > 3 ? "…" : ""}），夥伴可能會執行它們，來源要可信`);
       return `<label class="sk-item${x.name ? "" : " off"}"><input type="checkbox" data-i="${i}" ${sk.picked.has(i) ? "checked" : ""} ${x.name ? "" : "disabled"}>` +
         `<span class="sk-body"><b>${esc(x.name || "（沒有名稱）")}</b><small>${x.files} 個檔案 · ${kb(x.bytes)}${x.root ? " · " + esc(x.root) : ""}</small>` +
         `<span class="sk-desc">${esc(x.description || "")}</span>` +
@@ -2202,7 +2355,7 @@ async function skInstall() {
     skEl(".sk-result").innerHTML = j.results.map((r) =>
       `<div class="sk-row ${r.ok ? "ok" : "err"}"><b>${esc(r.skill)}</b> → ${esc(r.label)}：` +
       (r.ok ? `${r.replaced ? "已更新（舊版已備份）" : "裝好了"} <small>${esc(tilde(r.path))}</small>` : esc(r.error)) + `</div>`).join("");
-    if (ok) { toast(ok === j.results.length ? "Skill 裝好了" : `裝好 ${ok} 個，有些失敗`); sk.places = null; sl.cache = {}; skLoadPlaces(); }
+    if (ok) { toast(ok === j.results.length ? "技能裝好了" : `裝好 ${ok} 個，有些失敗`); sk.places = null; sl.cache = {}; skLoadPlaces(); }
   } catch (e) {
     skEl(".sk-result").innerHTML = `<div class="sk-row err">${esc(e.message)}</div>`;
   }
@@ -2223,7 +2376,7 @@ async function skLoadList() {
         (x.synced ? `<small>Claude App 從 claude.ai 同步（到 claude.ai 管理）</small>` : "") +
         `<span class="sk-desc">${esc(x.description || "")}</span></div>` +
         (x.synced ? "" : `<button class="sk-rm" data-t="${esc(p.id)}" data-n="${esc(x.name)}" data-c="${esc(x.category || "")}">移除</button>`) + `</div>`).join("")
-      : `<div class="sk-none">還沒有 skill</div>`;
+      : `<div class="sk-none">還沒有技能</div>`;
     return `<div class="sk-group"><div class="sk-gh" style="--c:${color(p.agent)}"><i></i>${esc(p.label)}<small>${esc(tilde(p.dir || ""))}</small><span>${p.error ? "" : p.skills.length}</span></div>${rows}</div>`;
   }).join("");
   el.querySelectorAll(".sk-rm").forEach((b) => (b.onclick = () => skRemove(b)));
@@ -2231,7 +2384,7 @@ async function skLoadList() {
 
 async function skRemove(b) {
   const place = (sk.places || []).find((p) => p.id === b.dataset.t);
-  if (!place || !confirm(`從「${place.label}」移除 skill「${b.dataset.n}」？\n不會真的刪掉，會移到備份資料夾。`)) return;
+  if (!place || !confirm(`從「${place.label}」移除技能「${b.dataset.n}」？\n不會真的刪掉，會移到備份資料夾。`)) return;
   b.disabled = true; b.textContent = "移除中…";
   try {
     await api("/skills/remove", { method: "POST", body: { target: b.dataset.t, name: b.dataset.n, category: b.dataset.c } });
@@ -2305,16 +2458,16 @@ function renderSlash() {
   const d = sl.data;
   const who = aname(selected);
   let body;
-  if (!d) body = `<div class="sl-msg">讀取 ${esc(who)} 的 skill…</div>`;
+  if (!d) body = `<div class="sl-msg">正在看 ${esc(who)} 會什麼…</div>`;
   else if (d.error && !d.skills.length) body = `<div class="sl-msg err">${esc(d.error)}</div>`;
-  else if (!d.skills.length) body = `<div class="sl-msg">${esc(who)} 這裡還沒有 skill</div><button class="sl-add" data-add>＋ 安裝 skill…</button>`;
-  else if (!sl.items.length) body = `<div class="sl-msg">沒有符合「${esc(sl.q)}」的 skill（Enter 會照原樣送出）</div>`;
+  else if (!d.skills.length) body = `<div class="sl-msg">${esc(who)} 還沒有技能</div><button class="sl-add" data-add>＋ 加入技能…</button>`;
+  else if (!sl.items.length) body = `<div class="sl-msg">找不到「${esc(sl.q)}」這份技能，按 Enter 會照原樣送出</div>`;
   else body = sl.items.map((x, i) =>
     `<div class="sl-opt${i === sl.idx ? " on" : ""}" role="option" aria-selected="${i === sl.idx}" data-i="${i}">` +
     `<b>/${esc(x.name)}</b>${x.scope === "個人" ? "" : `<span class="tag">${esc(x.scope)}</span>`}` +
     `<span class="d">${esc(x.description || "")}</span></div>`).join("");
   const where = d && d.place ? (d.place.startsWith("host:") ? HN : LN) : "";
-  el.innerHTML = `<div class="sl-head">給 ${esc(who)} 的 skill${where ? ` · ${where}` : ""}<span>↑↓ 選擇 · Enter 插入 · Esc 關閉</span></div><div class="sl-list">${body}</div>`;
+  el.innerHTML = `<div class="sl-head">${esc(who)} 會的技能${where ? ` · ${where}` : ""}<span>↑↓ 選擇 · Enter 插入 · Esc 關閉</span></div><div class="sl-list">${body}</div>`;
   el.style.setProperty("--c", color(selected));
   el.hidden = false; sl.open = true;
   const on = el.querySelector(".sl-opt.on");
@@ -2382,7 +2535,7 @@ function reveal(path) {
 
 async function removeProject(id) {
   const p = projects.find((x) => x.id === id);
-  if (!p || !confirm(`把「${p.name}」從清單移除？\n資料夾和對話紀錄都不會被刪。`)) return;
+  if (!p || !confirm(`把「${p.name}」從清單移除？\n資料夾和對話都會保留。`)) return;
   try {
     await api("/projects/" + id, { method: "DELETE" });
     if (cur && cur.id === id) { cur = null; showEmpty(); }
@@ -2394,7 +2547,7 @@ function showEmpty() {
   ++projectRequest;
   $("#msgs").hidden = true; $("#empty").hidden = false; $("#composer").hidden = true; $("#resetBtn").hidden = true;
   $("#previewBtn").hidden = true; $("#preview").hidden = true; document.body.classList.remove("previewing", "pv-wide");
-  $("#msgs").innerHTML = ""; $("#pname").textContent = ""; $("#ppath").textContent = "";
+  $("#msgs").innerHTML = ""; $("#pname").textContent = ""; $("#ppath").textContent = ""; document.body.classList.remove("fresh");
   selectAgentStatuses();
   sk.places = null;
   hermesProfile = ""; renderAgentStatus();  // no project: the Hermes agent picker shows the default one
@@ -2461,7 +2614,7 @@ function connect(id) {
       const index = run.approvals.findIndex(old => old.approval_id === a.approval_id);
       if (index < 0) run.approvals.push(a);
       else run.approvals[index] = a;
-      renderRunStatus();
+      renderSwitch(); renderRunStatus();
       const list = document.getElementById("live-" + run.run_id)?.querySelector(".live-approvals");
       if (list) {
         const box = $("#msgs");
@@ -2477,6 +2630,7 @@ function connect(id) {
       if (ev.next) runs.push(ev.next);
       if (!msgs.find((m) => m.id === ev.message.id)) msgs.push(ev.message);
       render(); loadProjects();
+      if (!ev.message.error && !ev.message.stopped) cheer(document.querySelector(`#switch [data-a="${CSS.escape(speakerId(ev.message))}"] .ch`));
       if (ev.message.error && /登入/.test(ev.message.error)) loadAgents(true);
       if (!$("#preview").hidden) {  // the agent may have changed the page: show the new version
         loadPreviewInfo();
@@ -2574,22 +2728,22 @@ async function send() {
   if (pending.some((p) => p.status === "up")) { toast("檔案還在上傳，好了再送"); return; }
   const files = pending.filter((p) => p.status === "ok").map((p) => ({ name: p.name, path: p.path }));
   if (!text.trim() && !files.length) return;
-  if (hostOffline(cur)) { toast("請先重新配對這個專案的遠端主機。"); return; }
+  if (hostOffline(cur)) { toast("先重新連上這個資料夾所在的電腦。"); return; }
   if (["checking", "nogit"].includes(paired)) return;
   const draft = addressedDraft(text);
   const destination = draftTarget(draft);
   if (changedRecipient(destination)) return toast(recipientChanged);
   let target;
   if (draft.mode) {
-    if (!validGroup(draft.mode, draft.agents, directWriter)) return toast("請選擇目前專案中可執行這項操作的參與者。");
+    if (!validGroup(draft.mode, draft.agents, directWriter)) return toast("要選兩到四位準備好的夥伴。");
     target = { agents: draft.agents, mode: draft.mode, writer: directWriter, mention: draft.mention,
       expected_recipient: draft.mentionKey };
     text = draft.text;
   } else {
     const handle = draft.handle;
     const {agent, key, mode} = destination;
-    if (!agent) return toast("請選擇要呼叫的 Hermes，或使用它的暱稱。");
-    if (!ORDER.includes(agent)) return toast("這個 agent 在目前的專案中無法使用。");
+    if (!agent) return toast("有好幾個 Hermes，請選一個或用它的暱稱。");
+    if (!ORDER.includes(agent)) return toast("這位夥伴不能在這個資料夾工作。");
     if (draftApproval?.pid === cur.id && draftApproval.mode !== mode) {
       draftApproval.mode = mode;
       return toast(modeChanged);
@@ -2632,14 +2786,14 @@ async function send() {
 
 async function resetChat() {
   if (!cur || runs.length) return;
-  if (!confirm("開始新對話？\n目前的對話會封存起來，所有 agent 都從頭開始。")) return;
+  if (!confirm("開始新對話？\n目前的對話會封存起來，夥伴都從頭開始。")) return;
   try { await api(`/projects/${cur.id}/reset`, { method: "POST" }); msgs = []; render(); } catch (e) { toast(e.message); }
 }
 
 function autosize() {
   const t = $("#input");
   t.style.height = "auto";
-  t.style.height = Math.min(t.scrollHeight, 220) + "px";
+  if (t.value) t.style.height = Math.min(t.scrollHeight, 220) + "px";  // empty: one line, however long the placeholder is
   renderComposer();
 }
 
@@ -2789,7 +2943,7 @@ $("#sendBtn").addEventListener("keydown", e => {
 });
 $("#menuBtn").onclick = () => document.body.classList.toggle("drawer");
 $("#scrim").onclick = () => document.body.classList.remove("drawer");
-$("#ppath").onclick = () => { if (cur) reveal(cur.path); };
+$("#pname").onclick = () => { if (cur) reveal(cur.path); };
 $("#msgs").addEventListener("click", (e) => {
   const img = e.target.closest("img.zoom");
   if (img) return zoom(img.src);
@@ -2852,6 +3006,7 @@ document.addEventListener("drop", (e) => {
   e.preventDefault(); dragDepth = 0; document.body.classList.remove("dropping");
   if (cur) { addFiles(e.dataTransfer.files); $("#input").focus(); }
 });
+$("#input").addEventListener("input", closeAgentPopover);  // a resting pointer must not cover what is being typed
 $("#input").addEventListener("input", () => { autosize(); updateSlash(); });
 $("#input").addEventListener("click", () => updateSlash());
 $("#input").addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== $("#input")) closeSlash(); }, 120));
@@ -2859,30 +3014,26 @@ $("#input").addEventListener("keydown", (e) => {
   if (slashKey(e)) return;
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
-    if (!e.repeat) send();
+    if (e.repeat) return;
+    // Enter never stops anyone: the text stays, and the message says why it wasn't sent
+    if (runs.length) {
+      if (!$("#input").value.trim() && !pending.length) return;
+      const waiting = runs.filter(awaitingApproval);
+      return toast(waiting.length ? `還沒送出。${waiting.map(speaker).join("、")} 在等你決定，請先按卡片上的按鈕。`
+        : `還沒送出。${runs.map(speaker).join("、")} 做完後再按一次 Enter，或先按停止。`, 5000);
+    }
+    send();
   }
 });
 document.addEventListener("pointerdown", (e) => {
-  if (popState.agent && !e.target.closest("#agentPopover, #agentStatus .ag")) closeAgentPopover();
-  if (!menuState) return;
-  if (e.target.closest("#modelMenu, button[data-model], [data-reasoning], [data-persona]")) return;
-  closeModelMenu();
+  if (popState.agent && !$("#agentPopover").contains(e.target) && !popState.at?.contains(e.target)) closeAgentPopover();
+  if (!e.target.closest("#modeMenu, #modeBtn")) closeModes();
 });
-window.addEventListener("resize", () => { closeModelMenu(); closeAgentPopover(); });
+window.addEventListener("resize", () => { closeModes(); closeAgentPopover(); });
 document.addEventListener("keydown", (e) => {
   if (locationBox.open || $("#cliEditor").open) return;
-  if (menuState) {
-    if (e.key === "Escape") { e.preventDefault(); closeModelMenu(true); return; }
-    if (e.key === "ArrowDown") { e.preventDefault(); setMenuActive(menuState.idx + 1); return; }
-    if (e.key === "ArrowUp") { e.preventDefault(); setMenuActive(menuState.idx - 1); return; }
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      const [id, lab] = menuState.opts[menuState.idx];
-      menuState.onPick(id, lab);
-      return;
-    }
-  }
-  if (e.key === "Escape" && popState.agent) { e.preventDefault(); closeAgentPopover(); return; }
+  if (e.key === "Escape" && popState.agent) { e.preventDefault(); const at = popState.at; closeAgentPopover(); at?.focus(); return; }
+  if (e.key === "Escape" && document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); return; }
   if (e.key === "Escape" && !$("#lightbox").hidden) { $("#lightbox").hidden = true; return; }
   if (!$("#loginBox").hidden) {
     if (e.key === "Escape") { e.preventDefault(); closeLogin(); }
@@ -2900,6 +3051,7 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); closeSettings(); }
     return;
   }
+  if (!$("#setup").hidden) return;
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "p" && cur) {
     e.preventDefault();
     return $("#preview").hidden ? openPreview() : setPreviewOpen(false);
@@ -2926,9 +3078,11 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { re
     }, stateOf("codex") === "checking" ? 1500 : 60000);
   }
   pollAgents();
-  try { await loadProjects(); } catch (e) { toast("連不到 AgentRoom 服務"); }
+  try { await loadProjects(); } catch (e) { toast("連不到 AgentRoom，請重新打開 App"); }
   const last = store.get("project", null);
   if (last && projects.find((p) => p.id === last)) openProject(last);
   else if (projects.length) openProject(projects[0].id);
   else showEmpty();
+  if (firstRun) Setup.start();
+  else if (NATIVE) bridge.postMessage({ action: "setupWindow", small: false });
 })();
