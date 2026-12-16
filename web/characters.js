@@ -93,7 +93,7 @@ document.addEventListener("pointermove", (e) => {
   const hide = () => { clearTimeout(timer); tip?.remove(); tip = null; };
   function take(el) {
     if (el?.hasAttribute("title")) {
-      const t = el.getAttribute("title");
+      const t = I18N.sourceAttribute(el, "title");
       el.removeAttribute("title");
       el.dataset.tip = t;
       if (t && !el.getAttribute("aria-label") && !el.textContent.trim()) el.setAttribute("aria-label", t);

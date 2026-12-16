@@ -12,6 +12,8 @@ Install AgentRoom on the Mac you work from. It serves the interface to its own w
 2. **Add a folder.** Use the app window or open [AgentRoom in your browser](http://127.0.0.1:8790/). If another program already uses port 8790, AgentRoom picks the next free one and saves the number in `~/Library/Application Support/AgentRoom/port`. The first launch opens a small setup window that finds your agents, helps you sign in, and asks for a project folder. You can skip it and replay it from Settings. Later, click **加入資料夾** (Add folder), choose **這台 Mac** (This Mac), then select your project directory. You can skip SSH entirely.
 3. **Try a turn.** Pick an agent installed and signed in on this Mac. Send “Run `pwd` and show me the result.” The path in the streamed reply should match the folder you selected. Use **停止** (Stop) to interrupt a running turn.
 
+**Interface language.** AgentRoom follows the first language on your Mac or in your browser. Traditional and Simplified Chinese use their respective interfaces. All other languages default to English. To override the default, choose a language in the welcome window or in **Settings → Theme & language**. You can also open the web interface with `?lang=en`. The app and each browser remember their own choice. Switching keeps your current setup step and unsent text.
+
 For daily use, launch AgentRoom from the Applications folder in your home directory. Closing its window keeps the browser session available. **⌘Q** stops the service. Open the app again and select the same project to return to its conversation.
 
 ## Choose when to approve operations
