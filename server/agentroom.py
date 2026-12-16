@@ -44,6 +44,7 @@ from agent_capabilities import AUTO_OPERATIONS, GATE_FLAGS, LAUNCH_APPROVALS, ap
 from approvals import DecisionError, RunApprovals, summary as approval_summary
 import attachments as att  # noqa: E402
 import antigravity_cli
+import ssh_approvals
 import claude_cli
 import custom_agents
 import faces
@@ -634,6 +635,17 @@ def operation_error(cfg, project, key, operation, profile=None):
     return None
 
 
+def ssh_claude_capability(project, host, enabled=True):
+    status = STATUS.get("claude", {}).get("host") or {}
+    info = status.get("ssh_approval") if status.get("state") == "ok" else None
+    target = host.get("remote") if host else None
+    revision = ssh_approvals.revision(project, target, info, HOST_GENERATION)
+    cap = approval_capabilities("claude", remote=True, enabled=enabled, ssh_interactive=bool(revision))
+    if not revision:
+        cap["mode"] = "ssh_unavailable"
+    return dict(cap, remote_revision=revision, target=target, capability=info)
+
+
 def agents_payload(project=None, *, include_operations=True) -> dict:
     errors = []
     cfg = load_config(errors)
@@ -681,6 +693,8 @@ def agents_payload(project=None, *, include_operations=True) -> dict:
         remote = is_host(project or {}) or (key == "hermes" and bool(hermes_remote(cfg, project)))
         item["approval"] = approval_capabilities(key, remote=remote, enabled=item.get("enabled", True),
                                                  hermes_gateway=bool(native) and not remote)
+        if key == "claude" and remote:
+            item["approval"] = ssh_claude_capability(project, hermes_remote(cfg, project), item.get("enabled", True))
     return {"order": list(out), "agents": out, "custom_agent_errors": errors + invalid,
             "operations": operations, "project_id": (project or {}).get("id"),
             "hermes_instances": [{**item, **identity("instance:" + item["id"]),
@@ -769,7 +783,7 @@ def gate_call(cmd: str, req=None, data: bytes | None = None, timeout: int = 30, 
 def gate_request(h: dict, cmd: str, req=None, data: bytes | None = None, timeout: int = 30) -> bytes:
     arg = cmd + (" " + b64(req) if req is not None else "")
     try:
-        r = subprocess.run(ssh_base(h, DATA) + [arg], input=data or b"", capture_output=True,
+        r = subprocess.run(ssh_base(h, DATA, strict=cmd == "approval-probe") + [arg], input=data or b"", capture_output=True,
                            timeout=timeout, env=child_env())
     except subprocess.TimeoutExpired:
         raise GateError(f"{HN()} 沒有回應（逾時）")
@@ -942,6 +956,8 @@ def host_status(force: bool = False) -> dict:
         out[a].update({flag: v.get(flag) is True for flag in GATE_FLAGS.values()})
         if a == "claude":
             out[a]["can_delegate"] = v.get("can_delegate") is True
+            if ssh_approvals.supported(v.get("ssh_approval")):
+                out[a]["ssh_approval"] = v["ssh_approval"]
         if a in ("claude", "codex"):
             out[a].update({k: v[k] for k in ("model_list", "effort_levels", "supports_ultracode") if k in v})
             if a == "codex" and v.get("state") == "ok" and "model_list" not in v:
@@ -1610,6 +1626,8 @@ class Turn:
             ac = self.cfg["agents"][agent]
             ac.update(reasoning_controls(agent, ac, self.host))
         self.remote = hermes_remote(self.cfg, project) if not instance and (agent == "hermes" or self.host) else None
+        if self.host and agent == "claude":
+            self.ssh_capability = ssh_claude_capability(project, self.remote)
         if agent == "hermes" and not instance and not self.remote and not self.host:
             self.identity = {"instance_name": "Hermes · 原生"}
         self.profile = hermes_profile(project, self.cfg) if agent == "hermes" and not instance else ""
@@ -1647,7 +1665,13 @@ class Turn:
     def stopped(self):
         return self.stop_deadline is not None
 
+    @property
+    def controlled(self):
+        return self.host and self.agent == "claude" and not self.parallel
+
     def approval(self):
+        if self.controlled:
+            return self.ssh_capability
         return approval_capabilities(self.agent, remote=self.host or bool(self.remote), parallel=self.parallel,
                                      hermes_gateway=bool(self.gateway), handoff=bool(self.phase),
                                      writer="worktree" if self.worktree else "direct" if self.direct_write else None)
@@ -1671,8 +1695,12 @@ class Turn:
     def new_inbox(self, capability):
         inbox = RunApprovals(self.pid, self.run_id, self.agent, self.key, self.cwd,
                              capability["decisions"], self.approval_event, LOCK,
-                             policy_revision=self.active_policy_revision if capability["interactive"] else None)
+                             policy_revision=self.active_policy_revision if capability["interactive"] and not self.remote else None)
         inbox.context["request_id"] = self.user_msg["id"]
+        if self.controlled:
+            info = capability["capability"]
+            inbox.context.update(remote_target=capability["target"], remote_name=HN(), remote_account=info["account"],
+                                 remote_binding=info["binding"], project_root=self.project["path"])
         if self.phase:
             inbox.context.update(phase=self.phase, hops=self.hops, handoff_from=self.handoff_from)
         if self.agent == "hermes":
@@ -1758,6 +1786,8 @@ class Turn:
             publish(self.pid, {"type": "delta", "run_id": self.run_id, "text": s})
 
     def emit_tool(self, t):
+        if self.controlled:
+            t = {**t, "detail": ""}
         if self.remote and not self.host and t.get("detail"):
             t = {**t, "detail": to_local(t["detail"], self.cfg)}
         with LOCK:
@@ -1805,7 +1835,7 @@ class Turn:
             if self.approvals:
                 self.approvals.close("cancelled")
         p = self.proc
-        if self.remote and (not self.parallel or p is not None):
+        if self.remote and not self.controlled and (not self.parallel or p is not None):
             cfg = self.remote
             verb = "stop-analysis " if self.parallel else "stop "
             threading.Thread(target=lambda: subprocess.run(
@@ -1823,7 +1853,7 @@ class Turn:
             try:
                 # Local RPC drivers send their native cancellation. The watchdog still
                 # reaps an unresponsive process group after the stop deadline.
-                if self.agent not in ("codex", "gemini") or self.parallel or self.host or self.custom:
+                if not self.controlled and (self.agent not in ("codex", "gemini") or self.parallel or self.host or self.custom):
                     os.killpg(p.pid, signal.SIGKILL if self.parallel else signal.SIGTERM)
             except ProcessLookupError:
                 return
@@ -1898,7 +1928,7 @@ class Turn:
             acc = Acc(self.emit_text, self.emit_tool)
             acc.error = f"{AGENTS[self.agent]['name']} 已在設定中關閉，自動交接已停止。"
             return acc, session, []
-        if not self.parallel and self.hops < self.limit:
+        if not self.parallel and not self.controlled and self.hops < self.limit:
             handles = ["@" + AGENTS[a]["name"] for a in ORDER if a != self.agent and cfg["agents"][a].get("enabled", True)]
             handles += ["@" + name for name, (key, _, _) in self.calls.items() if key != self.nickname_key]
             if handles:
@@ -1923,14 +1953,23 @@ class Turn:
             model = ac.get("model") or ""
             req = {"agent": self.agent, "cwd": self.project["path"], "session": session or "",
                    "run_id": self.run_id, "model": model, "effort": ac.get("effort") or ""}
-            if self.agent == "claude":
+            if self.controlled:
+                if not self.ssh_capability["enabled"]:
+                    acc.error = ssh_approvals.UNAVAILABLE
+                    return acc, session, []
+                req.update(channel=uuid.uuid4().hex, capability=self.ssh_capability["capability"])
+            elif self.agent == "claude":
                 req["allow_handoff"] = not self.phase and not self.parallel and self.hops < self.limit
             if self.agent == "claude" and isinstance(ac.get("ultracode"), bool):
                 req["ultracode"] = ac["ultracode"]
             if self.agent == "hermes":
                 req.update(profile=self.profile, model="", provider="")
             verb = "direct-edit" if self.direct_write else "worktree-run" if self.worktree else "analyze" if self.parallel else "run"  # older gates reject the new verb
-            argv, stdin_text = ssh_base(self.remote, DATA) + [verb + " " + b64(req)], prompt
+            if self.controlled:
+                verb = "run-interactive"
+            argv, stdin_text = ssh_base(self.remote, DATA, strict=self.controlled) + [verb + " " + b64(req)], prompt
+            if self.controlled:
+                return self.run_process(argv, prompt, None, session, env, driver_request=req)
         elif self.remote:
             note = None
             if not self.remote_path:
@@ -1965,7 +2004,7 @@ class Turn:
                     env.pop("HERMES_YOLO_MODE", None)
                     if request["home"]:
                         env["HERMES_HOME"] = request["home"]
-                    return self.run_process(request["argv"], prompt, None, session, env, gateway=request)
+                    return self.run_process(request["argv"], prompt, None, session, env, driver_request=request)
                 argv, stdin_text = hermes_instances.bridge_command(request)
                 return self.run_process(argv, prompt, stdin_text, session, env, execution_cwd=request["cwd"])
             else:
@@ -1977,7 +2016,7 @@ class Turn:
                         env["HERMES_YOLO_MODE"] = "1"  # Local, single-turn legacy Hermes CLI.
         return self.run_process(argv, prompt, stdin_text, session, env)
 
-    def run_process(self, argv, prompt, stdin_text, session, env, *, gateway=None, execution_cwd=None):
+    def run_process(self, argv, prompt, stdin_text, session, env, *, driver_request=None, execution_cwd=None):
         cfg = self.cfg
         acc = Acc(self.emit_text, self.emit_tool)
         stderr_tail = []
@@ -2003,8 +2042,8 @@ class Turn:
                 self.proc = subprocess.Popen(
                     argv, cwd=str(Path.home()) if self.host else self.cwd, env=env,
                     pass_fds=(self.lease_fd,) if self.lease_fd is not None else (),
-                    stdin=subprocess.PIPE if stdin_text is not None or gateway else subprocess.DEVNULL,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    stdin=subprocess.PIPE if stdin_text is not None or driver_request else subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if self.controlled else subprocess.PIPE,
                     text=True, encoding="utf-8", errors="replace", bufsize=1, start_new_session=True)
         except FileNotFoundError:
             acc.error = (antigravity_cli.unavailable()["hint"] if self.agent == "gemini" and not self.host
@@ -2016,6 +2055,8 @@ class Turn:
 
         proc = self.proc
         driver = APPROVAL_DRIVERS.get(self.agent) if capability["interactive"] and capability["enabled"] else None
+        if self.controlled:
+            driver = ssh_approvals.run
         if driver:
             with LOCK:
                 self.new_inbox(capability)
@@ -2055,18 +2096,16 @@ class Turn:
             threading.Thread(target=feed, daemon=True).start()
             threading.Thread(target=first_output_guard, daemon=True).start()
         raw_log = None
-        if cfg.get("debug_raw"):
+        if cfg.get("debug_raw") and not self.controlled:
             d = room(self.pid) / "raw"
             d.mkdir(parents=True, exist_ok=True)
             raw_log = open(d / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.agent}.log", "w", encoding="utf-8")
             raw_log.write("ARGV " + json.dumps(argv[:-1] if stdin_text is None else argv, ensure_ascii=False) + "\n")
         if driver:
-            options = {}
+            options = {"request": driver_request} if driver_request else {}
             if self.agent in ("codex", "gemini"):
                 ac = cfg["agents"][self.agent]
                 options.update(session=session, model=ac.get("model"), effort=ac.get("effort"))
-            if gateway:
-                options["request"] = gateway
             driver(proc, prompt, self.approvals, acc, ADAPTERS[self.agent][1],
                    cfg["first_output_seconds"], lambda: self.stopped, stderr_tail, raw_log, **options)
         elif self.custom:
@@ -2157,6 +2196,7 @@ class Turn:
             acc, session, _ = self.run_once(cfg, fresh=self.parallel)
         # A saved session that the agent no longer knows: start over with the full hand-over.
         if (session and acc.error and not acc.activity and not self.stopped
+                and not (self.controlled and self.approvals and self.approvals.records)
                 and RESUME_ERROR.search(str(acc.error))):
             log(f"turn {self.pid} {self.agent}: session gone, starting fresh")
             with LOCK:
@@ -2268,6 +2308,8 @@ class Turn:
                 msg["phase"] = self.phase
             msg.update(self.identity)
             following = self.followup(msg, acc)
+            if following and (self.controlled or following.controlled):
+                msg["error"], following = "遠端 Claude 暫不支援自動交接，請確認核准方式後另行送出。", None
             if following:
                 if self.hops >= self.limit:
                     msg["limit_reached"], following = True, None
@@ -2475,7 +2517,7 @@ def review_op(project, action, **fields):
 
 def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False, worktree=False,
                participants=None, source=None, direct_writer=None, expected_approval=None, expected_recipient=None,
-               expected_policy_revision=None):
+               expected_policy_revision=None, expected_remote_revision=None):
     with LOCK:
         pid = project["id"]
         if project_turns(pid):
@@ -2491,6 +2533,8 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         if is_host(project) and not hermes_remote(cfg, project):
             return None, "請先重新配對這個專案的遠端主機。"
         if analysis:
+            if expected_approval == "ssh_interactive" or expected_remote_revision is not None:
+                return None, ssh_approvals.CHANGED
             turns = []
             if instance_id:
                 if not isinstance(instance_id, str) or "hermes" not in participants:
@@ -2525,6 +2569,14 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             # approval mode. Client expectations can only reject the resolved turn.
             if expected_recipient is not None and expected_recipient != (turn.nickname_key or turn.agent):
                 return None, "收件對象已變更，請重新選擇 agent 或修改開頭的 @點名。"
+            if turn.controlled:
+                if not turn.approval()["enabled"]:
+                    return None, ssh_approvals.UNAVAILABLE
+                if (expected_approval != "ssh_interactive" or expected_recipient != "claude"
+                        or expected_remote_revision != turn.approval()["remote_revision"]):
+                    return None, ssh_approvals.CHANGED
+            elif expected_remote_revision is not None:
+                return None, ssh_approvals.CHANGED
             if expected_approval is not None and expected_approval != turn.approval()["mode"]:
                 return None, "核准方式已變更，請確認提示後再送出。"
             turns = [turn]
@@ -2549,7 +2601,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         history = messages(pid) if analysis else None
         for turn in turns:
             turn.user_msg = user_msg
-            if policy["mode"] == "auto" and not analysis:
+            if policy["mode"] == "auto" and not analysis and not turn.remote:
                 turn.auto_revision = policy["revision"]
             turn.direct_write = turn.agent == direct_writer
             turn.worktree = worktree
@@ -3151,6 +3203,13 @@ class Handler(BaseHTTPRequestHandler):
                         if (turn.stopped or not turn.approvals or turn.approvals.closed
                                 or (not before_launch and (not turn.proc or turn.proc.poll() is not None))):
                             raise DecisionError("本輪核准已失效")
+                        if turn.controlled:
+                            current = find_project(pid)
+                            host = hermes_remote(load_config(), current)
+                            if (not current or not is_host(current)
+                                    or ssh_claude_capability(current, host)["remote_revision"] != turn.approval()["remote_revision"]):
+                                turn.stop()
+                                raise DecisionError(ssh_approvals.CHANGED)
                         turn.approvals.decide(rest[3], body["decision"])
                 except DecisionError as exc:
                     return self.send_json({"error": str(exc)}, exc.status)
@@ -3228,10 +3287,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "訊息是空的"}, 400)
                 if not is_host(pr) and not os.path.isdir(pr["path"]):
                     return self.send_json({"error": "專案資料夾不見了"}, 400)
+                if is_host(pr) and not analysis and b.get("expected_approval") == "ssh_interactive":
+                    # Never hold the room lock while waiting for a network probe.
+                    try:
+                        probe = json.loads(gate_call("approval-probe", timeout=15, project=pr))
+                    except (GateError, ValueError, OSError):
+                        probe = None
+                    if not ssh_approvals.supported(probe) or probe != (STATUS.get("claude", {}).get("host") or {}).get("ssh_approval"):
+                        host_status(force=True)
+                        return self.send_json({"error": ssh_approvals.CHANGED if probe else ssh_approvals.UNAVAILABLE}, 409)
                 msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), analysis,
                                       worktree, participants=b.get("agents"), direct_writer=direct,
                                       expected_approval=b.get("expected_approval"),
                                       expected_recipient=b.get("expected_recipient"),
+                                      expected_remote_revision=b.get("expected_remote_revision"),
                                       expected_policy_revision=b.get("expected_policy_revision"))
                 if err:
                     return self.send_json({"error": err}, 409)
@@ -3698,7 +3767,7 @@ def recover_interrupted_approvals():
                             finish_worktree(project, rid, receipt, unstarted=True)
                         for a in cards:
                             if a["status"] in ("pending", "responding"):
-                                a["status"] = "expired"
+                                a["status"] = "unknown" if a.get("remote_target") and a["status"] == "responding" else "expired"
                         receipt.pop("owner", None)  # legacy PID-only receipt
                         append_message(pid, {**receipt, "id": "m_" + rid, "ts": now_ms(),
                                              "role": "agent", "text": "", "error": "服務在本輪結束前中斷，待核准請求已失效。"})

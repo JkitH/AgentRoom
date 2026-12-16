@@ -8,6 +8,8 @@ and only these are allowed:
   version                  hermes --version (health check)
   models                   which models and profiles Hermes may be switched to (read-only; see list_models)
   status                   are Claude / Antigravity installed and logged in on the host (read-only)
+  approval-probe           verify the Claude stdio handshake and return the current pairing
+  run-interactive <b64>    one controlled Claude turn over the versioned bidirectional channel
   browse <b64 json>        list the subfolders of a folder, to pick a project   {"path"}
   mkdir <b64 json>         make a new project folder                            {"path","name"}
   fingerprint <b64 json>   folder fingerprint, to wait for Resilio Sync         {"path"}
@@ -66,6 +68,10 @@ import codex_cli
 import handoff
 import hermes_model
 import hermes_worktree
+try:
+    import interactive
+except (ImportError, SyntaxError):
+    interactive = None  # an incomplete upgrade can still browse and re-pair
 from project_folders import SYNC_ROOT, browse, browsable, inside, project_dir, short, why_not
 from syncstate import fingerprint  # noqa: E402
 import attachments as att  # noqa: E402
@@ -82,8 +88,7 @@ os.environ["NO_COLOR"] = "1"
 os.environ["TERM"] = "dumb"
 AGY = shutil.which("agy") or os.path.join(HOME, ".local", "bin", "agy")
 
-# Same as on the laptop (server/adapters.py). The user wants nothing blocked (2026-12-05): Claude and
-# Hermes run with approvals off; Antigravity (agy) gets every everyday command, shells included.
+# Legacy Antigravity command policy. Interactive runs never use these flags.
 ALLOWED_COMMANDS = ["ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "tree", "diff", "cmp",
                     "ps", "pgrep", "pkill", "kill", "lsof", "which", "stat", "file", "du", "df", "find",
                     "sed", "awk", "sort", "uniq", "cut", "tr", "xargs", "jq", "echo", "printf", "date", "env",
@@ -275,21 +280,37 @@ def agent_env(agent):
     return env
 
 
+def claude_logged_in():
+    try:
+        r = subprocess.run([CLAUDE, "auth", "status"], capture_output=True, text=True, timeout=25,
+                           env=agent_env("claude"), stdin=subprocess.DEVNULL)
+        return json.loads(r.stdout).get("loggedIn") is True
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return False
+
+
+def interactive_status(*, probe=True):
+    if interactive and os.access(CLAUDE, os.X_OK):
+        try:
+            if probe and not claude_cli.catalog(CLAUDE, agent_env("claude"), probe_approval=True):
+                return None
+            return interactive.capability(BASE)
+        except (OSError, ValueError, KeyError):
+            pass
+    return None
+
+
 def agent_status():
     out = {"codex": codex_cli.status(codex_cli.executable(), agent_env("codex"))}
     if not os.path.exists(CLAUDE):
         out["claude"] = {"state": "missing"}
     else:
-        try:
-            r = subprocess.run([CLAUDE, "auth", "status"], capture_output=True, text=True, timeout=25,
-                               env=agent_env("claude"), stdin=subprocess.DEVNULL)
-            ok = bool(json.loads(r.stdout).get("loggedIn"))
-        except Exception:
-            ok = False
+        ok = claude_logged_in()
         out["claude"] = {"state": "ok" if ok else "login"}
         if ok:
-            out["claude"]["can_delegate"] = True
+            out["claude"]["can_delegate"] = False  # Codex requires its own protected SSH route.
             out["claude"].update(claude_cli.catalog(CLAUDE, agent_env("claude")))
+            out["claude"]["ssh_approval"] = interactive_status()
     agy = antigravity_cli.status(shutil.which(AGY), agent_env("gemini"))
     if "model_list" in agy:
         agy["models"] = agy.pop("model_list")
@@ -521,7 +542,7 @@ WORK_STANDARD = ("你在 AgentRoom 裡替使用者做正式工作，不是快問
                  "不要因為在背景（非互動）模式就縮短思考或省略步驟。")
 
 
-def run_turn(req, agent, analysis=False, workspace=None, direct=False):
+def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlled=False):
     run_id = check(req.get("run_id"), r"[a-f0-9]{8,40}", "run id")
     session = check(req.get("session"), r"[A-Za-z0-9_.:-]{0,200}", "session")
     model_pattern = r"[A-Za-z0-9._:/@-]{0,120}" + (r"(?:\[1m\])?" if agent == "claude" else "")
@@ -570,9 +591,12 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False):
         argv = [CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         if analysis:
             argv += claude_cli.analysis_flags(cwd if workspace or direct else None)
+        elif controlled:
+            argv += ["--permission-mode", "default", "--input-format", "stream-json",
+                     "--permission-prompt-tool", "stdio"]
+            argv += handoff.flags(WORK_STANDARD, False)
         else:
-            argv += ["--permission-mode", "bypassPermissions"]
-            argv += handoff.flags(WORK_STANDARD, req.get("allow_handoff") is True)
+            fail("Claude requires an updated AgentRoom client with SSH approvals")
         argv += claude_cli.reasoning_flags(effort, req.get("ultracode"))
         if model:
             argv += ["--model", model]
@@ -596,6 +620,11 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False):
     else:
         fail("unknown agent")
     os.makedirs(RUNS, exist_ok=True)
+    if controlled:
+        try:
+            sys.exit(interactive.run(req, argv, env, cwd, BASE, MAX_PROMPT))
+        except (EOFError, OSError, ValueError, TypeError, KeyError, RecursionError):
+            fail("interactive session interrupted or invalid")
     log(f"run {agent} run={run_id} cwd={cwd} resume={bool(session)} model={model or '-'}"
         + (f" profile={req.get('profile')}" if agent == "hermes" and req.get("profile") else ""))
     cancelled = os.path.join(RUNS, run_id + ".cancel")
@@ -647,6 +676,18 @@ def main():
     if cmd == "status":
         print(json.dumps(agent_status()))
         return
+
+    if cmd == "approval-probe":
+        print(json.dumps(interactive_status() if claude_logged_in() else None))
+        return
+
+    if cmd == "run-interactive":
+        req = decode(arg)
+        if (not isinstance(req, dict) or req.get("agent") != "claude" or not interactive_status(probe=False)
+                or set(req) - {"run_id", "agent", "model", "effort", "session", "cwd", "ultracode",
+                              "channel", "capability"}):
+            fail("interactive mode unavailable")
+        run_turn(req, "claude", controlled=True)
 
     if cmd == "browse":
         try:

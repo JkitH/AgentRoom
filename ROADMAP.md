@@ -19,7 +19,7 @@
 | **P2** | 安排例行工作，掌握各 agent 的使用量和剩餘額度。 |
 | **P3** | 有需要時，直接在 AgentRoom 編輯程式、操作終端機及管理 PR。 |
 
-**下一步是 D8**，讓使用者在核准 SSH 遠端操作前，能核對主機、專案、執行者和操作內容。下方勾選代表已完成，字母與編號沿用原需求清單，方便對照驗收紀錄。
+**D8 進行中**。D8.1 已在同一台 Mac 以 OpenSSH 回環連線測試 Claude Code 單人核准，外部主機待驗收。下一階段是遠端 Codex 和 Claude → Codex → Claude 交接。下方勾選代表已完成。
 
 ## P0｜權限核准、獨立任務與首次使用
 
@@ -33,6 +33,11 @@
 - [x] D6．本機多人改檔由各寫入者分別取得單輪許可。自動交接與交回驗收各自核准，授權不延伸到下一位 agent 或其他任務（[驗收紀錄與限制](docs/D6-acceptance.zh-TW.md)）。
 - [x] D7．本機專案可各自選擇人工核准或自動放行，設定頁列出各 Agent 的適用操作、例外及風險（[驗收紀錄與限制](docs/D7-acceptance.zh-TW.md)）。
 - [ ] D8．支援 SSH 遠端核准，讓使用者能核對主機、專案、執行者和操作內容。
+  - [ ] D8.1．共用門衛通道與 Claude Code 單人核准（[隔離測試與外部主機待驗收項目](docs/D8-acceptance.zh-TW.md)）。
+  - [ ] D8.2．Codex App Server 與 Claude → Codex → Claude 交接。
+  - [ ] D8.3．Antigravity ACP。
+  - [ ] D8.4．Hermes gateway、Profile、暱稱與混合專案。
+  - [ ] D8.5．多人唯讀、獨立 worktree、直接改檔與衝突修正。
 
 ### 同一專案的多項獨立任務
 

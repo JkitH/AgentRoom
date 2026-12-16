@@ -113,6 +113,13 @@ class RunApprovals:
                 self.grants_in_flight.add(aid)
             self.records[aid]["decision_source"] = "manual"
             waiter.set_result(decision)
+            if self.context.get("remote_target"):
+                try:
+                    self.emit("approval_responding", dict(summary(self.records[aid]), status="responding"))
+                except OSError:
+                    # The SSH writer takes this same lock before using the future.
+                    self.close()
+                    raise DecisionError("無法儲存核准紀錄，本輪已停止") from None
 
     def _finish(self, aid, status, decision=None):
         record = summary(self.records[aid])
@@ -173,4 +180,5 @@ class RunApprovals:
             self.grants_in_flight.clear()
             self.deferred.clear()
             for aid in list(self.waiters):
-                self._finish(aid, status)
+                uncertain = self.context.get("remote_target") and self.waiters[aid].done()
+                self._finish(aid, "unknown" if uncertain else status)

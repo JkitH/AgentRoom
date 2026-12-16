@@ -63,7 +63,7 @@ Claude 需要權限時，聊天室會顯示指令、目標檔案或工具參數�
 
 若 `config.json` 有 JSON 語法錯誤，AgentRoom 會保留原檔，並在側欄顯示出錯的行與欄。修正該處後再開啟設定。若 CLI 在對話中執行失敗，聊天室會在回覆下方顯示原因，以及 CLI 寫到 stderr 的診斷資訊。即使背景子程序仍開著輸出管線，也能繼續送出下一則訊息。
 
-## 讓 Claude 派工給 Codex
+## 在本機讓 Claude 派工給 Codex
 
 先確認專案所在的 Mac 已登入 Claude Code 和 Codex。在輸入框下方選 **Claude**，用一則訊息交代工作，例如：
 
@@ -87,7 +87,9 @@ Claude、Codex、Antigravity 和已綁定的 Hermes 都能接手工作。每則�
 | 筆電的 AgentRoom | 按「加入資料夾 → 另一台電腦」，輸入 Mac mini 的短帳號與位址，例如 `alex@mac-mini.local`，再按「連線並設定」。 |
 | 筆電自動開啟的終端機 | 核對 SSH 顯示的主機指紋，若出現密碼提示，輸入 Mac mini 的登入密碼。AgentRoom 會自動傳送檔案、設定專用金鑰並測試連線。 |
 
-回到筆電選取 Mac mini 上的資料夾，就能讓 agent 在 mini 上執行並修改檔案。只有筆電需要開著 AgentRoom.app。若 Mac mini 先前已經配對，請在遠端資料夾選擇器按「重新配對」，更新支援自動交接的門衛程式。
+回到筆電選取 Mac mini 上的資料夾，就能讓 agent 在 mini 上執行並修改檔案。只有筆電需要開著 AgentRoom.app。若 Mac mini 先前已經配對，請在遠端資料夾選擇器按「重新配對」更新門衛。門衛或 CLI 不支援核准時，系統會保留草稿並阻止送出 Claude 單人任務。
+
+**SSH · 遠端逐筆核准**適用於 Claude Code 單人對話。請先核對 SSH 目標、執行帳號、遠端目錄和工具參數。「這次都允許」只涵蓋本輪符合條件的 Read、Write、Edit 和 Bash。MCP 等其他工具仍需個別決定。CLI 已允許的操作可能不會詢問。連線中斷時，請先檢查遠端檔案再決定是否重送。遠端 Claude 自動交接暫停，待 Codex 核准通道接入。[D8.1 隔離測試與待驗收項目](docs/D8-acceptance.zh-TW.md)
 
 ## 管理 agent
 
@@ -105,7 +107,7 @@ Claude、Codex、Antigravity 和已綁定的 Hermes 都能接手工作。每則�
 - **使用多個 Hermes。** 開啟 Docker Desktop，再到設定按「重新檢查夥伴」。使用既有容器時，把專案資料夾掛入容器，讓 Hermes 能修改檔案。已有 `hermes-data` 資料卷和官方映像時也可直接使用。每個實例會分別記住自己的工作階段。
 - **移除單一 Hermes。** 到「設定 → Hermes 的身分」按「請它離開」。之後選「請它回來」可繼續使用，選「永久移除」會從 AgentRoom 移除這筆記錄，重新檢查或重開 App 都會略過它。Hermes 安裝、Docker 資料和原有對話都會保留。
 - **中斷 Mac mini 連線。** 從「加入資料夾」選「中斷另一台電腦的連線」。專案對話、主機原有的 SSH 金鑰授權和 Claude Code、Codex 等 CLI 的登入狀態都會保留。
-- **執行權限。** Codex 使用 `workspace-write` 沙盒。本機 Claude Code、Codex 與 Antigravity 的單人對話在聊天室核准。透過 SSH 執行的 Claude 和 Antigravity，以及舊版 Hermes CLI，都可以直接執行命令。原生與 Docker Hermes gateway 依各實例的設定決定何時詢問，支援的本機請求會顯示在聊天室。請選擇你信任的專案。
+- **執行權限。** Codex 使用 `workspace-write` 沙盒。本機 Claude Code、Codex 與 Antigravity 的單人對話在聊天室核准。透過 SSH 執行的 Antigravity 和舊版 Hermes CLI 都可以直接執行命令。原生與 Docker Hermes gateway 依各實例的設定決定何時詢問，支援的本機請求會顯示在聊天室。請選擇你信任的專案。
 
 ![桌邊的夥伴：滑鼠移上去就能切換模型與推理強度](docs/images/sidebar-hover.png)
 

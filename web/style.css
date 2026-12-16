@@ -181,7 +181,7 @@ a { color: inherit; text-underline-offset: 3px; text-decoration-color: color-mix
 .step-in { padding: 0 2px 18px 36px; }
 .step-in p { color: var(--ink-2); font-size: 14.5px; }
 .step-in .row { display: flex; align-items: center; gap: 6px; margin-top: 16px; flex-wrap: wrap; }
-.step-in .risk { color: var(--danger); font-size: 14px; margin-top: 10px; }
+.step-in .risk { color: var(--danger); font-size: 14px; margin-top: 10px; overflow-wrap: anywhere; }
 .risk[aria-hidden] { visibility: hidden; } /* keeps its place, so choosing someone else never moves the page */
 .step-in .ideas { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin: 10px 0 0; }
 .step-in .ideas button { background: var(--hover); color: var(--ink); }
@@ -357,6 +357,7 @@ summary::-webkit-details-marker { display: none; }
 .approval-hint { display: block; margin-top: 12px; }
 .approval-log { margin: 4px 0; color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; }
 .approval-log code { font-size: 13px; }
+.approval-log[data-status="unknown"] { color: var(--danger); }
 #approvalQueue { display: flex; align-items: center; gap: 6px; padding: 2px 0 10px; overflow-x: auto; scrollbar-width: none; }
 #approvalQueue strong { font-weight: 600; font-size: 14px; white-space: nowrap; margin-right: 4px; }
 #approvalQueue button { display: flex; align-items: center; gap: 6px; flex: none; min-height: 36px; padding: 0 12px 0 8px; border-radius: 11px; background: color-mix(in srgb, var(--c) 24%, var(--paper)); font-size: 14px; }
@@ -416,6 +417,7 @@ summary::-webkit-details-marker { display: none; }
 /* how this companion asks before acting. In the message box it sits beside the send button, so it never moves the desk */
 .approval-mode { display: flex; align-items: flex-start; gap: 7px; min-width: 0; color: var(--danger); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .approval-mode svg { flex: none; width: 16px; height: 16px; margin-top: 3px; }
+.approval-mode > div { min-width: 0; }
 .approval-mode strong { font-weight: 600; }
 .approval-mode i { font-style: normal; }
 .approval-mode .why { color: var(--ink-2); }
@@ -426,6 +428,10 @@ summary::-webkit-details-marker { display: none; }
 #approvalHint svg { width: 15px; height: 15px; margin: 0; }
 #approvalHint strong { font-weight: 400; }
 #approvalHint .why { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
+.box:has(#approvalHint [data-mode^="ssh_"]) { flex-wrap: wrap; }
+#approvalHint:has([data-mode^="ssh_"]) { order: 1; flex: 1 0 100%; min-width: 0; padding-block: 4px; }
+#approvalHint .approval-mode[data-mode^="ssh_"] { white-space: normal; }
+#approvalHint [data-mode^="ssh_"] .why { position: static; width: auto; height: auto; clip-path: none; }
 #approvalHint .approval-mode.changed, #deskNote { position: absolute; left: 14px; right: 14px; top: calc(100% + 3px); font-size: 13px; line-height: 1.45; }
 #deskNote { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .box:has(.changed) #deskNote { display: none; }

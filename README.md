@@ -26,7 +26,9 @@ For a trusted local project, select **Auto-approve**, save and confirm the risk.
 
 When Claude needs permission, the room shows the command, file path or tool parameters. Expand the card to read a long command, file contents or an edit. **Allow once** approves that request. **Deny** lets Claude continue with the refusal. **Allow for this run** covers subsequent requests in the same execution. A new message, a handoff back to Claude, a stop or a service restart ends that grant, even when the Claude session continues.
 
-Refresh the page or open the project in a second tab to see the same pending request. **Stop** cancels the pending operation. Local single-agent chats and local Claude handoff turns use Claude Code's native approval channel, tested with **2.1.153**. The CLI must support bidirectional stream JSON and the stdio permission callback. Claude evaluates its existing permission rules before asking the room. Group work keeps its existing tool limits. SSH uses the remote host’s rules.
+Refresh the page or open the project in a second tab to see the same pending request. **Stop** cancels the pending operation. Local single-agent chats and local Claude handoff turns use Claude Code's native approval channel, tested with **2.1.153**. The CLI must support bidirectional stream JSON and the stdio permission callback. Claude evaluates its existing permission rules before asking the room. Group work keeps its existing tool limits.
+
+**Claude Code over SSH** supports manual approvals in single-agent chats with the updated helper. Check the SSH target, account, remote directory and tool inputs. A run grant covers eligible Read, Write, Edit and Bash requests. MCP and other tools still need a separate decision. After a lost connection, check the remote files before retrying. Remote Claude handoffs are paused until the Codex approval channel is available. [D8.1 loopback tests and pending external verification](docs/D8-acceptance.zh-TW.md)
 
 Local Codex chats and handoffs use Codex App Server over stdio, verified with **0.177.4**. The turn starts in a `workspace-write` sandbox. Command and file-change requests show the command or the proposed changes. **Allow for this run** covers eligible later requests in that run. Additional filesystem and network permissions have a separate **Allow this permission for the turn** decision. The card shows the paths or network scope before you decide. A resumed thread and each handoff start with a fresh grant. [D2 acceptance results](docs/D2-acceptance.zh-TW.md)
 
@@ -57,7 +59,7 @@ AgentRoom stores these entries in `custom_agents` in `~/Library/Application Supp
 
 If `config.json` contains a JSON syntax error, AgentRoom preserves the file and shows the line and column in the sidebar. Fix that location and reopen Settings. If a CLI fails during a turn, the chat shows the cause and any available stderr separately from the reply. You can send the next message even if a background helper still has an output pipe open.
 
-## Let Claude delegate to Codex
+## Let Claude delegate to Codex locally
 
 With Claude Code and Codex both signed in on the Mac that holds the project, select **Claude** and send one request, for example:
 
@@ -81,7 +83,7 @@ An agent can hand work to Claude, Codex, Antigravity or a bound Hermes instance.
 | Laptop, in AgentRoom | Click **加入資料夾 → 另一台電腦** (Add folder → Another computer). Enter the mini’s account and address, such as `alex@mac-mini.local`, then click **連線並設定** (Connect and set up). |
 | Laptop, in Terminal | AgentRoom opens Terminal for you. Verify the host fingerprint and enter the mini’s login password if prompted. AgentRoom installs its SSH helper, sets up a dedicated key, and checks the connection. |
 
-Return to the folder picker and select a folder on the mini. The agents run there and edit those files. Only the laptop runs AgentRoom.app. If the mini was paired with an older version, click **重新配對** (Pair again) in the remote folder picker to update the helper for automatic handoffs.
+Return to the folder picker and select a folder on the mini. The agents run there and edit those files. Only the laptop runs AgentRoom.app. Click **重新配對** (Pair again) in the remote folder picker to update an older helper. AgentRoom blocks single-agent Claude messages until the helper and CLI support approvals.
 
 ## Agents and settings
 
@@ -99,7 +101,7 @@ Return to the folder picker and select a folder on the mini. The agents run ther
 - **Multiple Hermes instances.** Start Docker Desktop and click **Recheck**. For an existing container, mount the project directory so Hermes can edit it. AgentRoom can also use an existing `hermes-data` volume with the official image. Each instance keeps its own agent session.
 - **Removing a Hermes instance.** In **設定 → Hermes 的身分**, choose **請它離開** (Ask it to leave). Choose **請它回來** (Ask it back) to use it again, or **永久移除** (Remove permanently) to keep it out of AgentRoom after rescans and restarts. Its installation, Docker data, and past conversations are preserved.
 - **Disconnecting a Mac mini.** Disconnect the remote Mac from the project picker. Project history, the host’s SSH key authorization, and CLI sign-ins such as Claude Code and Codex are preserved.
-- **Execution permissions.** Codex uses a `workspace-write` sandbox. Local Claude Code, Codex and Antigravity chats surface permission requests in the room. Claude and Antigravity over SSH and the legacy Hermes CLI can run commands without individual approval. Native and Docker Hermes gateways use their instance’s approval settings. Choose projects you trust.
+- **Execution permissions.** Codex uses a `workspace-write` sandbox. Local Claude Code, Codex and Antigravity chats surface permission requests in the room. Remote Antigravity and the legacy Hermes CLI can run commands without individual approval. Native and Docker Hermes gateways use their instance’s approval settings. Choose projects you trust.
 
 ![The desk: hover an agent to switch its model and reasoning effort](docs/images/sidebar-hover.png)
 

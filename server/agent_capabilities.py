@@ -29,7 +29,7 @@ AUTO_OPERATIONS = {
 
 
 def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, hermes_gateway=False,
-                          writer=None, handoff=False):
+                          writer=None, handoff=False, ssh_interactive=False):
     """Describe the selected launch path, independently of executable availability."""
     protocol = {"claude": "Claude Code stdio", "gemini": "Antigravity ACP", "codex": "Codex App Server"}.get(agent)
     if agent == "hermes" and hermes_gateway:
@@ -43,6 +43,8 @@ def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, 
         mode = writer
     elif parallel:
         mode = "parallel"
+    elif remote and agent == "claude" and ssh_interactive:
+        mode = "ssh_interactive"
     elif remote:
         mode = "ssh"
     elif protocol:
@@ -51,11 +53,11 @@ def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, 
         mode = "legacy_handoff"
     else:
         mode = "legacy_hermes" if agent == "hermes" else "custom_cli"
-    interactive = mode == "interactive"
+    interactive = mode in ("interactive", "ssh_interactive")
     launch = mode in LAUNCH_APPROVALS
     if launch:
         decisions = ("deny", "allow_run")
     enabled = enabled and (interactive or launch)
     return {"mode": mode, "protocol": protocol if interactive else None,
             "interactive": interactive, "decisions": decisions if enabled else (),
-            "local": bool(protocol) or launch, "remote": False, "enabled": enabled}
+            "local": bool(protocol) or launch, "remote": mode == "ssh_interactive", "enabled": enabled}

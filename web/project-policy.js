@@ -107,6 +107,8 @@ const policyManager = (() => {
     let description;
     if (row.mode === "custom_cli") description = "無聊天室核准。依自訂 CLI 設定執行，可能直接改檔。";
     else if (row.mode === "legacy_hermes") description = "舊版 Hermes 略過指令核准，交接前仍需確認。";
+    else if (row.mode === "ssh_interactive") description = "SSH · 遠端逐筆核准。只有 CLI 要求核准時才會顯示卡片。";
+    else if (row.mode === "ssh_unavailable") description = "SSH · 無法核准。請檢查遠端 Claude 登入狀態並重新配對更新門衛。";
     else if (row.mode === "ssh") description = "遠端執行，依 SSH 主機設定處理。";
     else if (!row.operations.length) description = "目前無法自動放行，請檢查 Agent 狀態。";
     else {
@@ -139,7 +141,7 @@ const policyManager = (() => {
     if (!data) {
       if (!error) controls = '<p role="status" class="sp-desc">讀取設定中…</p>';
     } else if (!data.editable) {
-      controls = `<p class="sp-desc">${data.local ? "請從本機的 AgentRoom 管理專案權限。" : "SSH 專案尚未支援聊天室核准。操作依遠端主機設定執行。"}</p>`;
+      controls = `<p class="sp-desc">${data.local ? "請從本機的 AgentRoom 管理專案權限。" : "SSH 專案不適用本機自動放行。各夥伴支援的核准方式列在下方。"}</p>`;
     } else {
       const option = (value, label, hint) => `<label class="policy-option">
         <input type="radio" name="policyMode" value="${value}"${draft === value ? " checked" : ""}${disabled}>

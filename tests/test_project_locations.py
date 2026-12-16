@@ -147,6 +147,8 @@ else:
         init = json.loads(sys.stdin.readline())
         assert init["request"]["subtype"] == "initialize"
         emit({"type":"control_response","response":{"subtype":"success","request_id":init["request_id"],"response":{}}})
+        if init["request_id"] == "catalog":
+            sys.exit(0)
         prompt = json.loads(sys.stdin.readline())["message"]["content"]
     else:
         prompt = sys.stdin.read()
@@ -466,11 +468,20 @@ else:
         self.assertEqual(status(), "ok")
         self.assertEqual(self.api("agents")["agents"]["claude"]["state"], "ok")
 
-    def test_automatic_handoff_and_review_on_laptop_and_host(self):
+    def test_automatic_handoff_and_review_on_laptop_and_protected_host_boundary(self):
         self.install_test_gate(self.api("host/setup/key", {})["public_key"])
         self.api("host/setup/connect", {"target":"test@mini.example"})
         for host, path in [("local", self.project), ("host", self.mini)]:
             pid = self.api("projects", {"host":host, "path":str(path)})["project"]["id"]
+            if host == "host":
+                info = self.api(f"agents/refresh?pid={pid}", {})["agents"]["claude"]["approval"]
+                self.api(f"projects/{pid}/send", dict(agent="claude", text="RELAY_TEST", expected_recipient="claude",
+                         expected_approval="ssh_interactive", expected_remote_revision=info["remote_revision"]))
+                self.assertIn("暫不支援自動交接", self.wait_done(pid)["error"])
+                log = self.api(f"projects/{pid}/messages")["messages"]
+                self.assertEqual([m["role"] for m in log], ["user", "agent"])
+                self.assertNotIn("--mcp-config", json.loads((path.parent / ".local/bin/claude.turn-args").read_text()))
+                continue
             sent = self.api(f"projects/{pid}/send", {"agent":"claude", "text":"HANDOFF_TEST"})
             self.assertEqual(self.wait_done(pid)["text"], "Claude reviewed the result")
             log = self.api(f"projects/{pid}/messages")["messages"]
@@ -768,7 +779,9 @@ else:
                     self.assertEqual(self.api(url), final)
                 self.assertEqual((folder / "claude.txt").read_text(), "claude")
                 self.assertFalse((folder / "codex.txt").exists())
-                self.api(base + "send", {"agent": "claude", "text": "SINGLE_EDIT_TEST"})
+                info = self.api(f"agents?pid={pid}")["agents"]["claude"]["approval"]
+                self.api(base + "send", dict(agent="claude", text="SINGLE_EDIT_TEST", expected_recipient="claude",
+                         expected_approval=info["mode"], expected_remote_revision=info.get("remote_revision")))
                 self.assertFalse(self.wait_done(pid).get("error"))
                 self.assertEqual((folder / "single.txt").read_text(), str(folder))
 

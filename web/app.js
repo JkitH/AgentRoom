@@ -317,13 +317,14 @@ function approvalHTML(a) {
     a.agent_instance === "hermes" ? "" : a.agent_instance].filter(Boolean).join(" · ")
     : a.agent === "claude" ? "Claude Code" : aname(a.agent);
   if (a.status !== "pending") {
-    const labels = {responding: "正在轉達你的決定", denied: "✕ 已拒絕", cancelled: "－ 已取消", expired: "－ 已失效"};
+    const labels = {responding: "正在轉達你的決定", denied: "✕ 已拒絕", cancelled: "－ 已取消", expired: "－ 已失效", unknown: "決策送達狀態未知"};
     const allowed = {allow_once: "✓ 已允許一次", allow_run: "✓ 已允許本次執行", allow_permissions: "✓ 已允許本輪權限"};
     const automatic = a.status === "allowed" && a.decision_source === "project_policy";
     const result = automatic ? "✓ 依專案設定自動允許" : a.status === "allowed" ? allowed[a.decision] : labels[a.status];
     const target = automatic ? [who, a.target].filter(Boolean).join(" · ") : hermes ? who : a.target || a.tool_name;
     const outcome = {completed: "工具執行成功", failed: "工具執行失敗", declined: "工具未執行"}[a.tool_outcome];
-    return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">${esc(result)} · ${op}${launch ? "" : ` <code>${esc(target)}</code>`}${outcome ? " · " + outcome : ""}</div>`;
+    const remote = a.remote_target ? `SSH · <code>${esc(a.remote_target)}</code> · ` : "";
+    return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">${remote}${esc(result)} · ${op}${launch ? "" : ` <code>${esc(target)}</code>`}${outcome ? " · " + outcome : ""}</div>`;
   }
   const input = a.tool_input || {};
   const previewField = launch ? "task" : {hermes: "command", bash: "command", read: "file_path", write: "file_path", edit: "file_path"}[a.operation_type];
@@ -373,18 +374,24 @@ function approvalHTML(a) {
   const choices = Object.entries(approvalChoices).filter(([k]) => a.supported_decisions.includes(k));
   const primary = (launch && !preview && input.attachments?.join("、")) || target || (changes.length ? window.I18N.t(`修改 ${changes.length} 個檔案`)
     : a.operation_type === "permissions" ? window.I18N.t("額外存取權限") : preview);
-  const context = `<div class="approval-context"><span>${op}</span> · <span class="no-i18n">${esc(who)}</span> · <span>${esc(LN)}</span> · <span class="no-i18n">${esc(cur.name)}</span></div>`;
+  const context = `<div class="approval-context"><span>${op}</span> · <span class="no-i18n">${esc(who)}</span> · ${a.remote_name ? `<span class="no-i18n">${esc(a.remote_name)}</span>` : `<span>${esc(LN)}</span>`} · <span class="no-i18n">${esc(cur.name)}</span></div>`;
   const base = launch && input.base ? `<div class="approval-cwd"><span>起始版本</span><code>${esc(input.target)} · ${esc(input.base.slice(0, 10))}</code></div>` : "";
   const until = codex && a.scope ? `<div>有效期限 · ${esc(scope[a.scope] || a.scope)}</div>` : "";
   const where = `<div class="approval-cwd"><span>執行位置</span><code>${esc((codex || hermes || acp || launch) && input.cwd || a.cwd)}</code></div>` +
+    (a.remote_target && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>工具目錄</span><code>${esc(input.cwd)}</code></div>` : "") +
     ((hermes || acp) && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.cwd)}</code></div>` : "");
   return `<section class="approval" tabindex="-1" data-approval="${esc(a.approval_id)}" data-run="${esc(a.run_id)}" aria-label="等你決定：${op}">
-    <h3><span class="no-i18n">${esc(hermes ? a.instance_name || aname("hermes") : aname(a.agent))}</span> ${approvalAsks[a.operation_type] || approvalAsks.tool}，可以嗎？</h3>
+    <h3>${a.remote_target ? "SSH · " : ""}<span class="no-i18n">${esc(hermes ? a.instance_name || aname("hermes") : aname(a.agent))}</span> ${approvalAsks[a.operation_type] || approvalAsks.tool}，可以嗎？</h3>
     ${launch ? "" : context}
+    ${a.remote_target ? `<div class="approval-cwd"><span>SSH</span><code>${esc(a.remote_target)}</code></div>
+      <div class="approval-cwd"><span>執行帳號</span><code>${esc(a.remote_account)}</code></div>
+      <details><summary>配對識別</summary><pre>${esc(a.remote_binding)}</pre></details>
+      <div class="approval-cwd"><span>遠端專案</span><code>${esc(a.project_root)}</code></div>` : ""}
     ${a.handoff_from ? `<div class="approval-route">交接 #${esc(a.hops)} · ${esc(handoffPhase[a.phase])} · <span class="no-i18n">${esc(a.handoff_from)} → ${esc(who)}</span></div>` : ""}
-    ${launch ? `<p class="approval-scope">${launch.hint}</p>` : mayChangeFiles.includes(a.operation_type) ? '<p class="approval-scope">會在這台電腦上執行，可能新增或修改檔案。</p>' : ""}
+    ${a.remote_target ? '<p class="approval-scope">操作可能直接修改遠端專案。</p>'
+      : launch ? `<p class="approval-scope">${launch.hint}</p>` : mayChangeFiles.includes(a.operation_type) ? '<p class="approval-scope">會在這台電腦上執行，可能新增或修改檔案。</p>' : ""}
     <pre class="approval-preview">${esc(more ? preview.split("\n").slice(0, 3).join("\n").slice(0, 180) + "…" : primary)}</pre>
-    ${(hermes || acp && a.description !== preview) && a.description ? `<div class="approval-why">它說明的原因 <code>${esc(a.description)}</code></div>` : ""}
+    ${(hermes || acp && a.description !== preview || a.remote_target && a.description !== a.tool_name) && a.description ? `<div class="approval-why">它說明的原因 <code>${esc(a.description)}</code></div>` : ""}
     ${codex && input.reason ? `<div class="approval-why">它說明的原因 <code>${esc(input.reason)}</code></div>` : ""}
     ${files}${access}
     ${launch ? `<details><summary>詳細資訊</summary>${context}${base}${until}${where}${detail}</details>`
@@ -794,9 +801,14 @@ function floatBy(el, at, end) {
 const DIRECT = "會直接執行指令，不會先問你";
 function approvalNotice(info, {agent, name, detail, policy} = {}) {
   if (!info || info.mode === "parallel") return "";
-  const interactive = info.mode === "interactive";
+  const interactive = info.mode === "interactive" || info.mode === "ssh_interactive";
   let label, explanation;
-  if (interactive) {
+  if (info.mode === "ssh_interactive" || info.mode === "ssh_unavailable") {
+    name = [name, info.target].filter(Boolean).join(" · ");
+    label = interactive ? "SSH · 遠端逐筆核准" : "SSH · 無法核准";
+    explanation = interactive ? "只有 CLI 要求核准時才會顯示卡片。遠端 Claude 暫不支援自動交接。"
+      : "請檢查遠端 Claude 登入狀態並重新配對更新門衛。";
+  } else if (interactive) {
     label = policy ? "人工核准" : "需要你同意時會先問你";
     explanation = policy ? "需要你同意時會先問你。只有 CLI 要求核准時才會顯示卡片。" : "對話裡會出現卡片，按了同意才會繼續。";
     if (policy === "auto") {
@@ -858,7 +870,8 @@ function draftTarget(draft) {
   }
   const agent = draftAgent(draft.handle);
   const key = draft.handle?.nicknameKey || AG[agent]?.nickname_key || agent;
-  return {agent, key, name: draft.handle?.name || "", mode: AG[agent]?.approval?.mode};
+  return {agent, key, name: draft.handle?.name || "", mode: AG[agent]?.approval?.mode,
+    remoteRevision: AG[agent]?.approval?.remote_revision};
 }
 
 function changedRecipient(target) {
@@ -2784,8 +2797,13 @@ async function send() {
     const {agent, key, mode} = destination;
     if (!agent) return toast("有好幾個 Hermes，請選一個或用它的暱稱。");
     if (!ORDER.includes(agent)) return toast("這位夥伴不能在這個資料夾工作。");
-    if (draftApproval?.pid === cur.id && draftApproval.mode !== mode) {
+    if (mode === "ssh_unavailable") {
+      await loadAgents(true);
+      return toast("請核對 SSH 主機與核准方式後再送出。");
+    }
+    if (draftApproval?.pid === cur.id && (draftApproval.mode !== mode || draftApproval.remoteRevision !== destination.remoteRevision)) {
       draftApproval.mode = mode;
+      draftApproval.remoteRevision = destination.remoteRevision;
       return toast(modeChanged);
     }
     if (handle) {
@@ -2793,7 +2811,8 @@ async function send() {
       text = draft.text;
     }
     target = { agent: AG[agent]?.instance ? "hermes" : agent, instance: AG[agent]?.instance,
-      mention: handle?.nickname, expected_recipient: key, expected_approval: mode };
+      mention: handle?.nickname, expected_recipient: key, expected_approval: mode,
+      expected_remote_revision: destination.remoteRevision };
   }
   if (!text.trim() && !files.length) return;
   const submission = ++lastSubmission;
@@ -2825,9 +2844,12 @@ async function send() {
         renderComposer();
       }
       await loadAgents(false);
-      if (e.message === modeChanged && saved.approval && draftApproval === saved.approval && input.value === saved.raw) {
+      if ((e.message === modeChanged || e.message.startsWith("SSH ")) && saved.approval && draftApproval === saved.approval && input.value === saved.raw) {
         const current = draftTarget(addressedDraft(saved.raw.trim()));
-        if (!changedRecipient(current)) saved.approval.mode = current.mode;
+        if (!changedRecipient(current)) {
+          saved.approval.mode = current.mode;
+          saved.approval.remoteRevision = current.remoteRevision;
+        }
       }
     }
   }
@@ -3080,6 +3102,10 @@ document.addEventListener("pointerdown", (e) => {
 });
 window.addEventListener("resize", () => { closeModes(); closeAgentPopover(); });
 document.addEventListener("keydown", (e) => {
+  if (e.repeat && (e.key === "Enter" || e.key === " ") && e.target.closest(".approval button")) {
+    e.preventDefault();
+    return;
+  }
   if (locationBox.open || $("#cliEditor").open || $("#policyConfirm").open) return;
   if (e.key === "Escape" && popState.agent) { e.preventDefault(); const at = popState.at; closeAgentPopover(); at?.focus(); return; }
   if (e.key === "Escape" && document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); return; }
