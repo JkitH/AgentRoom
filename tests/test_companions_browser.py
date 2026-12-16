@@ -75,6 +75,95 @@ class CompanionsBrowser(ProjectService):
         expect(page.locator("#setup")).to_be_visible()
         self.assertEqual(self.errors, [])
 
+    def test_default_language_uses_primary_locale_until_overridden(self):
+        for locale, expected in [("zh-TW", "zh-Hant"), ("zh-HK", "zh-Hant"), ("zh-MO", "zh-Hant"),
+                                 ("zh-CN", "zh-Hans"), ("zh-SG", "zh-Hans"),
+                                 ("zh-Hant-CN", "zh-Hant"), ("zh-Hans-TW", "zh-Hans"),
+                                 ("en-US", "en"), ("ja-JP", "en"), ("fr-TW", "en")]:
+            with self.subTest(locale=locale):
+                page = self.browser.new_page(locale=locale)
+                try:
+                    page.goto(self.url)
+                    expect(page.locator("html")).to_have_attribute("lang", expected)
+                    self.assertIsNone(page.evaluate("localStorage.getItem('ar.lang')"))
+                finally:
+                    page.close()
+
+        # WebKit may report a different browser locale from the Mac's primary language.
+        page = self.browser.new_page(locale="en-US")
+        page.add_init_script("window.AGENTROOM_SYSTEM_LANGUAGE = 'zh-CN'")
+        page.goto(self.url)
+        expect(page.locator("html")).to_have_attribute("lang", "zh-Hans")
+        page.evaluate("I18N.set('zh-TW')")
+        page.reload()
+        expect(page.locator("html")).to_have_attribute("lang", "zh-Hant")
+        page.goto(self.url + "/?lang=en")
+        expect(page.locator("html")).to_have_attribute("lang", "en")
+
+    def test_english_setup_preserves_step_and_first_message(self):
+        self.first_run()
+        page = self.open()
+        page.set_viewport_size({"width": 460, "height": 620})
+        page.locator("body").evaluate("el => el.classList.add('native')")
+        setup = page.locator("#setup")
+        english = setup.get_by_role("button", name="English")
+        expect(english).to_have_text("EN", timeout=30_000)
+        english.click()
+        expect(page.locator("html")).to_have_attribute("lang", "en")
+        expect(page.locator("#setupTitle")).to_have_text("Welcome to AgentRoom")
+        expect(setup.locator(".now p")).to_have_text("AI agents can read and edit files for you.", timeout=30_000)
+        self.assertTrue(page.locator(".win-bar").evaluate("el => el.scrollWidth <= el.clientWidth"))
+        setup.locator(".now").get_by_role("button", name="Next").click()
+        expect(setup.locator(".now p")).to_contain_text("Signed in to")
+        setup.locator(".now").get_by_role("button", name="Next").click()
+        expect(setup.locator(".now [data-do=folder]")).to_have_text("Choose a folder")
+        page.evaluate("path => window.onNativeFolder(path)", str(self.project))
+        field = setup.get_by_role("textbox", name="First message")
+        field.fill("設定")
+        setup.get_by_role("button", name="简体中文").click()
+        expect(page.locator("html")).to_have_attribute("lang", "zh-Hans")
+        expect(setup.locator(".first input")).to_have_value("設定")
+        setup.get_by_role("button", name="繁體中文").click()
+        expect(page.locator("#setupTitle")).to_have_text("歡迎來到 AgentRoom")
+        expect(setup.locator(".now .step-h")).to_contain_text("說第一句話")
+        english.click()
+        expect(field).to_have_value("設定")
+        expect(field).to_have_attribute("placeholder", re.compile("Message .+…"))
+        self.assertNotIn("lang=zh-TW", page.url)
+        page.reload()
+        expect(page.locator("#setupTitle")).to_have_text("Welcome to AgentRoom")
+        self.assertEqual(self.errors, [])
+
+    def test_language_switch_in_settings_keeps_data_and_draft(self):
+        folder = self.home / "設定"
+        folder.mkdir()
+        self.api("projects", {"host": "local", "path": str(folder)})
+        page = self.open()
+        expect(page.locator("#pname")).to_have_text("設定", timeout=30_000)
+        page.locator("#input").fill("送出")
+        page.locator("#settingsBtn").click()
+        page.locator('[data-sp-jump="sp-look"]').click()
+        page.locator('[data-sp-lang="en"]').click()
+        expect(page.locator("#settingsTitle")).to_have_text("Settings")
+        expect(page.locator('#settingsLanguages [aria-pressed="true"]')).to_have_text("English")
+        expect(page.locator("#sp-look")).to_contain_text("Language")
+        expect(page.locator("#input")).to_have_attribute("aria-label", "Message")
+        expect(page.locator("#input")).to_have_value("送出")
+        expect(page.locator("#pname")).to_have_text("設定")
+        expect(page.locator(".hello")).to_have_text("What would you like to do in 設定 today?")
+        expect(page.locator("#sendBtn")).to_have_text("Send")
+        page.locator('[data-sp-lang="zh-CN"]').click()
+        expect(page.locator("#settingsTitle")).to_have_text("设置")
+        expect(page.locator("#input")).to_have_value("送出")
+        page.locator('[data-sp-lang="zh-TW"]').click()
+        expect(page.locator("#settingsTitle")).to_have_text("設定")
+        expect(page.locator("#sendBtn")).to_have_text("送出")
+        page.goto(self.url + "/?lang=en")
+        expect(page.locator("#settingsBtn")).to_have_text("Settings", timeout=30_000)
+        page.goto(self.url)
+        expect(page.locator("html")).to_have_attribute("lang", "en")
+        self.assertEqual(self.errors, [])
+
     def test_character_change_shows_everywhere_and_taken_ones_are_locked(self):
         self.api("projects", {"host": "local", "path": str(self.project)})
         page = self.open()

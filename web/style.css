@@ -148,7 +148,9 @@ a { color: inherit; text-underline-offset: 3px; text-decoration-color: color-mix
 .win { width: 440px; max-width: 100%; height: 592px; max-height: 100%; background: var(--paper); border-radius: 18px; box-shadow: var(--lift);
   display: flex; flex-direction: column; overflow: hidden; position: relative; }
 .win-bar { position: absolute; inset: 0 0 auto; height: 46px; display: flex; align-items: center; gap: 2px; padding: 0 8px 0 20px; z-index: 2; }
-.win-bar h2 { font-size: 14px; font-weight: 600; margin-right: auto; }
+.win-bar h2 { font-size: 14px; font-weight: 600; margin-right: auto; line-height: 1.25; }
+#setupLanguages { display: flex; flex: none; }
+#setupLanguages .btn { min-width: 34px; padding: 0 7px; }
 .room { flex: none; height: 186px; background: var(--side); display: flex; align-items: flex-end; justify-content: center; gap: 14px; padding: 0 24px; position: relative; }
 .room::after { content: ""; position: absolute; inset: auto 0 0; height: 38px; background: var(--floor); }
 .seat { position: relative; z-index: 1; width: 80px; display: flex; flex-direction: column; align-items: center; border-radius: 12px; }
@@ -348,7 +350,7 @@ summary::-webkit-details-marker { display: none; }
 .cards .approval-cwd:hover code { white-space: normal; }
 .approval code { font-size: 13px; }
 .approval-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-.approval-actions button { background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.approval-actions button { white-space: normal; line-height: 1.35; padding-block: 8px; background: color-mix(in srgb, var(--ink) 9%, transparent); }
 .approval-actions button:hover { background: color-mix(in srgb, var(--ink) 15%, transparent); }
 .approval-actions button:first-child { background: var(--btn); color: var(--btn-ink); }
 .approval-actions button:first-child:hover { opacity: .88; }
@@ -589,6 +591,8 @@ textarea.sp-in { height: auto; min-height: 38px; padding: 8px 12px; }
 .sp-btn.ghost-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .sp-pills { display: flex; background: var(--hover); border-radius: 11px; padding: 3px; }
 .sp-pill { min-height: 34px; padding: 0 14px; border-radius: 9px; font-size: 14px; color: var(--ink-2); }
+#settingsLanguages .sp-pill { padding: 0 11px; white-space: nowrap; }
+html:lang(en) #sp-machines .sp-subrow:has(#spSaveNames) { flex-direction: column; align-items: stretch; gap: 8px; }
 .sp-pill:hover { color: var(--ink); }
 .sp-pill.on { background: var(--paper); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgba(20,16,28,.16); }
 :root[data-theme=dark] .sp-pill.on { background: #453F55; }

@@ -143,7 +143,7 @@
         <button type="button" class="sk-file ghost">選檔案…</button>
         <input type="file" class="sk-fi" accept=".zip,.skill,.tar,.gz,.tgz" hidden>
       </form>
-      <div class="sk-hint">一份技能就是一套做事方法，夥伴需要時會自己拿來用。例如 <code>github.com/anthropics/skills/tree/main/skills/pdf</code>、<code>skills/my-skill</code>（目前資料夾裡的），或把 .zip、.skill 檔拖進來</div>
+      <div class="sk-hint">一份技能就是一套做事方法，夥伴需要時會自己拿來用。例如 <code>github.com/anthropics/skills/tree/main/skills/pdf</code><span>、</span><code>skills/my-skill</code>（目前資料夾裡的），或把 .zip、.skill 檔拖進來</div>
       <div class="sk-found"></div>
       <div class="sk-to" hidden>
         <div class="sk-lab">裝給誰</div>
@@ -176,7 +176,7 @@
 </section>
 <section id="setup" hidden role="dialog" aria-modal="true" aria-labelledby="setupTitle">
   <div class="win">
-    <header class="win-bar"><h2 id="setupTitle">歡迎來到 AgentRoom</h2><button type="button" id="langBtn" class="btn bare sm no-i18n"></button><button type="button" id="setupSkip" class="btn bare sm">略過</button></header>
+    <header class="win-bar"><h2 id="setupTitle">歡迎來到 AgentRoom</h2><div id="setupLanguages" role="group" aria-label="語言"></div><button type="button" id="setupSkip" class="btn bare sm">略過</button></header>
     <div class="room" id="room"></div>
     <ol class="steps" id="steps"></ol>
   </div>
@@ -227,6 +227,7 @@
     <button class="sp-btn" value="enable">確認開啟自動放行</button>
   </form>
 </dialog>
+<script src="en.js"></script>
 <script src="i18n.js"></script>
 <script src="project-policy.js"></script>
 <script src="cast.js"></script>

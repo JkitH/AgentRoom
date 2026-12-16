@@ -363,9 +363,12 @@ function approvalHTML(a) {
     for (const entry of fs.entries || []) {
       const path = entry.path;
       const special = path.value || {};
-      const root = Object.hasOwn(roots, special.kind) ? window.I18N.t(roots[special.kind]) : JSON.stringify(special);
-      const target = path.path || path.pattern || (root + (special.subpath ? "/" + special.subpath : ""));
-      paths.add(`<div>${labels[entry.access]} <code>${esc(target)}</code></div>`);
+      const target = path.path || path.pattern;
+      const suffix = special.subpath ? "/" + special.subpath : "";
+      const location = !target && Object.hasOwn(roots, special.kind)
+        ? `<code class="ui-label">${roots[special.kind]}<span class="no-i18n">${esc(suffix)}</span></code>`
+        : `<code>${esc(target || JSON.stringify(special) + suffix)}</code>`;
+      paths.add(`<div>${labels[entry.access]} ${location}</div>`);
     }
     access += [...paths].join("");
   }
@@ -374,8 +377,9 @@ function approvalHTML(a) {
   const names = {attachments: "附件", task: "完整任務", permissions: "完整權限範圍", additionalPermissions: "額外權限", networkApprovalContext: "連線目的地", grantRoot: "要求存取的位置", content: "寫入內容", old_string: "修改前", new_string: "修改後", command: "完整指令", file_path: "檔案路徑"};
   const detail = Object.entries(fields).map(([k, v]) => `<div><small>${Object.hasOwn(names, k) ? names[k] : esc(k)}</small><pre>${esc(typeof v === "string" ? v : JSON.stringify(v, null, 2))}</pre></div>`).join("");
   const choices = Object.entries(approvalChoices).filter(([k]) => a.supported_decisions.includes(k));
-  const primary = (launch && !preview && input.attachments?.join("、")) || target || (changes.length ? window.I18N.t(`修改 ${changes.length} 個檔案`)
-    : a.operation_type === "permissions" ? window.I18N.t("額外存取權限") : preview);
+  const summary = changes.length ? `修改 ${changes.length} 個檔案` : a.operation_type === "permissions" ? "額外存取權限" : "";
+  const rawTarget = (launch && !preview && input.attachments?.join("、")) || target;
+  const primary = rawTarget || summary || preview;
   const context = `<div class="approval-context"><span>${op}</span> · <span class="no-i18n">${esc(who)}</span> · ${a.remote_name ? `<span class="no-i18n">${esc(a.remote_name)}</span>` : `<span>${esc(LN)}</span>`} · <span class="no-i18n">${esc(cur.name)}</span></div>`;
   const base = launch && input.base ? `<div class="approval-cwd"><span>起始版本</span><code>${esc(input.target)} · ${esc(input.base.slice(0, 10))}</code></div>` : "";
   const until = codex && a.scope ? `<div>有效期限 · ${esc(scope[a.scope] || a.scope)}</div>` : "";
@@ -399,7 +403,7 @@ function approvalHTML(a) {
       : a.scratch ? '<p class="approval-scope">本機專案未同步。指令會在遠端暫存目錄執行，可能修改遠端檔案。</p>'
       : a.remote_target ? '<p class="approval-scope">操作可能直接修改遠端專案。</p>'
       : launch ? `<p class="approval-scope">${launch.hint}</p>` : mayChangeFiles.includes(a.operation_type) ? '<p class="approval-scope">會在這台電腦上執行，可能新增或修改檔案。</p>' : ""}
-    <pre class="approval-preview">${esc(more ? preview.split("\n").slice(0, 3).join("\n").slice(0, 180) + "…" : primary)}</pre>
+    <pre class="approval-preview${!more && !rawTarget && summary ? " ui-label" : ""}">${esc(more ? preview.split("\n").slice(0, 3).join("\n").slice(0, 180) + "…" : primary)}</pre>
     ${(hermes || acp && a.description !== preview || a.remote_target && !codex && !acp && a.description !== a.tool_name) && a.description ? `<div class="approval-why">它說明的原因 <code>${esc(a.description)}</code></div>` : ""}
     ${codex && input.reason ? `<div class="approval-why">它說明的原因 <code>${esc(input.reason)}</code></div>` : ""}
     ${files}${access}
@@ -486,7 +490,7 @@ function reviewHTML(id, agent, saved, error) {
     <header><b>${esc(heading)}</b><span>${esc(decisionText[r.status] || r.status)}</span></header>
     ${r.conflicts?.length ? `<p class="review-error">撞到的檔案：${r.conflicts.map(esc).join("、")}</p>` : ""}
     <div class="review-files">${r.files?.map(f => `<button type="button" data-file="${esc(f.path)}" ${disabled} aria-expanded="${cache?.path === f.path}"><b>${esc(changeText[f.status] || f.status)}</b><span class="no-i18n">${esc(f.path)}</span><i>${cache?.path === f.path ? "收起" : "看內容"}</i></button>`).join("") || "<span>沒有改到檔案</span>"}</div>
-    ${cache?.path ? `<pre tabindex="0" class="review-patch">${(cache.diff == null ? ["讀取差異中…"] : changedLines(cache.diff)).map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
+    ${cache?.path ? `<pre tabindex="0" class="review-patch${cache.diff == null ? " ui-label" : ""}">${(cache.diff == null ? ["讀取差異中…"] : changedLines(cache.diff)).map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
     ${r.backup ? `<details><summary>想找回這一版</summary><p>在終端機執行：</p><code>git branch recovered-${esc(id)} ${esc(r.backup)}</code></details>` : ""}
     ${cache?.error || r.cleanup_error ? `<p class="review-error">${esc(cache?.error || r.cleanup_error)}</p>` : ""}
     ${cache?.error && !cache.review ? '<button data-decision="refresh">重新讀取</button>' : ""}
@@ -1297,7 +1301,7 @@ function renderAgentPopoverContent(a) {
   if (ok && isHermes) {
     const profs = a === "hermes" ? profileOpts() : [];
     if (profs.length > 1) body += pickList("data-pop-profile", profs.map(([id, lab]) => [id, lab]), hermesProfile || profs[0][0], "這個資料夾用哪個身分");
-    body += `<div class="fld"><span>模型</span><span class="val no-i18n">${esc(s.model || "由 Hermes 決定")}</span></div>`;
+    body += `<div class="fld"><span>模型</span><span class="val${s.model ? " no-i18n" : ""}">${esc(s.model || "由 Hermes 決定")}</span></div>`;
     if (s.nickname_key) body += `<div class="fld"><span>暱稱</span><button type="button" class="link" data-pop-rename>${s.nickname ? `<span class="no-i18n">${esc(s.nickname)}</span>` : "取一個"}</button></div>`;
   } else if (ok && !s.custom) {
     const opts = modelOptionsOf(a, s);
@@ -1568,7 +1572,7 @@ function renderSettingsPage() {
           cfgRows += `<div class="sp-subrow">` +
             `<div class="sp-info"><b>平常用哪個身分</b><p class="sp-desc">每個資料夾也可以單獨換，把滑鼠移到對話框上的 Hermes 就能選。</p></div>` +
             `<div class="sp-ctrl"><select class="sp-select" data-sp-hermes-profile>` +
-            profs.map((p) => `<option value="${esc(p.id)}"${p.id === curProf ? " selected" : ""}>${esc(p.nickname || agentName(p.id, p.label))}${p.model ? ` (${p.model})` : ""}</option>`).join("") +
+            profs.map((p) => `<option class="no-i18n" value="${esc(p.id)}"${p.id === curProf ? " selected" : ""}>${esc(p.nickname || agentName(p.id, p.label))}${p.model ? ` (${p.model})` : ""}</option>`).join("") +
             `</select></div></div>`;
         }
       } else {
@@ -1587,7 +1591,7 @@ function renderSettingsPage() {
     }
     return `<div class="sp-card" id="sp-agent-${esc(a)}" style="--c:${color(a)}">` +
       `<div class="sp-card-head">` +
-        `<div class="sp-agent-id"><div><h3>${esc(st.name || a)}</h3><p class="sp-desc">${esc(cfgA.enabled ? AGENT_DESC[a] || "" : "關閉中，不會出現在對話框上。")}</p></div></div>` +
+        `<div class="sp-agent-id"><div><h3 class="no-i18n">${esc(st.name || a)}</h3><p class="sp-desc">${esc(cfgA.enabled ? AGENT_DESC[a] || "" : "關閉中，不會出現在對話框上。")}</p></div></div>` +
         `<div class="sp-card-right">${activeState === "ok" && !dual ? "" : stPills}` +
         (cfgA.enabled && activeState === "login" ? `<button type="button" class="btn main sm" data-sp-login="${esc(a)}">登入</button>` : "") +
         `<label class="sp-switch" title="開啟或關閉 ${esc(st.name || a)}"><input type="checkbox" data-sp-enable="${esc(a)}"${cfgA.enabled ? " checked" : ""}><span></span></label></div>` +
@@ -1618,7 +1622,7 @@ function renderSettingsPage() {
       <div class="sp-subrow">
         <div class="sp-info">
           <div class="sp-hrow">${item.who ? `<span class="tiny">${portrait(item.who)}</span>` : ""}<b>${esc(item.name)}</b><span class="sp-tag">${esc(item.kind)}</span>${item.model ? `<span class="sp-tag">${esc(item.model)}</span>` : ""}</div>
-          <p class="sp-desc">${esc(STATE_LABELS[item.state] || "連不上")}。取了暱稱後，在訊息開頭打 <code>@暱稱</code> 就能直接叫它。</p>
+          <p class="sp-desc">${esc(STATE_LABELS[item.state] || "連不上")}。取了暱稱後，在訊息開頭打 <code class="ui-label">@暱稱</code> 就能直接叫它。</p>
         </div>
         <div class="sp-ctrl sp-inline">
           <input class="sp-in sm" data-sp-nick="${esc(item.key)}" value="${esc(item.nickname)}" placeholder="暱稱（選填）" maxlength="32">
@@ -1702,7 +1706,6 @@ function renderSettingsPage() {
     <div class="sp-card-foot"><button type="button" class="sp-btn primary-soft" id="spSaveBehavior">儲存</button></div>
   </div>`;
 
-  const curLang = window.I18N ? window.I18N.lang : "zh-TW";
   const pvAutoOn = store.get("pvAuto", "1") === "1";
   const mode = (k, name) => `<button type="button" class="mode ${k}" role="radio" aria-checked="${Look.dark === (k === "dark")}" data-look="${k}">` +
     `<span class="pic" aria-hidden="true">${portrait("claude")}${portrait("codex")}</span><span class="cap">${name}</span></button>`;
@@ -1714,10 +1717,7 @@ function renderSettingsPage() {
     <div class="modes" role="radiogroup" aria-label="外觀">${mode("light", "淺色")}${mode("dark", "深色")}</div>
     <div class="sp-subrow">
       <div class="sp-info"><b>語言</b><p class="sp-desc">只會換介面的文字，對話內容不會變。</p></div>
-      <div class="sp-ctrl"><div class="sp-pills no-i18n">
-        <button type="button" class="sp-pill${curLang === "zh-TW" ? " on" : ""}" data-sp-lang="zh-TW">繁體中文</button>
-        <button type="button" class="sp-pill${curLang === "zh-CN" ? " on" : ""}" data-sp-lang="zh-CN">简体中文</button>
-      </div></div>
+      <div class="sp-ctrl"><div class="sp-pills" role="group" aria-label="語言" id="settingsLanguages"></div></div>
     </div>
     <div class="sp-subrow">
       <div class="sp-info"><b>改完自動更新預覽</b><p class="sp-desc">預覽打開時，夥伴每次做完就重新整理。</p></div>
@@ -1890,9 +1890,7 @@ function renderSettingsPage() {
   };
 
   // Wire System toggles
-  body.querySelectorAll("[data-sp-lang]").forEach((b) => {
-    b.onclick = () => { if (window.I18N && window.I18N.lang !== b.dataset.spLang) window.I18N.set(b.dataset.spLang); };
-  });
+  I18N.languageButtons(body.querySelector("#settingsLanguages"));
   body.querySelector("#spPvAuto").onchange = (e) => {
     const on = e.target.checked;
     store.set("pvAuto", on ? "1" : "");
@@ -2182,13 +2180,13 @@ function pkRender() {
   let acc = home;
   const crumbs = [`<button data-path="${esc(home)}">~</button>`].concat(rel.map((seg) => {
     acc += "/" + seg;
-    return `<span>/</span><button data-path="${esc(acc)}">${esc(seg)}</button>`;
+    return `<span>/</span><button class="no-i18n" data-path="${esc(acc)}">${esc(seg)}</button>`;
   }));
   pkEl(".pk-crumbs").innerHTML = crumbs.join("");
   pkEl(".pk-crumbs").scrollLeft = 1e6;
   pkEl(".pk-up").disabled = !info.parent;
   pkEl(".pk-list").innerHTML = info.dirs.length ? info.dirs.map((d) =>
-    `<button class="pk-row" data-name="${esc(d.name)}">${FOLDER_SVG}<span class="nm">${esc(d.name)}</span>` +
+    `<button class="pk-row" data-name="${esc(d.name)}">${FOLDER_SVG}<span class="nm no-i18n">${esc(d.name)}</span>` +
     (d.git ? `<span class="tag">Git</span>` : "") +
     (d.synced && !info.synced ? `<span class="tag sync">同步</span>` : "") +
     `<span class="chev">›</span></button>`).join("")
@@ -2373,7 +2371,7 @@ function skRenderFound() {
       const warn = x.warn.slice();
       if (x.scripts.length) warn.push(`內含 ${x.scripts.length} 個程式檔（${x.scripts.slice(0, 3).map(esc).join("、")}${x.scripts.length > 3 ? "…" : ""}），夥伴可能會執行它們，來源要可信`);
       return `<label class="sk-item${x.name ? "" : " off"}"><input type="checkbox" data-i="${i}" ${sk.picked.has(i) ? "checked" : ""} ${x.name ? "" : "disabled"}>` +
-        `<span class="sk-body"><b>${esc(x.name || "（沒有名稱）")}</b><small>${x.files} 個檔案 · ${kb(x.bytes)}${x.root ? " · " + esc(x.root) : ""}</small>` +
+        `<span class="sk-body"><b${x.name ? ' class="no-i18n"' : ""}>${esc(x.name || "（沒有名稱）")}</b><small>${x.files} 個檔案 · ${kb(x.bytes)}${x.root ? " · " + esc(x.root) : ""}</small>` +
         `<span class="sk-desc">${esc(x.description || "")}</span>` +
         warn.map((w) => `<span class="sk-warn">${esc(w)}</span>`).join("") +
         `<span class="sk-warn hermes" data-chars="${x.chars}" hidden>SKILL.md 有 ${x.chars} 字，超過 ${st.hermes_limit}：Hermes 整理上下文時可能把它略掉</span>` +
@@ -2445,7 +2443,7 @@ async function skLoadList() {
   el.innerHTML = sk.places.map((p) => {
     const rows = p.error ? `<div class="sk-row err">${esc(p.error)}</div>`
       : p.skills.length ? p.skills.map((x) =>
-        `<div class="sk-inst" title="${esc(x.source ? "來源：" + x.source : "")}"><div class="sk-body"><b>${esc(x.category ? x.category + " / " : "")}${esc(x.name)}</b>` +
+        `<div class="sk-inst" title="${esc(x.source ? "來源：" + x.source : "")}"><div class="sk-body"><b class="no-i18n">${esc(x.category ? x.category + " / " : "")}${esc(x.name)}</b>` +
         (x.link ? `<small>連結</small>` : "") + (x.source ? `<small>AgentRoom 裝的</small>` : "") +
         (x.synced ? `<small>Claude App 從 claude.ai 同步（到 claude.ai 管理）</small>` : "") +
         `<span class="sk-desc">${esc(x.description || "")}</span></div>` +

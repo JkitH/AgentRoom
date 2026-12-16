@@ -98,6 +98,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     var statusItem: NSStatusItem?
     var pulse = false
 
+    // Use the first preferred language, regardless of the Mac's region or secondary languages.
+    private static let systemLanguage: String = {
+        let locale = Locale.Language(identifier: Locale.preferredLanguages.first ?? "en")
+        guard locale.languageCode?.identifier == "zh" else { return "en" }
+        switch locale.script?.identifier {
+        case "Hant": return "zh-TW"
+        case "Hans": return "zh-CN"
+        default: return "en"
+        }
+    }()
+    private var language = UserDefaults.standard.string(forKey: "ar.lang") ?? AppDelegate.systemLanguage
+
+    private func ui(_ traditional: String, _ english: String) -> String {
+        if language == "en" { return english }
+        if language == "zh-CN" {
+            return traditional.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? traditional
+        }
+        return traditional
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep],
@@ -106,6 +126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let config = WKWebViewConfiguration()
         let uc = WKUserContentController()
         uc.add(self, name: "agentroom")
+        uc.addUserScript(WKUserScript(
+            source: "window.AGENTROOM_SYSTEM_LANGUAGE = '\(Self.systemLanguage)';",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController = uc
         config.websiteDataStore = .default()
         web = WKWebView(frame: .zero, configuration: config)
@@ -132,7 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         fitWindowToScreen()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        showMessage("正在連線…")
+        showMessage(ui("正在連線…", "Connecting…"))
         connect(attempt: 0)
 
         let nc = UNUserNotificationCenter.current()
@@ -267,8 +290,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let agent = e["agent"] as? String ?? ""
         let name = agentNames[agent] ?? agent
         let c = UNMutableNotificationContent()
-        c.title = (e["stopped"] as? Bool ?? false) ? "\(name) 已中止"
-            : (e["error"] as? Bool ?? false) ? "\(name) 出錯了" : "\(name) 回覆了"
+        let status = (e["stopped"] as? Bool ?? false) ? ui("已中止", "stopped")
+            : (e["error"] as? Bool ?? false) ? ui("出錯了", "encountered an error") : ui("回覆了", "replied")
+        c.title = name + " " + status
         c.subtitle = e["project"] as? String ?? ""
         c.body = e["text"] as? String ?? ""
         c.sound = .default
@@ -344,25 +368,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         statusItem?.button?.image = img
         let who = agentOrder.filter { running.contains($0) }.map { agentNames[$0] ?? $0 }
-        statusItem?.button?.toolTip = who.isEmpty ? "AgentRoom" : "AgentRoom · \(who.joined(separator: "、")) 工作中"
+        statusItem?.button?.toolTip = who.isEmpty ? "AgentRoom" : "AgentRoom · \(who.joined(separator: ui("、", ", "))) \(ui("工作中", "working"))"
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         fillProjectItems(menu)
         menu.addItem(.separator())
-        let open = menu.addItem(withTitle: "打開 AgentRoom", action: #selector(openMain), keyEquivalent: "")
+        let open = menu.addItem(withTitle: ui("打開 AgentRoom", "Open AgentRoom"), action: #selector(openMain), keyEquivalent: "")
         open.target = self
-        let login = menu.addItem(withTitle: "登入時自動開啟", action: #selector(toggleLogin), keyEquivalent: "")
+        let login = menu.addItem(withTitle: ui("登入時自動開啟", "Open at Login"), action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
-        menu.addItem(withTitle: "結束 AgentRoom", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: ui("結束 AgentRoom", "Quit AgentRoom"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
     }
 
     func fillProjectItems(_ menu: NSMenu) {
         if projectsSnapshot.isEmpty {
-            menu.addItem(withTitle: "還沒有專案", action: nil, keyEquivalent: "").isEnabled = false
+            menu.addItem(withTitle: ui("還沒有專案", "No projects yet"), action: nil, keyEquivalent: "").isEnabled = false
             return
         }
         for p in projectsSnapshot.prefix(12) {
@@ -370,10 +394,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let running = p["running"] as? String
             if let a = running {
                 let names = (p["running_agents"] as? [String] ?? [a]).map { agentNames[$0] ?? $0 }
-                title += "　\(names.joined(separator: "、")) 工作中"
+                title += "　\(names.joined(separator: ui("、", ", "))) \(ui("工作中", "working"))"
                 if let started = (p["started"] as? NSNumber)?.doubleValue {
                     let secs = Int(Date().timeIntervalSince1970 - started / 1000)
-                    title += secs < 60 ? " \(secs) 秒" : " \(secs / 60) 分"
+                    title += secs < 60 ? " \(secs) \(ui("秒", "s"))" : " \(secs / 60) \(ui("分", "min"))"
                 }
             }
             let item = NSMenuItem(title: title, action: #selector(openProjectItem(_:)), keyEquivalent: "")
@@ -405,8 +429,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
         } catch {
             let a = NSAlert()
-            a.messageText = "沒辦法設定「登入時自動開啟」"
-            a.informativeText = "\(error.localizedDescription)\n也可以到「系統設定 → 一般 → 登入項目」手動加入 AgentRoom。"
+            a.messageText = ui("沒辦法設定「登入時自動開啟」", "Couldn’t change Open at Login")
+            a.informativeText = error.localizedDescription + "\n" + ui("也可以到「系統設定 → 一般 → 登入項目」手動加入 AgentRoom。",
+                "You can add AgentRoom in System Settings → General → Login Items.")
             a.runModal()
         }
     }
@@ -441,12 +466,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 }
                 if attempt == 0 { self.startServer() }
                 if attempt == 6 {
-                    self.showMessage("正在啟動…<br>如果 macOS 問「AgentRoom 想取用文件檔案夾」，請按「允許」。")
+                    self.showMessage(self.ui("正在啟動…<br>如果 macOS 問「AgentRoom 想取用文件檔案夾」，請按「允許」。", "Starting…<br>If macOS asks for access to Documents, click Allow."))
                 }
                 if attempt < 120 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.connect(attempt: attempt + 1) }
                 } else {
-                    self.showMessage("AgentRoom 服務沒有啟動。<br>看紀錄：<code>~/Library/Logs/AgentRoom/service.log</code><br>按 ⌘R 重試")
+                    self.showMessage(self.ui("AgentRoom 服務沒有啟動。<br>看紀錄：<code>~/Library/Logs/AgentRoom/service.log</code><br>按 ⌘R 重試", "AgentRoom couldn’t start.<br>See <code>~/Library/Logs/AgentRoom/service.log</code><br>Press ⌘R to try again."))
                 }
             }
         }.resume()
@@ -530,8 +555,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             panel.canChooseFiles = false
             panel.canCreateDirectories = true
             panel.allowsMultipleSelection = false
-            panel.prompt = "選這個資料夾"
-            panel.message = "夥伴會讀取和修改裡面的檔案"
+            panel.prompt = ui("選這個資料夾", "Choose this folder")
+            panel.message = ui("夥伴會讀取和修改裡面的檔案", "Your agents can read and edit files in this folder.")
             panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/GitHub")
             panel.beginSheetModal(for: window) { resp in
                 guard resp == .OK, let url = panel.url else { return }
@@ -543,6 +568,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if NSEvent.pressedMouseButtons & 1 == 1, let press = lastPress { window.performDrag(with: press) }
         case "look":
             applyLook(follow: body["follow"] as? Bool ?? true, dark: body["dark"] as? Bool ?? false)
+        case "language":
+            guard message.frameInfo.isMainFrame, let lang = body["lang"] as? String,
+                  ["zh-TW", "zh-CN", "en"].contains(lang) else { return }
+            // Mirror only manual choices. An automatic default must follow future system changes.
+            if body["automatic"] as? Bool == true {
+                UserDefaults.standard.removeObject(forKey: "ar.lang")
+            } else {
+                UserDefaults.standard.set(lang, forKey: "ar.lang")
+            }
+            guard lang != language else { return }
+            language = lang
+            buildMenu()
+            updateStatusIcon()
         case "setupWindow":
             setSetupWindow(body["small"] as? Bool ?? false)
         case "viewing":
@@ -569,9 +607,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 .appendingPathComponent("agentroom-login-\(onHost ? "host-" : "")\(cmd).command")
             let hint: String
             switch cmd {
-            case "codex": hint = "請依 Codex 提示登入，完成後回到 AgentRoom 按「重新檢查」。"
-            case "claude": hint = "請依 Claude 提示登入，完成後切回 AgentRoom。"
-            default: hint = "照畫面提示登入，完成後可以關掉這個視窗。"
+            case "codex": hint = ui("請依 Codex 提示登入，完成後回到 AgentRoom 按「重新檢查」。", "Follow the Codex sign-in steps. Then return to AgentRoom and check agents again.")
+            case "claude": hint = ui("請依 Claude 提示登入，完成後切回 AgentRoom。", "Follow the Claude sign-in steps, then return to AgentRoom.")
+            default: hint = ui("照畫面提示登入，完成後可以關掉這個視窗。", "Follow the sign-in steps. You can close this window when done.")
             }
             // on the host, remote/host_login.sh walks through a login that the host's SSH sessions can read
             let which = cmd == "agy" ? "gemini" : cmd
@@ -591,9 +629,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 localLogin = "/usr/bin/python3 -B " + quoted(rootPath + "/server/codex_cli.py")
             default: localLogin = cmd
             }
+            let hostHint = ui("這是在主機上登入：先輸入主機的登入密碼（不是 AgentRoom 的）。",
+                              "To sign in on the host, enter the password for your account on that computer.")
             let script = onHost
-                ? "#!/bin/zsh -l\necho '這是在主機上登入：先輸入主機的登入密碼（不是 AgentRoom 的）。'\necho\nssh -t -- \(host) '~/.agentroom-remote/login.sh \(which)'\n"
-                : "#!/bin/zsh -l\necho '\(hint)'\necho\ncd ~\n\(localLogin)\n"
+                ? "#!/bin/zsh -l\necho \(quoted(hostHint))\necho\nssh -t -- \(host) '~/.agentroom-remote/login.sh \(which)'\n"
+                : "#!/bin/zsh -l\necho \(quoted(hint))\necho\ncd ~\n\(localLogin)\n"
             try? script.write(to: file, atomically: true, encoding: .utf8)
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
             NSWorkspace.shared.open(file)
@@ -639,8 +679,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let lines = message.components(separatedBy: "\n")
         a.messageText = lines.first ?? message
         a.informativeText = lines.dropFirst().joined(separator: "\n")
-        a.addButton(withTitle: "確定")
-        a.addButton(withTitle: "取消")
+        a.addButton(withTitle: ui("確定", "OK"))
+        a.addButton(withTitle: ui("取消", "Cancel"))
         a.beginSheetModal(for: window) { r in completionHandler(r == .alertFirstButtonReturn) }
     }
 
@@ -651,8 +691,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
         field.stringValue = defaultText ?? ""
         a.accessoryView = field
-        a.addButton(withTitle: "確定")
-        a.addButton(withTitle: "取消")
+        a.addButton(withTitle: ui("確定", "OK"))
+        a.addButton(withTitle: ui("取消", "Cancel"))
         a.beginSheetModal(for: window) { r in completionHandler(r == .alertFirstButtonReturn ? field.stringValue : nil) }
     }
 
@@ -663,8 +703,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-        panel.prompt = "附加"
-        panel.message = "選要給 agent 看的圖片或檔案"
+        panel.prompt = ui("附加", "Attach")
+        panel.message = ui("選要給 agent 看的圖片或檔案", "Choose images or files to share with the agent")
         panel.beginSheetModal(for: window) { resp in
             completionHandler(resp == .OK ? panel.urls : nil)
         }
@@ -680,39 +720,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "關於 AgentRoom", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: ui("關於 AgentRoom", "About AgentRoom"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "隱藏 AgentRoom", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        appMenu.addItem(withTitle: "結束 AgentRoom", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: ui("隱藏 AgentRoom", "Hide AgentRoom"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: ui("結束 AgentRoom", "Quit AgentRoom"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
 
         let editItem = NSMenuItem()
-        let edit = NSMenu(title: "編輯")
-        edit.addItem(withTitle: "還原", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = edit.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        let edit = NSMenu(title: ui("編輯", "Edit"))
+        edit.addItem(withTitle: ui("還原", "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: ui("重做", "Redo"), action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         edit.addItem(.separator())
-        edit.addItem(withTitle: "剪下", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "拷貝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "貼上", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "全選", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: ui("剪下", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: ui("拷貝", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: ui("貼上", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: ui("全選", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         main.addItem(editItem)
 
         let viewItem = NSMenuItem()
-        let view = NSMenu(title: "顯示")
-        let reload = view.addItem(withTitle: "重新載入", action: #selector(reloadPage), keyEquivalent: "r")
+        let view = NSMenu(title: ui("顯示", "View"))
+        let reload = view.addItem(withTitle: ui("重新載入", "Reload"), action: #selector(reloadPage), keyEquivalent: "r")
         reload.target = self
-        view.addItem(withTitle: "進入全螢幕", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        view.addItem(withTitle: ui("進入全螢幕", "Enter Full Screen"), action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
             .keyEquivalentModifierMask = [.command, .control]
         viewItem.submenu = view
         main.addItem(viewItem)
 
         let winItem = NSMenuItem()
-        let win = NSMenu(title: "視窗")
-        win.addItem(withTitle: "縮到最小", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        win.addItem(withTitle: "關閉", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let win = NSMenu(title: ui("視窗", "Window"))
+        win.addItem(withTitle: ui("縮到最小", "Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        win.addItem(withTitle: ui("關閉", "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         winItem.submenu = win
         main.addItem(winItem)
         NSApp.windowsMenu = win
