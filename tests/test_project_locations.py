@@ -389,6 +389,7 @@ class Locations(ProjectService):
         shutil.copy2(ROOT / "tests" / "codex_peer.py", hermes.with_name("codex_peer.py"))
         shutil.copy2(self.cli, hermes.with_name("claude"))
         shutil.copy2(self.cli, hermes.with_name("agy"))
+        shutil.copy2(ROOT / "tests" / "acp_peer.py", hermes.with_name("acp_peer.py"))
         gate = host / ".agentroom-remote/gate.py"
         self.ssh.write_text(f"""#!{sys.executable}
 import json, os, subprocess, sys

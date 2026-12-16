@@ -16,6 +16,7 @@ def supports(agent, operation):
     return isinstance(agent, str) and operation in AGENTS.get(agent, {}).get("capabilities", ())
 
 
+SSH_APPROVAL_AGENTS = ("claude", "codex", "gemini")
 LAUNCH_APPROVALS = ("worktree", "direct", "legacy_handoff")
 
 # A policy can answer only these normalized interactive operations. The
@@ -43,7 +44,7 @@ def approval_capabilities(agent, *, remote=False, parallel=False, enabled=True, 
         mode = writer
     elif parallel:
         mode = "parallel"
-    elif remote and agent in ("claude", "codex") and ssh_interactive:
+    elif remote and agent in SSH_APPROVAL_AGENTS and ssh_interactive:
         mode = "ssh_interactive"
     elif remote:
         mode = "ssh"

@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from adapters import (ADAPTERS, APPROVAL_DRIVERS, AGENTS, CLAUDE_MODELS, DEFAULT_EFFORT, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
                       TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, hermes_remote_cmd, known_hosts_option, ssh_base)
 from syncstate import fingerprint  # noqa: E402
-from agent_capabilities import AUTO_OPERATIONS, GATE_FLAGS, LAUNCH_APPROVALS, approval_capabilities, supports
+from agent_capabilities import AUTO_OPERATIONS, GATE_FLAGS, LAUNCH_APPROVALS, SSH_APPROVAL_AGENTS, approval_capabilities, supports
 from approvals import DecisionError, RunApprovals, summary as approval_summary
 import attachments as att  # noqa: E402
 import antigravity_cli
@@ -702,7 +702,7 @@ def agents_payload(project=None, *, include_operations=True) -> dict:
         remote = is_host(project or {}) or (key == "hermes" and bool(hermes_remote(cfg, project)))
         item["approval"] = approval_capabilities(key, remote=remote, enabled=item.get("enabled", True),
                                                  hermes_gateway=bool(native) and not remote)
-        if key in ("claude", "codex") and remote:
+        if key in SSH_APPROVAL_AGENTS and remote:
             item["approval"] = ssh_capability(key, project, hermes_remote(cfg, project), item.get("enabled", True))
     return {"order": list(out), "agents": out, "custom_agent_errors": errors + invalid,
             "operations": operations, "project_id": (project or {}).get("id"),
@@ -965,9 +965,9 @@ def host_status(force: bool = False) -> dict:
         out[a].update({flag: v.get(flag) is True for flag in GATE_FLAGS.values()})
         if a == "claude":
             out[a]["can_delegate"] = v.get("can_delegate") is True
+        if a in SSH_APPROVAL_AGENTS and ssh_approvals.supported(v.get("ssh_approval")):
+            out[a]["ssh_approval"] = v["ssh_approval"]
         if a in ("claude", "codex"):
-            if ssh_approvals.supported(v.get("ssh_approval")):
-                out[a]["ssh_approval"] = v["ssh_approval"]
             out[a].update({k: v[k] for k in ("model_list", "effort_levels", "supports_ultracode") if k in v})
             if a == "codex" and v.get("state") == "ok" and "model_list" not in v:
                 out[a]["hint"] = "請在遠端資料夾選擇器按「重新配對」，更新主機的模型清單功能。"
@@ -1635,7 +1635,7 @@ class Turn:
             ac = self.cfg["agents"][agent]
             ac.update(reasoning_controls(agent, ac, self.host))
         self.remote = hermes_remote(self.cfg, project) if not instance and (agent == "hermes" or self.host) else None
-        if self.host and agent in ("claude", "codex"):
+        if self.host and agent in SSH_APPROVAL_AGENTS:
             self.ssh_capability = ssh_capability(agent, project, self.remote)
         if agent == "hermes" and not instance and not self.remote and not self.host:
             self.identity = {"instance_name": "Hermes · 原生"}
@@ -1676,7 +1676,7 @@ class Turn:
 
     @property
     def controlled(self):
-        return self.host and self.agent in ("claude", "codex") and not self.parallel
+        return self.host and self.agent in SSH_APPROVAL_AGENTS and not self.parallel
 
     def approval(self):
         if self.controlled:
@@ -2327,7 +2327,7 @@ class Turn:
             if following and (self.controlled or following.controlled):
                 # A handoff gets its own inbox, and must stay on the original pairing.
                 if not (self.controlled and following.controlled and following.approval()["enabled"]):
-                    msg["error"], following = "SSH 交接僅支援已啟用遠端核准的 Claude 與 Codex。", None
+                    msg["error"], following = "SSH 交接僅支援已啟用遠端核准的 Claude、Codex 與 Antigravity。", None
                 elif (self.approval()["capability"] != following.approval()["capability"]
                       or self.approval()["target"] != following.approval()["target"]
                       or ssh_capability(self.agent, self.project, following.remote)["remote_revision"]
@@ -3311,7 +3311,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not is_host(pr) and not os.path.isdir(pr["path"]):
                     return self.send_json({"error": "專案資料夾不見了"}, 400)
                 if is_host(pr) and not analysis and b.get("expected_approval") == "ssh_interactive":
-                    if agent not in ("claude", "codex"):
+                    if agent not in SSH_APPROVAL_AGENTS:
                         return self.send_json({"error": ssh_approvals.CHANGED}, 409)
                     probe = ssh_probe(pr, agent)
                     if not probe or probe != (STATUS.get(agent, {}).get("host") or {}).get("ssh_approval"):

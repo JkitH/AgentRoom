@@ -9,7 +9,10 @@ def send(**frame):
 
 
 def receive():
-    frame = json.loads(sys.stdin.readline())
+    line = sys.stdin.readline()
+    if not line:  # a capability probe ends immediately after initialize
+        sys.exit(0)
+    frame = json.loads(line)
     assert frame["jsonrpc"] == "2.0"
     if "method" in frame:
         with Path("d4-calls").open("a") as log:
@@ -119,7 +122,8 @@ def run():
         text("done")
     else:
         cmd = "echo '<img src=x onerror=window.injected=true>' 繁體檔名"
-        args = {"CommandLine": cmd, "Cwd": str(Path.cwd() / "sub")}
+        cwd = Path.cwd() if mode in ("remote-grant", "remote-deny") else Path.cwd() / "sub"
+        args = {"CommandLine": cmd, "Cwd": str(cwd)}
         tool = dict(toolCallId="cmd", name="run_command", kind="execute", title=cmd, args=args, rawInput=args)
         if mode == "foreign":
             ask("foreign", tool, session="different")
@@ -140,8 +144,8 @@ def run():
         if mode == "stop":
             decision(0, None)
             return cancel()
-        if mode in ("deny", "persistent", "withdraw"):
-            decision(0, "no-9" if mode == "deny" else None)
+        if mode in ("deny", "remote-deny", "persistent", "withdraw"):
+            decision(0, "no-9" if mode in ("deny", "remote-deny") else None)
             update("tool_call_update", toolCallId="cmd", status="failed")
         else:
             decision(0, "yes-7")
@@ -155,9 +159,9 @@ def run():
             if mode == "malformed":
                 assert sys.stdin.readline() == ""
                 return
-            decision("write", "yes-7" if mode == "grant" else "no-9")
+            decision("write", "yes-7" if mode in ("grant", "remote-grant") else "no-9")
             update("tool_call_update", toolCallId="edit", status="failed")
-            if mode == "grant":
+            if mode in ("grant", "remote-grant"):
                 ask("other", dict(toolCallId="other", name="mcp_example", title="External action", rawInput={"a": 7}))
                 decision("other", "no-9")
             text("All ")

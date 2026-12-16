@@ -2,12 +2,7 @@
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass
-import json
 import os
-import select
-import signal
-import subprocess
-import time
 from typing import Optional
 
 import rpc_stdio
@@ -22,44 +17,7 @@ def initialize():
 def probe(binary, env):
     """A real App Server handshake without starting a thread or sending a prompt."""
     frame = {"id": "approval-probe", "method": "initialize", "params": initialize()}
-    try:
-        proc = subprocess.Popen([binary, "app-server"], env=env, cwd=env.get("HOME"), start_new_session=True,
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except OSError:
-        return False
-    # Closing stdin with the initial request can make App Server exit before replying.
-    try:
-        proc.stdin.write((json.dumps(frame) + "\n").encode())
-        proc.stdin.flush()
-        deadline = time.monotonic() + 8
-        buf = bytearray()
-        while len(buf) < 1024 * 1024:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
-                break
-            data = os.read(proc.stdout.fileno(), 65536)
-            if not data:
-                break
-            buf.extend(data)
-            while b"\n" in buf:
-                line, _, buf = buf.partition(b"\n")
-                reply = json.loads(line)
-                if isinstance(reply, dict) and reply.get("id") == frame["id"]:
-                    return "error" not in reply and isinstance(reply.get("result"), dict)
-    except (OSError, ValueError):
-        pass
-    finally:
-        proc.stdout.close()
-        try:
-            proc.stdin.close()
-            proc.wait(timeout=1)
-        except (OSError, subprocess.TimeoutExpired):
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
-    return False
+    return rpc_stdio.probe([binary, "app-server"], env, frame) is not None
 
 
 @dataclass

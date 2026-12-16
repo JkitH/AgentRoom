@@ -13,6 +13,10 @@ import uuid
 
 import claude_stdio
 import codex_stdio
+try:
+    import antigravity_acp
+except (ImportError, SyntaxError):
+    antigravity_acp = None  # older v2 installations can still serve Claude and Codex
 from project_folders import project_dir
 from ssh_protocol import DECISION_SECONDS, Link, VERSION, require
 
@@ -45,18 +49,31 @@ class RemoteInbox:
         self.delivered_keys = set()
         self.withdrawn = set()
 
-    def request(self, name, op, args, description, *, decisions=None, scope=None, native=None,
-                require_confirmation=False):
+    def offer(self, op, permitted, **fields):
         require(self.current() and len(self.pending) < 64)
         key = uuid.uuid4().hex
         future = Future()
+        allowed = set(permitted or ("deny", "allow_once")) - {"allow_run"}
+        self.pending[key] = Pending(future, time.monotonic() + DECISION_SECONDS, op, allowed)
+        self.link.send("request", key=key, **fields)
+        return key, future
+
+    def request(self, name, op, args, description, *, decisions=None, scope=None, native=None,
+                require_confirmation=False):
         options = {}
         if native:
             options.update(decisions=decisions, scope=scope, native=native, revised=require_confirmation)
-        allowed = set(decisions or ("deny", "allow_once")) - {"allow_run"}
-        self.pending[key] = Pending(future, time.monotonic() + DECISION_SECONDS, op, allowed)
-        self.link.send("request", key=key, name=name, operation=op, args=args, description=description, **options)
-        return key, future
+        return self.offer(op, decisions, name=name, operation=op, args=args, description=description, **options)
+
+    def acp_request(self, tool, native, allow_once):
+        # Only forward preview fields. Provider option IDs stay with the ACP process.
+        preview = {k: tool[k] for k in antigravity_acp.TOOL_FIELDS if k in tool}
+        op, fields, choices = antigravity_acp.approval(preview, allow_once)
+        cwd = self.context["cwd"]
+        path = fields.get("file_path", cwd)
+        in_project = (op in ("bash", "write", "edit") and fields.get("cwd", cwd) == cwd
+                      and os.path.isabs(path) and os.path.commonpath([cwd, os.path.realpath(path)]) == cwd)
+        return self.offer(op, choices, tool=preview, native=native, allow_once=allow_once, in_project=in_project)
 
     def delivered(self, key):
         pending = self.pending.pop(key)
@@ -114,23 +131,23 @@ class RemoteInbox:
             pending.future.cancel()
 
 
-class CodexResult:
+class RpcResult:
     """Only send display events and the validated final response, never raw RPC frames."""
     completed = activity = need_sep = False
     error = session_id = model = None
     text = handoff_text = ""
 
-    def __init__(self, link):
-        self.link = link
+    def __init__(self, link, protocol):
+        self.link, self.protocol = link, protocol
 
     def text_delta(self, delta):
         if delta:
-            self.link.send("codex_text", delta=delta, separate=self.need_sep)
+            self.link.send(self.protocol + "_text", delta=delta, separate=self.need_sep)
             self.text = delta  # Channel only checks whether text was already emitted.
             self.need_sep = False
 
     def tool(self, name, detail="", error=False):
-        self.link.send("codex_tool", name=name, error=error)
+        self.link.send(self.protocol + "_tool", name=name, error=error)
         self.need_sep = True
 
 
@@ -176,10 +193,16 @@ def run(req, argv, env, cwd, base, max_prompt):
     result = Result()
     try:
         pidfile.write_text(str(proc.pid))
-        if req["agent"] == "codex":
-            result = CodexResult(link)
-            codex_stdio.run(proc, prompt, inbox, result, None, 120, inbox.pump, [], None,
-                            session=req["session"], model=req["model"], effort=req.get("effort"))
+        if req["agent"] in ("codex", "gemini"):
+            acp = req["agent"] == "gemini"
+            result = RpcResult(link, "acp" if acp else "codex")
+            driver = antigravity_acp.run if acp else codex_stdio.run
+            options = {"ask": RemoteInbox.acp_request} if acp else {}
+            driver(proc, prompt, inbox, result, None, 120, inbox.pump, [], None,
+                   session=req["session"], model=req["model"], effort=req.get("effort"), **options)
+            if acp and req["session"] and result.error == "Antigravity session not found" and current():
+                link.send("error", reason="acp_session_missing")
+                return 1
             if not result.completed:
                 result.error = result.error or "interrupted"
         else:
@@ -187,8 +210,8 @@ def run(req, argv, env, cwd, base, max_prompt):
         if proc.returncode or result.error or inbox.pending or not current():
             link.send("error", reason="timeout" if inbox.expired else "interrupted")
             return 1
-        if req["agent"] == "codex":
-            link.send("codex_done", thread=result.session_id, model=result.model, answer=result.handoff_text)
+        if isinstance(result, RpcResult):
+            link.send(result.protocol + "_done", thread=result.session_id, model=result.model, answer=result.handoff_text)
         link.send("end")
         return 0
     finally:
