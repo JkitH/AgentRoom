@@ -1,6 +1,6 @@
 # AgentRoom 使用说明（本地项目与 SSH 主机）
 
-> 服务在笔记本上运行。首次使用请在 Finder 双击 [安裝 AgentRoom.command](../安裝%20AgentRoom.command)，安装完成会自动打开 App。Safari 和 Chrome 也可以开启 [本地网页](http://127.0.0.1:8790/)。「笔记本」是你手上那台、「主机」是透过 SSH 连接的远程 Mac；两个名字都可以在左下角「机器名称」改成你喜欢的。开源后的方向见 [ROADMAP.md](../ROADMAP.md)。
+> 服务在笔记本上运行。首次使用请在 Finder 双击 [安裝 AgentRoom.command](../安裝%20AgentRoom.command)，安装完成会自动打开 App。Safari 和 Chrome 也可以开启 [本地网页](http://127.0.0.1:8790/)。如果 8790 端口已被占用，AgentRoom 会改用下一个可用的端口，号码存在 `~/Library/Application Support/AgentRoom/port`。「笔记本」是你手上那台、「主机」是透过 SSH 连接的远程 Mac；两个名字都可以在左下角「机器名称」改成你喜欢的。开源后的方向见 [ROADMAP.md](../ROADMAP.md)。
 > 界面切换成简体：点左上角 AgentRoom 旁边的「简」，或在网址后面加 `?lang=zh-CN`。界面文字会转成简体，对话内容、代码、文件名保持原样。
 
 一个项目文件夹 = 一段对话。对话中随时可以换 Claude / Hermes / Antigravity / Codex 接手；

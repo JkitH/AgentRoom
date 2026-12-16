@@ -1,4 +1,4 @@
-// AgentRoom for Mac — runs the AgentRoom service (127.0.0.1:8790) as its own child process
+// AgentRoom for Mac — runs the AgentRoom service (127.0.0.1:8790 unless taken) as its own child process
 // and shows its page. Running the service under the app (not launchd) is what lets macOS
 // grant it, and the agents it starts, access to ~/Documents (projects live in
 // ~/Documents/GitHub). The app also adds what a web page can't: a folder picker, Finder
@@ -12,8 +12,58 @@ import ServiceManagement
 import UserNotifications
 import WebKit
 
-let baseURL = URL(string: "http://127.0.0.1:8790/")!
 let home = FileManager.default.homeDirectoryForCurrentUser
+let dataDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["AGENTROOM_DATA"]
+    ?? home.appendingPathComponent("Library/Application Support/AgentRoom").path)
+let portFile = dataDir.appendingPathComponent("port")
+/// Service port: AGENTROOM_PORT, else the number saved in <data>/port, else 8790.
+/// The preview server always takes the next port up.
+var servicePort: Int = {
+    if let e = ProcessInfo.processInfo.environment["AGENTROOM_PORT"], let n = Int(e) { return n }
+    if let t = try? String(contentsOf: portFile, encoding: .utf8),
+       let n = Int(t.trimmingCharacters(in: .whitespacesAndNewlines)), (1024...65534).contains(n) { return n }
+    return 8790
+}()
+var baseURL: URL { URL(string: "http://127.0.0.1:\(servicePort)/")! }
+
+/// True when nothing listens on 127.0.0.1:port and we can bind it ourselves.
+func portIsFree(_ port: Int) -> Bool {
+    func tryPort(_ call: (Int32, UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        if fd < 0 { return false }
+        defer { close(fd) }
+        // Our own port lingers for a while after a restart. Like the service, don't count that as taken.
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port).bigEndian)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        return withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                call(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
+    }
+    // With that option, binding also succeeds next to a program listening on every address, so ask first.
+    return !tryPort { connect($0, $1, $2) } && tryPort { bind($0, $1, $2) }
+}
+
+/// If another program holds our port, move to the next free pair (service + preview) and remember it.
+func ensureFreePort() {
+    if portIsFree(servicePort) { return }
+    var p = servicePort + 2
+    while p < servicePort + 200 {
+        if portIsFree(p) && portIsFree(p + 1) {
+            servicePort = p
+            try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try? "\(p)\n".write(to: portFile, atomically: true, encoding: .utf8)
+            return
+        }
+        p += 2
+    }
+}
 let servicePath = "\(home.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 let rootPath = Bundle.main.resourceURL!.appendingPathComponent("AgentRoom").path
 let agentOrder = ["claude", "hermes", "gemini", "codex"]
@@ -436,6 +486,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .medium)
         logHandle?.write("\(stamp) app: starting service\n".data(using: .utf8)!)
 
+        ensureFreePort()
+        logHandle?.write("\(stamp) app: service port \(servicePort)\n".data(using: .utf8)!)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         p.arguments = [script]
@@ -444,6 +496,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         env["LANG"] = "en_US.UTF-8"
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["AGENTROOM_PORT"] = String(servicePort)
+        env["AGENTROOM_PREVIEW_PORT"] = String(servicePort + 1)
         p.environment = env
         p.currentDirectoryURL = home
         if let h = logHandle { p.standardOutput = h; p.standardError = h }
