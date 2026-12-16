@@ -31,7 +31,7 @@
 
 - 依照 [ACP 工具核准協議](https://agentclientprotocol.com/protocol/v1/tool-calls)，每次只選用 CLI 提供的 `allow_once` 或 `reject_once`。沒有單次拒絕選項時回覆取消。「這次都允許」只讓 AgentRoom 對同輪後續符合條件的 `run_command`、`write_file`、`edit_file` 逐筆傳送單次允許，永遠不選永久授權。
 - 續接優先使用 `session/resume`。若 CLI 只支援載入或缺少續接快照，改用 [`session/load`](https://agentclientprotocol.com/protocol/v1/session-setup)。確認對話不存在時才由 AgentRoom 以聊天室歷史重建。ACP 啟動或模式設定失敗時會停止。
-- 多人分析、獨立 worktree 與 SSH 保留既有執行方式。SSH 的 Antigravity 單人對話與交接仍可直接執行指令。自訂或舊版 CLI 的能力提示列在 D5，並行及遠端核准分別列在 D6 和 D8。
+- D4 當時保留多人分析、獨立 worktree 與 SSH 的既有執行方式。SSH 單人對話與交接已在 [D8.3](D8-acceptance.zh-TW.md) 接入 ACP。自訂或舊版 CLI 的能力提示列在 D5，並行及遠端核准分別列在 D6 和 D8。
 
 ## 重跑測試
 

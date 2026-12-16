@@ -32,12 +32,9 @@ def status(binary, env):
     return {"state": "ok", "model_list": models[:40]}
 
 
-def permission_flags(analysis, worktree, allow):
+def permission_flags(analysis, worktree):
     if not analysis and not worktree:
-        flags = ["--mode", "accept-edits", "--dangerously-skip-permissions"]
-        if allow:
-            flags += ["--settings", json.dumps({"permissions": {"allow": allow}})]
-        return flags
+        raise ValueError("Antigravity single-agent turns require ACP")
 
     denied = ["command(*)", "mcp(*)", "download_url(*)", "execute_url(*)"]
     if worktree:

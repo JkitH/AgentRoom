@@ -379,7 +379,7 @@ function approvalHTML(a) {
   const until = codex && a.scope ? `<div>有效期限 · ${esc(scope[a.scope] || a.scope)}</div>` : "";
   const where = `<div class="approval-cwd"><span>執行位置</span><code>${esc(!a.remote_target && (codex || hermes || acp || launch) && input.cwd || a.cwd)}</code></div>` +
     (a.remote_target && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>工具目錄</span><code>${esc(input.cwd)}</code></div>` : "") +
-    ((hermes || acp) && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.cwd)}</code></div>` : "");
+    (!a.remote_target && (hermes || acp) && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.cwd)}</code></div>` : "");
   return `<section class="approval" tabindex="-1" data-approval="${esc(a.approval_id)}" data-run="${esc(a.run_id)}" aria-label="等你決定：${op}">
     <h3>${a.remote_target ? "SSH · " : ""}<span class="no-i18n">${esc(hermes ? a.instance_name || aname("hermes") : aname(a.agent))}</span> ${approvalAsks[a.operation_type] || approvalAsks.tool}，可以嗎？</h3>
     ${launch ? "" : context}
@@ -391,7 +391,7 @@ function approvalHTML(a) {
     ${a.remote_target ? '<p class="approval-scope">操作可能直接修改遠端專案。</p>'
       : launch ? `<p class="approval-scope">${launch.hint}</p>` : mayChangeFiles.includes(a.operation_type) ? '<p class="approval-scope">會在這台電腦上執行，可能新增或修改檔案。</p>' : ""}
     <pre class="approval-preview">${esc(more ? preview.split("\n").slice(0, 3).join("\n").slice(0, 180) + "…" : primary)}</pre>
-    ${(hermes || acp && a.description !== preview || a.remote_target && !codex && a.description !== a.tool_name) && a.description ? `<div class="approval-why">它說明的原因 <code>${esc(a.description)}</code></div>` : ""}
+    ${(hermes || acp && a.description !== preview || a.remote_target && !codex && !acp && a.description !== a.tool_name) && a.description ? `<div class="approval-why">它說明的原因 <code>${esc(a.description)}</code></div>` : ""}
     ${codex && input.reason ? `<div class="approval-why">它說明的原因 <code>${esc(input.reason)}</code></div>` : ""}
     ${files}${access}
     ${launch ? `<details><summary>詳細資訊</summary>${context}${base}${until}${where}${detail}</details>`
@@ -813,8 +813,9 @@ function approvalNotice(info, {agent, name, detail, policy} = {}) {
   if (info.mode === "ssh_interactive" || info.mode === "ssh_unavailable") {
     name = [name, info.target].filter(Boolean).join(" · ");
     label = interactive ? "SSH · 遠端逐筆核准" : "SSH · 無法核准";
-    explanation = interactive ? "CLI 要求核准時才會顯示卡片。交接後會重新詢問。"
-      : "請檢查遠端夥伴的登入狀態並重新配對更新門衛。";
+    if (!interactive) explanation = "請檢查遠端夥伴的登入狀態並重新配對更新門衛。";
+    else if (agent === "gemini") explanation = "只有 Antigravity 詢問時才顯示卡片，已允許的操作可能直接改檔。";
+    else explanation = "CLI 要求核准時才會顯示卡片。交接後會重新詢問。";
   } else if (interactive) {
     label = policy ? "人工核准" : "需要你同意時會先問你";
     explanation = policy ? "需要你同意時會先問你。只有 CLI 要求核准時才會顯示卡片。" : "對話裡會出現卡片，按了同意才會繼續。";

@@ -1,5 +1,6 @@
 """The real restricted gate and installer, with a disposable home and SSH transport."""
 from concurrent.futures import ThreadPoolExecutor
+import base64
 import json
 import os
 from pathlib import Path
@@ -51,6 +52,28 @@ class ProtocolTests(unittest.TestCase):
             os.write(self.writer, frame % ssh_protocol.VERSION)
             with self.assertRaises(ssh_protocol.ProtocolError):
                 self.link.poll()
+
+    def test_acp_rejects_changed_session_duplicate_tools_and_wider_grants(self):
+        inbox = RunApprovals("project", "run", "gemini", "gemini", "/workspace",
+                             ("deny", "allow_once", "allow_run"), lambda *_: None)
+        ids = dict(sessionId="s", toolCallId="tool1", requestId=1)
+        tool = dict(name="run_command", kind="execute", rawInput=dict(CommandLine="pwd"))
+        frame = dict(key="k", tool=tool, native=ids, in_project=True, allow_once=True)
+        req, seen = {"session": "s", "cwd": "/workspace"}, {}
+        ssh_approvals.acp_request(inbox, frame, req, seen)
+        for change in (dict(native=dict(ids, requestId=2)), dict(native=dict(ids, toolCallId="new")),
+                       dict(native=dict(ids, requestId=2, toolCallId="new", sessionId="another")),
+                       dict(decisions=["allow_run"]), dict(allow_once=1), dict(tool=dict(tool, status="completed"))):
+            bad = dict(frame, native=dict(ids, requestId=2, toolCallId="new"))
+            bad.update(change)
+            with self.assertRaises(ssh_protocol.ProtocolError):
+                ssh_approvals.acp_request(inbox, bad, req, seen.copy())
+        self.assertEqual(len(inbox.records), 1)
+        for path, inside in [("/elsewhere/file", True), ("/workspace/../other", True),
+                             ("/workspace/symlink", False)]:
+            write = dict(name="write_file", kind="edit", rawInput=dict(Path=path, Content="demo"))
+            aid, _ = ssh_approvals.acp_request(inbox, dict(frame, tool=write, in_project=inside), req, {})
+            self.assertNotIn("allow_run", inbox.records[aid]["supported_decisions"])
 
     def test_codex_rejects_mismatched_and_broadened_native_offers(self):
         inbox = RunApprovals("project", "run", "codex", "codex", "/workspace",
@@ -119,6 +142,161 @@ class RemoteService(locations.ProjectService):
             self.api(url, body)
         self.assertIn(exc.exception.code, codes)
         return json.load(exc.exception)["error"]
+
+
+class RemoteAntigravity(RemoteService):
+    def setUp(self):
+        super().setUp()
+        self.acp = self.api("agents?pid=" + self.pid)["agents"]["gemini"]["approval"]
+        self.assertEqual(self.acp["mode"], "ssh_interactive", self.acp)
+        self.assertEqual(self.acp["protocol"], "Antigravity ACP")
+        self.send = dict(self.body, agent="gemini", expected_recipient="gemini",
+                         expected_remote_revision=self.acp["remote_revision"])
+
+    def start_acp(self, mode):
+        (self.mini / "d4-mode").write_text(mode)
+        self.api(self.base + "send", self.send)
+
+    def test_grant_is_limited_to_same_project_and_turn(self):
+        self.start_acp("remote-grant")
+        card, = self.cards()
+        self.assertEqual(card["remote_target"], self.target)
+        self.assertEqual(card["remote_binding"], self.info["capability"]["binding"])
+        self.assertEqual(card["tool_input"]["cwd"], str(self.mini))
+        self.assertEqual(card["native"]["requestId"], 0)
+        self.decide(card, "allow_run")
+        other, = self.cards()
+        self.assertEqual(other["operation_type"], "tool")
+        self.assertEqual(other["supported_decisions"], ["deny", "allow_once"])
+        self.decide(other, "deny")
+        msg = self.wait_done(self.pid)
+        self.assertNotIn("error", msg)
+        self.assertEqual([a["decision"] for a in msg["approvals"]], ["allow_run", "allow_run", "deny"])
+        self.assertNotIn("private patch", json.dumps(msg))
+        self.assertEqual(msg["text"], "All done")
+        self.start_acp("deny")
+        card, = self.cards()
+        self.assertEqual(card["tool_input"]["cwd"], str(self.mini / "sub"))
+        self.assertNotIn("allow_run", card["supported_decisions"])
+        self.decide(card, "deny")
+        msg = self.wait_done(self.pid)
+        self.assertEqual(msg["text"], "已拒絕操作。")
+        self.assertEqual(msg["approvals"][0]["tool_outcome"], "declined")
+        calls = [json.loads(line) for line in (self.mini / "d4-calls").read_text().splitlines()]
+        self.assertEqual([p["modeId"] for m, p in calls if m == "session/set_mode"], ["default"] * 2)
+        self.assertIn("session/resume", dict(calls))
+
+    def test_concurrent_edit_and_command_then_withdraw(self):
+        self.start_acp("concurrent")
+        edit, cmd = self.cards(2)
+        self.assertEqual(edit["tool_input"]["old_string"], "demo")
+        self.assertEqual(edit["tool_input"]["new_string"], "done")
+        self.assertEqual(cmd["tool_input"]["command"], "pwd")
+        self.decide(cmd, "allow_once")
+        # Verify out-of-order delivery before sending the other decision.
+        for _ in range(120):
+            if (self.mini / "d4-results").exists():
+                break
+            time.sleep(.025)
+        else:
+            self.fail("The command was blocked by the pending edit")
+        self.decide(edit, "deny")
+        msg = self.wait_done(self.pid)
+        self.assertNotIn("error", msg)
+        self.assertEqual([a["tool_outcome"] for a in msg["approvals"]], ["declined", "completed"])
+        self.start_acp("revised")
+        msg = self.wait_done(self.pid)
+        self.assertEqual(msg["approvals"][0]["status"], "cancelled")
+        self.refused(self.route(msg["approvals"][0]), {"decision": "allow_once"}, (404, 409))
+
+    def test_no_persistent_grant_stop_and_stale_card(self):
+        self.start_acp("persistent")
+        card, = self.cards()
+        self.assertEqual(card["supported_decisions"], ["deny"])
+        self.refused(self.route(card), {"decision": "allow_once"}, (400, 409))
+        self.decide(card, "deny")
+        self.assertNotIn("error", self.wait_done(self.pid))
+        self.start_acp("stop")
+        card, = self.cards()
+        self.api(self.base + "stop", {"run_id": card["run_id"]})
+        self.assertTrue(self.wait_done(self.pid)["stopped"])
+        self.refused(self.route(card), {"decision": "deny"}, (404, 409))
+        for _ in range(60):
+            if (self.mini / "cancel-received").exists():
+                break
+            time.sleep(.05)
+        self.assertTrue((self.mini / "cancel-received").exists())
+
+    def test_agent_or_cli_mismatch_never_runs_legacy_chat(self):
+        legacy = dict(agent="gemini", cwd=str(self.mini), model="", session="", run_id="a" * 16)
+        verb = "run " + base64.urlsafe_b64encode(json.dumps(legacy).encode()).decode()
+        result = subprocess.run([self.ssh, verb], input="old client", text=True, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires an updated AgentRoom client", result.stderr)
+        self.assertFalse(self.peer.with_name("agy.turn-args").exists())
+        self.refused(self.base + "send", {"agent": "gemini", "text": "old"})
+        self.refused(self.base + "send", dict(self.send, expected_remote_revision=self.info["remote_revision"]))
+        agy = self.peer.with_name("agy")
+        agy.write_text('#!/bin/sh\nif [ "$1" = models ]; then echo test; else echo invalid; fi\n')
+        self.assertIn("重新配對", self.refused(self.base + "send", self.send))
+        agents = self.api("agents/refresh?pid=" + self.pid, {})["agents"]
+        self.assertEqual(agents["gemini"]["approval"]["mode"], "ssh_unavailable")
+        self.assertEqual(agents["codex"]["approval"]["mode"], "ssh_interactive")
+        self.assertEqual(self.api(self.base + "messages")["messages"], [])
+        self.assertFalse((self.mini / "d4-calls").exists())
+
+    def test_mode_change_fails_before_prompt(self):
+        self.start_acp("setup-mode")
+        self.assertIn("error", self.wait_done(self.pid))
+        self.assertNotIn("session/prompt", (self.mini / "d4-calls").read_text())
+
+    def test_handoff_requires_an_independent_acp_decision(self):
+        shutil.copyfile(self.cli, self.peer)
+        self.api("settings", {"general": {"handoff_limit": 1}})
+        (self.mini / "d4-mode").write_text("remote-deny")
+        self.api(self.base + "send", dict(self.body, text="RELAY_TEST SSH_APPROVAL_CHAIN"))
+        first, = self.cards()
+        self.decide(first, "allow_run")
+        second, = self.cards()
+        self.assertEqual(second["agent"], "gemini")
+        self.assertIn("allow_run", second["supported_decisions"])
+        self.assertEqual(second["handoff_from"], "Claude")
+        self.assertEqual(second["remote_binding"], first["remote_binding"])
+        self.assertEqual(second["request_id"], first["request_id"])
+        self.assertNotEqual(second["run_id"], first["run_id"])
+        self.refused(self.route(first), {"decision": "allow_once"}, (404, 409))
+        self.decide(second, "deny")
+        self.assertEqual(self.wait_done(self.pid)["approvals"][0]["status"], "denied")
+
+    def test_acp_can_relay_to_codex_on_the_same_pairing(self):
+        shutil.copyfile(self.cli, self.peer)
+        self.api(self.base + "send", dict(self.body, text="RELAY_TEST"))
+        last = self.wait_done(self.pid)
+        turns = self.api(self.base + "messages")["messages"][1:]
+        self.assertEqual([m["agent"] for m in turns], ["claude", "gemini", "codex", "claude"])
+        self.assertEqual(len({m["request_id"] for m in turns}), 1)
+        self.assertEqual(len({m["run_id"] for m in turns}), 4)
+        self.assertFalse(any(m.get("error") for m in turns))
+        self.assertTrue(last["limit_reached"])
+
+    def test_old_gate_without_acp_preserves_other_agents(self):
+        (self.gate / "antigravity_acp.py").unlink()
+        self.refused(self.base + "send", self.send)
+        agents = self.api("agents/refresh?pid=" + self.pid, {})["agents"]
+        self.assertEqual(agents["gemini"]["approval"]["mode"], "ssh_unavailable")
+        for agent in ("claude", "codex"):
+            self.assertEqual(agents[agent]["approval"]["mode"], "ssh_interactive")
+        self.assertFalse(self.api(self.base + "messages")["messages"])
+
+    def test_missing_session_starts_fresh_without_replaying_history(self):
+        self.start_acp("load")
+        self.assertEqual(self.wait_done(self.pid)["text"], "continued")
+        self.start_acp("gone")
+        self.assertEqual(self.wait_done(self.pid)["text"], "continued")
+        methods = [json.loads(l)[0] for l in (self.mini / "d4-calls").read_text().splitlines()]
+        self.assertEqual(methods.count("session/prompt"), 2)
+        self.assertEqual(methods.count("session/new"), 2)
+        self.assertIn("session/load", methods)
 
 
 class RemoteCodex(RemoteService):
@@ -226,6 +404,8 @@ class RemoteCodex(RemoteService):
 
     def test_handoff_to_unsupported_agent_is_blocked(self):
         shutil.copyfile(self.cli, self.peer)
+        self.peer.with_name("agy").unlink()
+        self.refresh()
         self.api(self.base + "send", dict(self.body, text="RELAY_TEST"))
         self.assertIn("SSH 交接僅支援", self.wait_done(self.pid)["error"])
         self.assertEqual(len(self.api(self.base + "messages")["messages"]), 2)

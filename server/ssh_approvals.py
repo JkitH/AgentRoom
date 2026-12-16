@@ -2,11 +2,13 @@
 import hashlib
 import json
 import os
+from pathlib import PurePosixPath
 import re
 import signal
 import subprocess
 import time
 
+import antigravity_acp
 import claude_stdio
 import codex_stdio
 from ssh_protocol import Link, VERSION, require
@@ -63,6 +65,30 @@ def codex_request(inbox, body, req, requests, withdrawn):
                          native=ids, require_confirmation=body["revised"])
 
 
+def acp_request(inbox, body, req, requests):
+    """Rebuild the preview and single-use choices on the laptop, scoped to this ACP session."""
+    require(set(body) == {"key", "tool", "native", "allow_once", "in_project"}
+            and type(body["allow_once"]) is bool and type(body["in_project"]) is bool)
+    tool, ids = body["tool"], body["native"]
+    require(isinstance(tool, dict) and set(tool).issubset(antigravity_acp.TOOL_FIELDS)
+            and isinstance(ids, dict) and set(ids) == {"requestId", "sessionId", "toolCallId"})
+    rid, sid, tid = ids["requestId"], ids["sessionId"], ids["toolCallId"]
+    require((type(rid) is int or antigravity_acp.identifier(rid)) and rid not in requests
+            and antigravity_acp.identifier(sid) and antigravity_acp.identifier(tid)
+            and (not req["session"] or req["session"] == sid)
+            and all(old["sessionId"] == sid and old["toolCallId"] != tid for old in requests.values()))
+    op, fields, choices = antigravity_acp.approval(tool, body["allow_once"])
+    cwd = req["cwd"]
+    if "allow_run" in choices:
+        path = PurePosixPath(fields.get("file_path", cwd))
+        if (not body["in_project"] or fields.get("cwd", cwd) != cwd
+                or ".." in path.parts or not path.is_relative_to(cwd)):
+            choices.remove("allow_run")
+    requests[rid] = ids
+    return inbox.request(tool.get("name") or "ACP", op, fields, tool.get("title") or "",
+                         decisions=choices, native=ids)
+
+
 def request(inbox, body):
     name, op, args = body.get("name"), body.get("operation"), body.get("args")
     require(set(body) == {"key", "name", "operation", "args", "description"}
@@ -79,7 +105,8 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
     ready = result = False
     waiting, seen, sent = {}, set(), set()
     delivered, requests, withdrawn = {}, {}, set()
-    codex = req["agent"] == "codex"
+    codex, acp = req["agent"] == "codex", req["agent"] == "gemini"
+    rpc = "codex" if codex else "acp" if acp else None
     while not stopped():
         if deadline and time.monotonic() >= deadline:
             raise TimeoutError
@@ -103,27 +130,34 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                 acc.error = "SSH 核准等待逾時，舊請求已失效。請先核對遠端檔案。"
                 return
             require(not result)
-            if codex and kind == "codex_text":
+            if acp and kind == "error" and body == {"reason": "acp_session_missing"}:
+                require(req["session"] and not requests and not acc.activity)
+                acc.error = "Antigravity session not found"
+                return
+            if rpc and kind == rpc + "_text":
                 require(set(body) == {"delta", "separate"} and isinstance(body["delta"], str)
                         and type(body["separate"]) is bool)
                 acc.need_sep = body["separate"]
                 acc.text_delta(body["delta"])
                 deadline = None
-            elif codex and kind == "codex_tool":
+            elif rpc and kind == rpc + "_tool":
                 require(set(body) == {"name", "error"} and isinstance(body["name"], str)
                         and type(body["error"]) is bool)
                 acc.tool(body["name"], error=body["error"])
                 deadline = None
-            elif codex and kind == "codex_done":
+            elif rpc and kind == rpc + "_done":
+                session_key = "sessionId" if acp else "threadId"
                 require(not waiting and set(body) == {"thread", "model", "answer"}
                         and codex_stdio.identifier(body["thread"]) and isinstance(body["answer"], str)
                         and (body["model"] is None or isinstance(body["model"], str))
                         and (not req["session"] or req["session"] == body["thread"])
-                        and all(ids["threadId"] == body["thread"] for ids in requests.values()))
+                        and all(ids[session_key] == body["thread"] for ids in requests.values()))
                 acc.session_id, acc.model, acc.handoff_text = body["thread"], body["model"], body["answer"]
+                if acp and not acc.text and any(a["status"] == "denied" for a in inbox.records.values()):
+                    acc.final = "已拒絕操作。"
                 result = acc.completed = True
                 deadline = time.monotonic() + limit
-            elif not codex and kind == "output":
+            elif not rpc and kind == "output":
                 event = body.get("event")
                 require(set(body) == {"event"} and isinstance(event, dict)
                         and not str(event.get("type")).startswith("control_"))
@@ -145,8 +179,12 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                         seen.add(key)
                         acc.activity = True
                         deadline = None
-                        waiting[key] = (codex_request(inbox, body, req, requests, withdrawn)
-                                        if codex else request(inbox, body))
+                        if acp:
+                            waiting[key] = acp_request(inbox, body, req, requests)
+                        elif codex:
+                            waiting[key] = codex_request(inbox, body, req, requests, withdrawn)
+                        else:
+                            waiting[key] = request(inbox, body)
                     elif kind in ("cancel", "delivered"):
                         require(set(body) == {"key"} and key in waiting)
                         aid, _ = waiting.pop(key)

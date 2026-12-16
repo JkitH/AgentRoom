@@ -1,4 +1,4 @@
-"""Nonblocking JSONL transport for local duplex approval protocols."""
+"""Nonblocking JSONL transport for duplex approval protocols."""
 from collections import deque
 import json
 import os
@@ -17,6 +17,52 @@ class ProtocolError(ValueError):
 def require(ok, message):
     if not ok:
         raise ProtocolError(message)
+
+
+def probe(argv, env, frame):
+    """Return the matching initialize result without opening a session or sending a prompt."""
+    try:
+        proc = subprocess.Popen(argv, env=env, cwd=env.get("HOME"), start_new_session=True,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    # Closing stdin with the initial request can make the CLI exit before replying.
+    try:
+        proc.stdin.write((json.dumps(frame) + "\n").encode())
+        proc.stdin.flush()
+        deadline = time.monotonic() + 8
+        buf = bytearray()
+        while len(buf) < 1024 * 1024:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
+                break
+            data = os.read(proc.stdout.fileno(), 65536)
+            if not data:
+                break
+            buf.extend(data)
+            while b"\n" in buf:
+                line, _, buf = buf.partition(b"\n")
+                reply = json.loads(line)
+                if (isinstance(reply, dict) and type(reply.get("id")) is type(frame["id"])
+                        and reply["id"] == frame["id"]):
+                    if ("error" in reply or "method" in reply or not isinstance(reply.get("result"), dict)
+                            or ("jsonrpc" in frame and reply.get("jsonrpc") != frame["jsonrpc"])):
+                        return None
+                    return reply["result"]
+    except (OSError, ValueError, RecursionError):
+        pass
+    finally:
+        proc.stdout.close()
+        try:
+            proc.stdin.close()
+            proc.wait(timeout=1)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+    return None
 
 
 class Channel:

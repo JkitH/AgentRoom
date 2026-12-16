@@ -21,7 +21,7 @@ mkdir -p $BASE/scratch $BASE/runs
 # Invalidate old interactive channels before replacing any of their dependencies.
 rm -f "$BASE/approval-id"
 install -m 400 "$HERE/interactive.py" "$BASE/interactive.py"
-for module in ssh_protocol claude_stdio codex_stdio rpc_stdio stream_io; do
+for module in ssh_protocol antigravity_acp claude_stdio codex_stdio rpc_stdio stream_io; do
     install -m 400 "$HERE/../server/$module.py" "$BASE/$module.py"
 done
 # install (not cp) replaces the read-only copies when this is run again to update the gate

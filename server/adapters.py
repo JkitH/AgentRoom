@@ -231,7 +231,7 @@ def gemini_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     if not cfg.get("analysis") and not cfg.get("worktree"):
         return [cfg.get("bin") or "agy", "acp", "--stdio"], ""
     argv = [cfg.get("bin") or "agy", "--output-format", "stream-json"]
-    argv += antigravity_cli.permission_flags(cfg.get("analysis"), cfg.get("worktree"), [])
+    argv += antigravity_cli.permission_flags(cfg.get("analysis"), cfg.get("worktree"))
     if not re.search(r"-(low|medium|high|xhigh|max)$", cfg.get("model") or ""):
         argv += ["--effort", cfg.get("effort") or DEFAULT_EFFORT]  # a model like gemini-4-x-high already says it
     if cfg.get("model"):
