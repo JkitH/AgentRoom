@@ -968,6 +968,8 @@ code.pvlink:hover { color: var(--ink); }
   .fresh .many .pill .hold { width: 46px; }
   .fresh .pill .nm { font-size: 13px; }
   .fresh :is(.bench, .wide) .how { bottom: auto; top: calc(100% + 84px); right: 50%; transform: translateX(50%); height: 44px; }
+  /* The SSH description can wrap to several lines below the input. */
+  .fresh #composer:has(#approvalHint [data-mode^="ssh_"]) .how { top: auto; bottom: calc(100% + 6px); }
   .fresh #ideas { flex-direction: column; align-items: center; margin-top: 78px; }
   .fresh #composer { padding-bottom: 24px; }
   .hello { font-size: 25px; }

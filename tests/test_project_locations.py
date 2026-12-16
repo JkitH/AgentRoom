@@ -76,7 +76,16 @@ if sys.argv[1:] == ["app-server"]:
             raise AssertionError(method)
         emit({"id":req["id"], "result":result})
 elif "--tools" in sys.argv:
-    prompt = sys.stdin.read()
+    if "--input-format" in sys.argv:
+        for op, state in [("initialize", None), ("mcp_status", "pending"), ("mcp_status", "connected")]:
+            req = json.loads(sys.stdin.readline())
+            assert req["request"]["subtype"] == op
+            server = {"name":"worktree", "status":state, "tools":[{"name":"edit_file"}]}
+            emit({"type":"control_response", "response":{"subtype":"success","request_id":req["request_id"],
+                  "response":{"mcpServers":[server]} if state else {}}})
+        prompt = json.loads(sys.stdin.readline())["message"]["content"]
+    else:
+        prompt = sys.stdin.read()
     if "WORKTREE_TEST" in prompt:
         tool = json.loads(sys.argv[sys.argv.index("--mcp-config")+1])["mcpServers"]["worktree"]
         rpc = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"edit_file","arguments":{"path":"claude.txt","content":"claude"}}}
@@ -516,10 +525,11 @@ else:
         for host, folder in [("local", self.project), ("host", self.mini)]:
             pid = self.api("projects", {"host": host, "path": str(folder)})["project"]["id"]
             base = f"projects/{pid}/"
-            self.api(f"agents/refresh?pid={pid}", {})
+            catalog = self.api(f"agents/refresh?pid={pid}", {})
             for target, survivor in [("claude", "codex"), ("codex", "claude")]:
                 with self.subTest(host=host, target=target):
-                    sent = self.api(base + "send", {"agents": ["claude", "codex"], "text": "ANALYSIS_TEST"})
+                    sent = self.api(base + "send", {"agents": ["claude", "codex"], "text": "ANALYSIS_TEST",
+                                                    "expected_remote_revision": catalog["group_revision"]})
                     request_id = sent["message"]["id"]
                     for _ in range(150):
                         live = self.api(base + "messages")["runs"]
@@ -642,7 +652,8 @@ else:
             self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
         self.api(f"projects/{host}/repository", {})
         self.api(f"projects/{host}/send", {"mode": "worktree", "agents": there["operations"]["worktree"],
-                                           "text": "WORKTREE_TEST"})
+                                           "text": "WORKTREE_TEST", "expected_remote_revision": there["group_revision"]})
+        self.allow_writers(host, there["operations"]["worktree"])
         self.wait_done(host)
         history = self.api(f"projects/{host}/messages")["messages"]
         self.assertEqual(len(history), 5)
@@ -650,7 +661,8 @@ else:
             self.assertEqual(reply["review"]["files"], [{"status": "A", "path": reply["agent"] + ".txt"}])
         (self.mini / "release").touch()
         (self.mini / "analysis-input.txt").write_text("read me")
-        self.api(f"projects/{host}/send", {"agents": ["gemini", "hermes"], "text": "ANALYSIS_TEST READCHECK"})
+        self.api(f"projects/{host}/send", {"agents": ["gemini", "hermes"], "text": "ANALYSIS_TEST READCHECK",
+                                          "expected_remote_revision": there["group_revision"]})
         self.wait_done(host)
         history = self.api(f"projects/{host}/messages")["messages"]
         self.assertEqual(next(m["text"] for m in history[-2:] if m["agent"] == "hermes"), "Hermes read the project")
@@ -660,15 +672,18 @@ else:
         self.assertIn("codex", old_gate["analysis"])
         self.assertNotIn("hermes", old_gate["analysis"])
         with self.assertRaises(urllib.error.HTTPError) as err:
-            self.api(f"projects/{host}/send", {"agents": ["gemini", "hermes"], "text": "old analysis gate"})
+            self.api(f"projects/{host}/send", {"agents": ["gemini", "hermes"], "text": "old analysis gate",
+                                               "expected_remote_revision": there["group_revision"]})
         self.assertIn("遠端門衛", json.load(err.exception)["error"])
         self.assertNotIn("codex", old_gate["worktree"])
         self.assertNotIn("hermes", old_gate["worktree"])
         with self.assertRaises(urllib.error.HTTPError) as err:
-            self.api(f"projects/{host}/send", {"mode": "worktree", "agents": ["gemini", "hermes"], "text": "old gate"})
+            self.api(f"projects/{host}/send", {"mode": "worktree", "agents": ["gemini", "hermes"], "text": "old gate",
+                                               "expected_remote_revision": there["group_revision"]})
         self.assertIn("遠端門衛", json.load(err.exception)["error"])
         with self.assertRaises(urllib.error.HTTPError) as err:
-            self.api(f"projects/{host}/send", {"mode": "worktree", "agents": ["claude", "codex"], "text": "old gate"})
+            self.api(f"projects/{host}/send", {"mode": "worktree", "agents": ["claude", "codex"], "text": "old gate",
+                                               "expected_remote_revision": there["group_revision"]})
         self.assertIn("遠端門衛", json.load(err.exception)["error"])
         self.assertEqual(self.api(f"projects/{host}/messages")["messages"], history)
 
@@ -770,14 +785,14 @@ else:
                 (folder / "base.txt").write_text("base")
                 pid = self.api("projects", {"host": host, "path": str(folder)})["project"]["id"]
                 base = f"projects/{pid}/"
-                self.api(f"agents/refresh?pid={pid}", {})
+                catalog = self.api(f"agents/refresh?pid={pid}", {})
                 self.assertFalse(self.api(base + "repository")["committed"])
                 self.assertTrue(self.api(base + "repository", {})["committed"])
                 initial = subprocess.check_output(["git", "-C", str(folder), "rev-parse", "HEAD"], text=True).strip()
-                sent = self.api(base + "send", {"mode": "worktree", "agents": ["claude", "hermes", "gemini", "codex"], "text": "WORKTREE_TEST"})
+                sent = self.api(base + "send", {"mode": "worktree", "agents": ["claude", "hermes", "gemini", "codex"],
+                                                "text": "WORKTREE_TEST", "expected_remote_revision": catalog["group_revision"]})
                 ids = sent["message"]["worktrees"]
-                if host == "local":
-                    self.allow_writers(pid, ids)
+                self.allow_writers(pid, ids)
                 self.wait_done(pid)
                 self.assertFalse((folder / "claude.txt").exists())
                 self.assertFalse((folder / "codex.txt").exists())

@@ -89,6 +89,8 @@ Claude、Codex、Antigravity 和已綁定的 Hermes 都能接手工作。每則�
 
 回到筆電選取 Mac mini 上的資料夾，就能讓 agent 在 mini 上執行並修改檔案。只有筆電需要開著 AgentRoom.app。若 Mac mini 先前已經配對，請在遠端資料夾選擇器按「重新配對」更新門衛。門衛或 CLI 不支援核准時，系統會保留草稿並暫停送出該位夥伴的單人任務（Claude Code、Codex、Antigravity 或 Hermes）。
 
+**SSH · 多人工作**請先重新配對更新門衛。唯讀分析可直接開始。改檔前，核對每位寫入者的執行帳號、遠端目錄、任務及起始版本，再分別允許或拒絕。允許後只適用於該位夥伴這一輪，保留原有工具限制，過程中不再逐筆詢問。獨立副本由你審查合併，修正衝突需另行核准。沒有 Git 提交時，指定的寫入者會直接修改原檔。
+
 **SSH · 遠端逐筆核准**適用於 Claude Code、Codex、Antigravity 和 Hermes 的單人對話與交接。既有主機請重新配對，安裝含 ACP 和 Hermes TUI gateway 模組的 v2 門衛。請先核對 SSH 目標、執行帳號、遠端目錄和工具參數。交接與交回驗收時各自重新核准。「這次都允許」不涵蓋 Claude 的 MCP 工具、Codex 的指定網路連線與額外權限，以及 Antigravity 無法辨識的工具。CLI 已允許的操作可能直接改檔。使用 Hermes 時，請核對 Profile、暱稱和工作目錄。舊專案若沒有同步路徑，Hermes 會在遠端暫存目錄工作。SSH 不沿用本機自動放行。連線中斷時，請先檢查遠端檔案再決定是否重送。[SSH 隔離測試與待驗收項目](docs/D8-acceptance.zh-TW.md)
 
 ## 管理 agent

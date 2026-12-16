@@ -63,6 +63,20 @@ class InboxTests(unittest.TestCase):
         self.assertTrue(native["interactive"])
         self.assertIn("allow_once", native["decisions"])
 
+    def test_ssh_group_limits(self):
+        opts = dict(remote=True, parallel=True, ssh_group=True)
+        for agent in ("claude", "codex", "hermes", "gemini"):
+            reader = approval_capabilities(agent, **opts)
+            self.assertEqual(reader["group"], "analysis")
+            self.assertFalse(reader["decisions"])
+            writer = approval_capabilities(agent, writer="worktree", **opts)
+            self.assertTrue(writer["remote"])
+            self.assertFalse(writer["interactive"])
+            self.assertEqual(writer["decisions"], ("deny", "allow_run"))
+            direct = approval_capabilities(agent, writer="direct", **opts)
+            self.assertEqual(direct["enabled"], agent in ("claude", "codex"))
+        self.assertFalse(approval_capabilities("custom", writer="worktree", **opts)["enabled"])
+
     def test_withdrawn_grants_preserve_independent_requests(self):
         events = []
         box = RunApprovals("p", "r", "other", "instance", "/work", ["deny", "allow_run"],

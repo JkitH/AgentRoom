@@ -27,6 +27,7 @@ let AG = {
 let allAgents = AG;
 let agentOrder = ORDER;
 let operations = {};
+let groupRevision = null;
 let customAgentErrors = [];
 let localHermes = [];
 let unboundHermes = {};
@@ -383,21 +384,26 @@ function approvalHTML(a) {
     (!a.remote_target && (hermes || acp) && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.cwd)}</code></div>` : "");
   return `<section class="approval" tabindex="-1" data-approval="${esc(a.approval_id)}" data-run="${esc(a.run_id)}" aria-label="等你決定：${op}">
     <h3>${a.remote_target ? "SSH · " : ""}<span class="no-i18n">${esc(hermes ? a.instance_name || aname("hermes") : aname(a.agent))}</span> ${approvalAsks[a.operation_type] || approvalAsks.tool}，可以嗎？</h3>
-    ${launch ? "" : context}
+    ${launch && !a.remote_target ? "" : context}
     ${a.remote_target ? `<div class="approval-cwd"><span>SSH</span><code>${esc(a.remote_target)}</code></div>
       <div class="approval-cwd"><span>執行帳號</span><code>${esc(a.remote_account)}</code></div>
       <details><summary>配對識別</summary><pre>${esc(a.remote_binding)}</pre></details>
       ${a.local_project ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.local_project)}</code></div>` : ""}
       <div class="approval-cwd"><span>${a.scratch ? "遠端暫存目錄" : "遠端專案"}</span><code>${esc(a.project_root)}</code></div>` : ""}
     ${a.handoff_from ? `<div class="approval-route">交接 #${esc(a.hops)} · ${esc(handoffPhase[a.phase])} · <span class="no-i18n">${esc(a.handoff_from)} → ${esc(who)}</span></div>` : ""}
-    ${a.scratch ? '<p class="approval-scope">本機專案未同步。指令會在遠端暫存目錄執行，可能修改遠端檔案。</p>'
+    ${a.remote_target && launch ? base + where : ""}
+    ${launch && typeof input.source_commit === "string" ? `<div class="approval-cwd"><span>衝突修正</span><code>${esc(input.source_commit.slice(0, 10))}</code></div>` : ""}
+    ${a.remote_target && launch ? `<p class="approval-scope">${a.operation_type === "direct"
+      ? "會直接修改遠端原專案。只允許這位夥伴本輪改檔，過程中不再逐筆詢問。"
+      : "只允許這位夥伴本輪修改遠端副本，過程中不再逐筆詢問。合併由你決定。"}</p>`
+      : a.scratch ? '<p class="approval-scope">本機專案未同步。指令會在遠端暫存目錄執行，可能修改遠端檔案。</p>'
       : a.remote_target ? '<p class="approval-scope">操作可能直接修改遠端專案。</p>'
       : launch ? `<p class="approval-scope">${launch.hint}</p>` : mayChangeFiles.includes(a.operation_type) ? '<p class="approval-scope">會在這台電腦上執行，可能新增或修改檔案。</p>' : ""}
     <pre class="approval-preview">${esc(more ? preview.split("\n").slice(0, 3).join("\n").slice(0, 180) + "…" : primary)}</pre>
     ${(hermes || acp && a.description !== preview || a.remote_target && !codex && !acp && a.description !== a.tool_name) && a.description ? `<div class="approval-why">它說明的原因 <code>${esc(a.description)}</code></div>` : ""}
     ${codex && input.reason ? `<div class="approval-why">它說明的原因 <code>${esc(input.reason)}</code></div>` : ""}
     ${files}${access}
-    ${launch ? `<details><summary>詳細資訊</summary>${context}${base}${until}${where}${detail}</details>`
+    ${launch ? `<details><summary>詳細資訊</summary>${a.remote_target ? "" : context + base + where}${until}${detail}</details>`
       : until + (detail ? `<details><summary>看完整內容</summary>${detail}</details>` : "") + where}
     <div class="approval-actions">${choices.map(([k,label]) => `<button type="button" class="btn" data-decision="${k}">${launch && k === "allow_run" ? launch.allow : label}</button>`).join("")}</div>
     ${!launch && a.supported_decisions.includes("allow_run") ? '<small class="approval-hint">「這次都允許」只到這次做完為止，下一則訊息會重新問你。</small>' : ""}
@@ -530,7 +536,8 @@ $("#msgs").addEventListener("click", async e => {
       if (cache.path === path) cache.diff = result.diff;
     } else if (action.startsWith("resolve-")) {
       cache.busy = true; render();
-      await api(route, {method: "POST", body: {action: "resolve", agent: action.slice(8), commit: cache.review.commit}});
+      await api(route, {method: "POST", body: {action: "resolve", agent: action.slice(8), commit: cache.review.commit,
+        expected_remote_revision: onHost() ? groupRevision : undefined}});
     } else {
       cache.busy = true; render();
       const result = await api(route, {method: "POST", body: {action, commit: cache.review.commit}});
@@ -813,7 +820,12 @@ function approvalNotice(info, {agent, name, detail, policy} = {}) {
   if (!info || info.mode === "parallel") return "";
   const interactive = info.mode === "interactive" || info.mode === "ssh_interactive";
   let label, explanation;
-  if (info.mode === "ssh_interactive" || info.mode === "ssh_unavailable") {
+  if (info.mode === "ssh_group") {
+    name = info.target;
+    label = info.group === "analysis" ? "SSH · 多人唯讀" : "SSH · 寫入者逐一核准";
+    explanation = info.group === "analysis" ? "只分析遠端專案，不會詢問改檔許可。"
+      : info.group === "direct" ? "同意後會直接修改遠端原專案。" : "同意後各自修改遠端副本，合併由你決定。";
+  } else if (info.mode === "ssh_interactive" || info.mode === "ssh_unavailable") {
     name = [name, info.target, info.route && "Profile " + info.route.profile].filter(Boolean).join(" · ");
     label = interactive ? "SSH · 遠端逐筆核准" : "SSH · 無法核准";
     if (!interactive) explanation = "請檢查遠端夥伴的登入狀態並重新配對更新門衛。";
@@ -884,7 +896,7 @@ function draftTarget(draft) {
     // Keep the address bound while the repository check is in progress.
     const group = ["checking", "nogit"].includes(draft.mode) ? "worktree" : draft.mode;
     return {agent: draft.agents.join(","), key: draft.mentionKey, name: draft.address,
-      group, writer: group === "direct" ? directWriter : undefined};
+      group, writer: group === "direct" ? directWriter : undefined, remoteRevision: onHost() ? groupRevision : undefined};
   }
   const agent = draftAgent(draft.handle);
   const key = draft.handle?.nicknameKey || AG[agent]?.nickname_key || agent;
@@ -927,8 +939,10 @@ function renderApprovalHint(draft, running) {
   let html = "";
   if (!hostOffline(cur)) {
     if (!running && draft.mode) {
-      if (["worktree", "direct"].includes(draft.mode)) {
-        html = approvalNotice({mode: onHost() ? "ssh" : draft.mode});
+      if (onHost()) {
+        html = approvalNotice({mode: groupRevision ? "ssh_group" : "ssh_unavailable", group: target.group, target: HOST_SSH});
+      } else if (["worktree", "direct"].includes(draft.mode)) {
+        html = approvalNotice({mode: draft.mode});
       }
     } else if (!running?.analysis && (running || ORDER.includes(agent))) {
       const policy = running && running.auto_revision !== chatPolicy?.revision ? "manual" : chatPolicy?.mode;
@@ -1924,6 +1938,7 @@ function showAgentStatus(j) {
   agentStatusRevision++;
   const previousEditors = eligible("worktree").join();
   operations = j.operations;
+  groupRevision = j.group_revision || null;
   customAgentErrors = j.custom_agent_errors || [];
   agentOrder = j.order; allAgents = j.agents; localHermes = j.hermes_instances || [];
   unboundHermes = j.unbound_hermes || {};
@@ -2807,8 +2822,13 @@ async function send() {
   let target;
   if (draft.mode) {
     if (!validGroup(draft.mode, draft.agents, directWriter)) return toast("要選兩到四位準備好的夥伴。");
+    if (onHost() && (!groupRevision || (draftApproval?.pid === cur.id && draftApproval.remoteRevision !== groupRevision))) {
+      await loadAgents(true);
+      if (draftApproval?.pid === cur?.id) draftApproval.remoteRevision = groupRevision;
+      return toast("請核對 SSH 主機與核准方式後再送出。");
+    }
     target = { agents: draft.agents, mode: draft.mode, writer: directWriter, mention: draft.mention,
-      expected_recipient: draft.mentionKey };
+      expected_recipient: draft.mentionKey, expected_remote_revision: destination.remoteRevision };
     text = draft.text;
   } else {
     const handle = draft.handle;

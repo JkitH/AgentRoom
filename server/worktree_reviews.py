@@ -152,6 +152,7 @@ def prepare(store, project, ids, source=None, *, container_hermes=False):
                 meta["checkout"] = str(container_tree_dir(project) / rid)
             if resolution:
                 meta["resolves"] = source["rid"]
+                meta["source_commit"] = source["commit"]
                 meta["resolution_tree"] = resolution
                 meta["check_markers"] = origin.get("conflicts", [])
             save(folder, meta)
@@ -187,14 +188,37 @@ def writer(store, project, rid, agent):
         yield str(cwd), lease.fileno()
 
 
-def check_writer(store, project, rid, base):
+def launch_info(store, project, rid):
+    """The gate, never the client, resolves a writer's directory and source."""
+    folder = location(store, rid)
+    meta = read(folder, project)
+    tree = checkout(folder, meta)
+    cwd = (tree / meta["relative"]).resolve()
+    if not cwd.is_relative_to(tree.resolve()) or not cwd.is_dir() or tree.is_symlink():
+        raise ReviewError("無法確認獨立工作目錄。")
+    info = dict(cwd=str(cwd), base=meta["base"], target=meta["target"])
+    if meta.get("resolves"):
+        info.update(source=meta["resolves"], source_commit=meta["source_commit"])
+    return info
+
+
+def check_writer(store, project, rid, base, *, check_target=False):
     """Recheck the checkout under the existing writer lease after approval."""
     folder = location(store, rid)
     meta = read(folder, project)
     tree = checkout(folder, meta)
-    if (meta["status"] != "writing" or value(tree, "symbolic-ref", "HEAD") != "refs/heads/" + meta["branch"]
+    if (meta["status"] != "writing" or meta["base"] != base
+            or value(tree, "symbolic-ref", "HEAD") != "refs/heads/" + meta["branch"]
             or value(tree, "rev-parse", "HEAD") != base):
         raise ReviewError("等待核准期間工作目錄的分支或起始版本已變更，已停止執行。")
+    if check_target:
+        if (value(meta["root"], "symbolic-ref", "HEAD") != "refs/heads/" + meta["target"]
+                or value(meta["root"], "rev-parse", "HEAD") != base):
+            raise ReviewError("等待核准期間合併目標已變更。")
+        if meta.get("resolves"):
+            origin = read(location(store, meta["resolves"]), project)
+            if origin["status"] != "conflict" or origin["commit"] != meta["source_commit"]:
+                raise ReviewError("衝突狀態已變更。")
 
 
 def freeze(folder, meta):
@@ -294,6 +318,13 @@ def integrate(folder, meta):
     return True
 
 
+def unchanged_since_prepare(meta):
+    # A conflict checkout is seeded with the trial merge, including its markers.
+    if meta.get("resolution_tree"):
+        return value(meta["root"], "rev-parse", meta["commit"] + "^{tree}") == meta["resolution_tree"]
+    return meta["commit"] == meta["base"]
+
+
 def review(store, project, rid, action, *, commit=None, path=None, cancel_unstarted=False):
     folder = location(store, rid)
     if not folder.is_dir():
@@ -303,8 +334,8 @@ def review(store, project, rid, action, *, commit=None, path=None, cancel_unstar
         freeze(folder, meta)
         # A rejected launch has no agent changes. Keep any edits made while
         # the card was open, including files that Git would otherwise ignore.
-        if (cancel_unstarted and not meta["cleaned"] and meta["status"] in ("ready", "discarded")
-                and meta["commit"] == meta["base"] and not meta.get("backup")):
+        if (cancel_unstarted and not meta["cleaned"] and meta["status"] in ("ready", "discarded", "conflict")
+                and not meta.get("backup") and unchanged_since_prepare(meta)):
             tree = checkout(folder, meta)
             if not tree.exists() or checkout_is_clean(tree):
                 meta["status"] = "discarded"

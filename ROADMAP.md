@@ -19,7 +19,7 @@
 | **P2** | 安排例行工作，掌握各 agent 的使用量和剩餘額度。 |
 | **P3** | 有需要時，直接在 AgentRoom 編輯程式、操作終端機及管理 PR。 |
 
-**D8 進行中**。D8.1～D8.4 已在同一台 Mac 以 OpenSSH 回環連線測試 Claude Code、Codex、Antigravity、Hermes 單人核准和 Claude → Codex → Claude 交接。Hermes 使用離線 gateway 測試，真實模型及外部主機待驗收。下一階段是 D8.5 多人工作流程。下方勾選代表已完成。
+**D8 進行中**。D8.1～D8.4 已在同一台 Mac 以 OpenSSH 回環連線測試 Claude Code、Codex、Antigravity、Hermes 單人核准和 Claude → Codex → Claude 交接。D8.5 已用真實 Claude 和 Codex 並行改檔，驗證逐位核准、獨立 worktree 和手動合併。四人工作流程和衝突修正已用受控 CLI 測試。Hermes gateway、多人 Antigravity 與 Hermes 的真實模型，以及外部 macOS 和 Linux 主機仍待驗收。下方勾選代表已完成。
 
 ## P0｜權限核准、獨立任務與首次使用
 
@@ -37,7 +37,7 @@
   - [ ] D8.2．Codex App Server 與 Claude → Codex → Claude 交接（[隔離測試與外部主機待驗收項目](docs/D8-acceptance.zh-TW.md)）。
   - [ ] D8.3．Antigravity ACP（[隔離測試與外部主機待驗收項目](docs/D8-acceptance.zh-TW.md)）。
   - [ ] D8.4．Hermes gateway、Profile、暱稱與混合專案（[隔離測試與外部主機待驗收項目](docs/D8-acceptance.zh-TW.md)）。
-  - [ ] D8.5．多人唯讀、獨立 worktree、直接改檔與衝突修正。
+  - [ ] D8.5．多人唯讀、獨立 worktree、直接改檔與衝突修正（[隔離測試與外部主機待驗收項目](docs/D8-acceptance.zh-TW.md)）。
 
 ### 同一專案的多項獨立任務
 

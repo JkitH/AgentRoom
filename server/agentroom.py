@@ -630,9 +630,21 @@ def operation_error(cfg, project, key, operation, profile=None):
                 return "這個 Hermes 尚未綁定在目前專案。"
     if status.get("state") != "ok":
         return f"{name} 在專案所在的機器上尚未就緒。" + (status.get("hint") or "請重新檢查 agent 狀態。")
-    if host and status.get(GATE_FLAGS[operation]) is not True:
+    if host and (status.get(GATE_FLAGS[operation]) is not True or not status.get("group_approval")):
         return f"遠端門衛未回報 {name} 的{OPERATION_NAMES[operation]}能力，請重新配對更新門衛。"
     return None
+
+
+def ssh_group_info(project, cfg):
+    """Bind the draft to the pairing, including the available Hermes identities."""
+    target = (hermes_remote(cfg, project) or {}).get("remote")
+    info = next((s["group_approval"] for a in ORDER
+                 if (s := STATUS.get(a, {}).get("host")) and s.get("group_approval")), None)
+    route = dict(selected=hermes_profile(project, cfg), active=REMOTE_HERMES.get("active_profile"),
+                 names={k: v for k, v in (cfg["agents"]["hermes"].get("nicknames") or {}).items() if k.startswith("host:")},
+                 profiles=sorted(k for k in hermes_targets(cfg, project) if k.startswith("host:")))
+    revision = ssh_approvals.revision("group", project, target, info, HOST_GENERATION, route=route)
+    return dict(target=target, capability=info, remote_revision=revision)
 
 
 def ssh_probe(project, agent, route=None):
@@ -641,7 +653,8 @@ def ssh_probe(project, agent, route=None):
         req = {"agent": agent}
         if route:
             req.update(profile=route["profile"], use_default=route["use_default"])
-        info = json.loads(gate_call("approval-probe", req, timeout=25, project=project))
+        verb = "group-probe" if agent == "group" else "approval-probe"
+        info = json.loads(gate_call(verb, req, timeout=25, project=project))
     except (GateError, ValueError, OSError):
         return None
     return info if ssh_approvals.supported(info) else None
@@ -735,6 +748,7 @@ def agents_payload(project=None, *, include_operations=True) -> dict:
         elif key in SSH_APPROVAL_AGENTS and remote and project:
             item["approval"] = ssh_capability(key, project, hermes_remote(cfg, project), item.get("enabled", True))
     return {"order": list(out), "agents": out, "custom_agent_errors": errors + invalid,
+            "group_revision": ssh_group_info(project, cfg)["remote_revision"] if is_host(project or {}) else None,
             "operations": operations, "project_id": (project or {}).get("id"),
             "hermes_instances": [{**item, **identity("instance:" + item["id"]),
             "approval": approval_capabilities("hermes", hermes_gateway=True, remote=is_host(project or {}),
@@ -822,7 +836,8 @@ def gate_call(cmd: str, req=None, data: bytes | None = None, timeout: int = 30, 
 def gate_request(h: dict, cmd: str, req=None, data: bytes | None = None, timeout: int = 30) -> bytes:
     arg = cmd + (" " + b64(req) if req is not None else "")
     try:
-        r = subprocess.run(ssh_base(h, DATA, strict=cmd == "approval-probe") + [arg], input=data or b"", capture_output=True,
+        strict = cmd in ("approval-probe", "group-probe", "worktree-review")
+        r = subprocess.run(ssh_base(h, DATA, strict=strict) + [arg], input=data or b"", capture_output=True,
                            timeout=timeout, env=child_env())
     except subprocess.TimeoutExpired:
         raise GateError(f"{HN()} 沒有回應（逾時）")
@@ -993,6 +1008,8 @@ def host_status(force: bool = False) -> dict:
             v = {"state": "error", "hint": "請在遠端資料夾選擇器按「重新配對」更新門衛"}
         out[a] = {"state": v.get("state", "error"), "hint": v.get("hint", "")}
         out[a].update({flag: v.get(flag) is True for flag in GATE_FLAGS.values()})
+        if ssh_approvals.supported(v.get("group_approval")):
+            out[a]["group_approval"] = v["group_approval"]
         if a == "claude":
             out[a]["can_delegate"] = v.get("can_delegate") is True
         if a in SSH_APPROVAL_AGENTS and ssh_approvals.supported(v.get("ssh_approval")):
@@ -1725,12 +1742,15 @@ class Turn:
 
     @property
     def controlled(self):
-        return (self.host or bool(self.remote)) and self.agent in SSH_APPROVAL_AGENTS and not self.parallel
+        return (self.host or bool(self.remote)) and self.agent in SSH_APPROVAL_AGENTS
 
     def ssh_current(self):
         project, cfg = find_project(self.pid), load_config()
         if not project or is_host(project) != self.host or not cfg["agents"][self.agent].get("enabled", True):
             return False
+        if self.parallel:
+            current = ssh_group_info(project, cfg)
+            return current["remote_revision"] == self.ssh_capability["remote_revision"]
         if self.agent == "hermes":
             current = hermes_ssh_capability(project, cfg, self.profile)
         else:
@@ -1776,7 +1796,8 @@ class Turn:
                                  instance_kind="Docker" if self.gateway and not self.gateway.get("python") else "原生")
             if self.controlled:
                 route = capability["route"]
-                inbox.context.update(cwd=route["cwd"], project_root=route["cwd"], profile=route["profile"],
+                inbox.context.update(cwd=self.cwd if self.worktree else route["cwd"],
+                                     project_root=route["cwd"], profile=route["profile"],
                                      instance_kind="SSH", nickname_key=self.nickname_key,
                                      local_project=self.project["path"] if not self.host else "",
                                      scratch=bool(route["scratch_id"]))
@@ -1791,11 +1812,7 @@ class Turn:
             if self.stopped:
                 return False
             inbox = self.new_inbox(capability)
-            fields = {"task": self.assignment or self.text, "cwd": execution_cwd or self.cwd}
-            if self.files:
-                fields["attachments"] = [item["name"] for item in self.files]
-            if self.worktree:
-                fields.update(base=self.checkout["base"], target=self.checkout["target"])
+            fields = self.launch_preview(execution_cwd)
             aid, future = inbox.request(self.identity.get("instance_name") or AGENTS[self.agent]["name"],
                                         mode, fields, "", scope="turn", require_confirmation=True)
         try:
@@ -1818,6 +1835,16 @@ class Turn:
             inbox.delivered(aid)
             inbox.close()
             return decision == "allow_run"
+
+    def launch_preview(self, execution_cwd=None):
+        fields = {"task": self.assignment or self.text, "cwd": execution_cwd or self.cwd}
+        if self.files:
+            fields["attachments"] = [item["name"] for item in self.files]
+        if self.worktree:
+            fields.update(base=self.checkout["base"], target=self.checkout["target"])
+            if self.checkout.get("source"):
+                fields["source_commit"] = self.checkout["source_commit"]
+        return fields
 
     def snapshot(self):
         return {**self.identity, "approvals": self.approvals.snapshot() if self.approvals else [],
@@ -1909,12 +1936,6 @@ class Turn:
             if self.approvals:
                 self.approvals.close("cancelled")
         p = self.proc
-        if self.remote and not self.controlled and (not self.parallel or p is not None):
-            cfg = self.remote
-            verb = "stop-analysis " if self.parallel else "stop "
-            threading.Thread(target=lambda: subprocess.run(
-                ssh_base(cfg, DATA) + [verb + self.run_id], capture_output=True, timeout=30,
-                env=child_env(), stdin=subprocess.DEVNULL), daemon=True).start()
         if p and self.stop_worker is None and (self.custom or p.poll() is None):
             # Let the bridge close the live gateway or remove its per-turn Docker
             # container before run_chain snapshots the checkout.
@@ -1933,7 +1954,7 @@ class Turn:
                 return
             except PermissionError:
                 pass  # macOS says this, not "no such process", when the group is already exiting
-            if not self.parallel:
+            if not self.parallel or self.controlled:
                 self.stop_worker = threading.Thread(target=self.finish_stop, args=(p,), daemon=True)
                 self.stop_worker.start()
 
@@ -2044,24 +2065,24 @@ class Turn:
                     acc.error = ssh_approvals.CHANGED
                     return acc, session, []
                 req.update(channel=uuid.uuid4().hex, capability=info)
-                if route:
+                if self.parallel:
+                    req.update(group=self.ssh_capability["group"], profile=(route or {}).get("profile", ""),
+                               use_default=(route or {}).get("use_default", False), checkout=self.checkout)
+                elif route:
                     req.update(cwd=route["cwd"], profile=route["profile"], use_default=route["use_default"],
-                               scratch_id=route["scratch_id"], model="", effort="")
-                if self.agent == "claude":
+                               scratch_id=route["scratch_id"])
+                if self.agent == "hermes":
+                    req.update(model="", effort="")
+                if self.agent == "claude" and not self.parallel:
                     receiver = ssh_capability("codex", self.project, self.remote)
                     req["allow_handoff"] = (not self.phase and self.hops < self.limit
                                             and cfg["agents"]["codex"].get("enabled", True)
                                             and receiver["capability"] == info)
             if self.agent == "claude" and isinstance(ac.get("ultracode"), bool):
                 req["ultracode"] = ac["ultracode"]
-            if self.agent == "hermes" and not self.controlled:
-                req.update(profile=self.profile, model="", provider="")
-            verb = "direct-edit" if self.direct_write else "worktree-run" if self.worktree else "analyze" if self.parallel else "run"  # older gates reject the new verb
-            if self.controlled:
-                verb = "run-interactive"
-            argv, stdin_text = ssh_base(self.remote, DATA, strict=self.controlled) + [verb + " " + b64(req)], prompt
-            if self.controlled:
-                return self.run_process(argv, prompt, None, session, env, driver_request=req)
+            verb = "run-group" if self.parallel else "run-interactive"
+            argv = ssh_base(self.remote, DATA, strict=True) + [verb + " " + b64(req)]
+            return self.run_process(argv, prompt, None, session, env, driver_request=req)
         else:
             prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None,
                                   automatic=bool(self.phase), instance_key=self.key,
@@ -2105,7 +2126,7 @@ class Turn:
         name = self.custom["name"] if self.custom else AGENTS[self.agent]["name"]
         capability = self.approval()
         # A missing-session retry belongs to the same turn and launch scope.
-        if capability["mode"] in LAUNCH_APPROVALS and not self.launch_granted:
+        if not self.controlled and capability["mode"] in LAUNCH_APPROVALS and not self.launch_granted:
             try:
                 self.launch_granted = self.approve_launch(capability, execution_cwd)
             except (OSError, wt.ReviewError) as exc:
@@ -2185,6 +2206,8 @@ class Turn:
             raw_log.write("ARGV " + json.dumps(argv[:-1] if stdin_text is None else argv, ensure_ascii=False) + "\n")
         if driver:
             options = {"request": driver_request} if driver_request else {}
+            if self.controlled and self.parallel:
+                options["preview"] = self.launch_preview()
             if not self.controlled and self.agent in ("codex", "gemini"):
                 ac = cfg["agents"][self.agent]
                 options.update(session=session, model=ac.get("model"), effort=ac.get("effort"))
@@ -2618,6 +2641,12 @@ def review_op(project, action, **fields):
 def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False, worktree=False,
                participants=None, source=None, direct_writer=None, expected_approval=None, expected_recipient=None,
                expected_policy_revision=None, expected_remote_revision=None):
+    group_probe = None
+    if analysis and is_host(project):
+        group_probe = ssh_probe(project, "group")
+        if not group_probe or group_probe != ssh_group_info(project, load_config())["capability"]:
+            host_status(force=True)
+            return None, ssh_approvals.CHANGED if group_probe else ssh_approvals.UNAVAILABLE
     with LOCK:
         pid = project["id"]
         if project_turns(pid):
@@ -2633,8 +2662,9 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         if is_host(project) and not hermes_remote(cfg, project):
             return None, "請先重新配對這個專案的遠端主機。"
         if analysis:
-            if expected_approval == "ssh_interactive" or expected_remote_revision is not None:
+            if expected_approval == "ssh_interactive" or (not is_host(project) and expected_remote_revision is not None):
                 return None, ssh_approvals.CHANGED
+            group = ssh_group_info(project, cfg) if is_host(project) else None
             turns = []
             if instance_id:
                 if not isinstance(instance_id, str) or "hermes" not in participants:
@@ -2659,6 +2689,15 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
                     return None, err
                 instance = LOCAL_HERMES[key[7:]] if key != name else None
                 turns.append(Turn(project, name, text, files, instance=instance, target_profile=profile if name == "hermes" else None))
+                if group:
+                    if (not group["remote_revision"] or expected_remote_revision != group["remote_revision"]
+                            or group_probe != group["capability"] or agent_status_at(name, True).get("group_approval") != group_probe):
+                        return None, ssh_approvals.CHANGED
+                    turn = turns[-1]
+                    route = turn.ssh_capability.get("route")
+                    cap = approval_capabilities(name, remote=True, parallel=True, ssh_group=True,
+                                                writer=operation if operation != "analysis" else None)
+                    turn.ssh_capability = dict(group, route=route, **cap)
         else:
             turn, err = single_turn(project, agent, text, files, instance_id, mention, cfg)
             if err:
@@ -2713,11 +2752,20 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
     def launch():
         if worktree:
             try:
+                binding = {"capability": group_probe} if group_probe else {}
                 checkouts = review_op(project, "prepare", ids=user_msg["worktrees"], source=source,
-                                      container_hermes=any(t.instance and t.instance.get("container") for t in turns))
+                                      container_hermes=any(t.instance and t.instance.get("container") for t in turns), **binding)
                 for t in turns:
                     if not t.host:
                         t.checkout = checkouts[t.agent]
+                    else:
+                        entry = checkouts[t.agent]
+                        if (entry["id"] != t.run_id or entry["agent"] != t.agent or entry["status"] != "writing"
+                                or not os.path.isabs(entry["cwd"]) or entry.get("source") != (source or {}).get("rid")
+                                or entry.get("source_commit") != (source or {}).get("commit")):
+                            raise wt.ReviewError(ssh_approvals.CHANGED)
+                        t.checkout = {k: entry[k] for k in ("cwd", "base", "target", "source", "source_commit") if k in entry}
+                        t.cwd = entry["cwd"]
             except Exception as exc:
                 for t in turns:
                     t.finish({"id": "m_" + t.run_id, "ts": now_ms(), "role": "agent", "agent": t.agent,
@@ -2729,9 +2777,14 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
     return user_msg, None
 
 
-def finish_worktree(project, rid, msg, *, unstarted):
+def finish_worktree(project, rid, msg, *, unstarted, binding=None):
     try:
-        if unstarted and not is_host(project):
+        if binding:
+            review = review_op(project, "cancel-unstarted" if unstarted else "info", rid=rid, capability=binding)
+            msg["review"] = review
+            if review["status"] == "discarded" and review["cleaned"]:
+                msg["cancelled_checkout"] = True
+        elif unstarted and not is_host(project):
             review = wt.review(DATA, project["path"], rid, "info", cancel_unstarted=True)
             msg.update(review=review, cancelled_checkout=review["cleaned"])
         else:
@@ -2757,7 +2810,14 @@ def run_chain(turn):
                 msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": turn.agent,
                        "text": turn.live_text.strip(), "tools": turn.tools, "error": f"AgentRoom 內部錯誤：{e}"}
             if turn.worktree:
-                finish_worktree(turn.project, turn.run_id, msg, unstarted=turn.proc is None)
+                # The SSH client starts before the gate asks permission. Only
+                # a confirmed grant can release the task to the remote writer.
+                unstarted = turn.proc is None
+                if turn.host and turn.approvals:
+                    unstarted = not any(card["status"] in ("allowed", "unknown", "responding")
+                                        for card in turn.approvals.snapshot())
+                finish_worktree(turn.project, turn.run_id, msg, unstarted=unstarted,
+                                binding=turn.ssh_capability["capability"] if turn.host else None)
             turn = turn.finish(msg, acc)
     finally:
         with LOCK:
@@ -3333,7 +3393,8 @@ class Handler(BaseHTTPRequestHandler):
                                 "工作目錄已放入試合併的檔案，請保留兩方需要的修改並移除衝突標記，完成後交回審查。"
                                 + "\n衝突檔案：" + "、".join(info.get("conflicts", [])))
                         msg, err = start_turn(pr, agent, task, analysis=True, worktree=True, participants=[agent],
-                                              source={"rid": rid, "commit": info["commit"]})
+                                              source={"rid": rid, "commit": info["commit"]},
+                                              expected_remote_revision=b.get("expected_remote_revision"))
                         return self.send_json({"error": err} if err else {"message": msg}, 409 if err else 200)
                     result = review_op(pr, action, rid=rid, path=(qs.get("path") or [None])[0], commit=b.get("commit"))
                     if action in ("merge", "discard"):

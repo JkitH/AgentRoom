@@ -14,10 +14,9 @@ and only these are allowed:
   mkdir <b64 json>         make a new project folder                            {"path","name"}
   fingerprint <b64 json>   folder fingerprint, to wait for Resilio Sync         {"path"}
   run / chat               legacy single-agent verbs are refused
-  analyze <b64 json>       one read-only built-in agent turn
+  group-probe              verify the pairing supports restricted parallel turns
+  run-group <b64 json>     one reader or one separately approved writer
   worktree-review <b64>    prepare worktrees, inspect snapshots or apply a review decision
-  worktree-run <b64 json>  run an eligible agent in its assigned worktree
-  direct-edit <b64 json>   run the selected writer in the project folder
   stop-analysis <run_id>   cancel an individual parallel turn, including during SSH startup
   put <b64 json>           save an attachment into a project, file on stdin     {"cwd","name"}
   get <b64 json>           send back an image inside a project                  {"cwd","path"}
@@ -66,6 +65,10 @@ import codex_cli
 import handoff
 import hermes_model
 import hermes_worktree
+try:
+    import ssh_group
+except (ImportError, SyntaxError):
+    ssh_group = None
 try:
     import interactive
 except (ImportError, SyntaxError):
@@ -330,6 +333,15 @@ def interactive_status(agent, *, probe=True, profile="default"):
         return None
 
 
+def group_status():
+    try:
+        if interactive and ssh_group and hasattr(wt, "launch_info"):
+            return interactive.capability(BASE)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def agent_status():
     out = {"codex": codex_cli.status(codex_cli.executable(), agent_env("codex"))}
     if out["codex"]["state"] == "ok":
@@ -352,7 +364,9 @@ def agent_status():
     out["hermes"] = {"state": "ok" if os.access(HERMES, os.X_OK) else "missing"}
     if out["hermes"]["state"] == "ok":
         out["hermes"].update(ssh_approval=interactive_status("hermes"), scratch_root=SCRATCH)
+    group = group_status()
     for agent, status in out.items():
+        status["group_approval"] = group
         status.update({GATE_FLAGS[op]: True for op in AGENTS[agent]["capabilities"]})
     for op in AGENTS["hermes"]["capabilities"]:
         out["hermes"][GATE_FLAGS[op]] = hermes_worktree.available()
@@ -578,7 +592,7 @@ WORK_STANDARD = ("你在 AgentRoom 裡替使用者做正式工作，不是快問
                  "不要因為在背景（非互動）模式就縮短思考或省略步驟。")
 
 
-def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlled=False):
+def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlled=False, group=None):
     run_id = check(req.get("run_id"), r"[a-f0-9]{8,40}", "run id")
     session = check(req.get("session"), r"[A-Za-z0-9_.:-]{0,200}", "session")
     model_pattern = r"[A-Za-z0-9._:/@-]{0,120}" + (r"(?:\[1m\])?" if agent == "claude" else "")
@@ -599,7 +613,7 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
         cwd = workspace[0] if workspace else project_dir(cwd)
         if not cwd:
             fail("folder not allowed")
-    env, stdin = None, None  # None: inherit (the prompt comes straight from the laptop on stdin)
+    env = None
     profile_current = None
     if agent == "hermes" and controlled:
         profile = req.get("profile")
@@ -621,7 +635,7 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
         if not analysis:
             fail("Hermes requires an updated AgentRoom client with SSH approvals")
         profile = check(req.get("profile"), r"(" + PROFILE_NAME + r")?", "profile")
-        if profile and not os.path.isfile(os.path.join(profile_home(profile), "config.yaml")):
+        if profile != "default" and not os.path.isfile(os.path.join(profile_home(profile), "config.yaml")):
             fail("no such Hermes profile: " + profile)
         provider = check(req.get("provider"), r"[a-z0-9._-]{0,60}", "provider")
         argv = [HERMES]
@@ -634,7 +648,7 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
                 argv += ["--provider", provider]
         if session:
             argv += ["--resume", session]
-        env = agent_env("hermes")
+        env = hermes_env(profile)
         argv = hermes_worktree.command(argv, cwd, HERMES_HOME, readonly=not (workspace or direct))
     elif agent == "codex":
         binary = codex_cli.executable()
@@ -668,9 +682,6 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
     elif agent == "gemini":
         if not analysis:
             fail("Antigravity requires an updated AgentRoom client with SSH approvals")
-        prompt = sys.stdin.buffer.read(MAX_PROMPT + 1)
-        if len(prompt) > MAX_PROMPT:
-            fail("prompt too long")
         argv = [AGY, "--output-format", "stream-json"]
         argv += antigravity_cli.permission_flags(analysis, bool(workspace))
         if model:
@@ -679,50 +690,91 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
             argv += ["--effort", effort or "high"]  # a model like gemini-4-x-high already carries its effort
         if session:
             argv += ["--conversation", session]
-        argv += ["-p", prompt.decode("utf-8", "replace")]
-        env, stdin = agent_env("gemini"), subprocess.DEVNULL
+        env = agent_env("gemini")
     else:
         fail("unknown agent")
+    if group:
+        return ssh_group.run(req, argv, env, cwd, MAX_PROMPT, workspace, *group)
     os.makedirs(RUNS, exist_ok=True)
     if controlled:
         try:
             sys.exit(interactive.run(req, argv, env, cwd, BASE, MAX_PROMPT, profile_current=profile_current))
         except (EOFError, OSError, ValueError, TypeError, KeyError, RecursionError):
             fail("interactive session interrupted or invalid")
-    log(f"run {agent} run={run_id} cwd={cwd} resume={bool(session)} model={model or '-'}"
-        + (f" profile={req.get('profile')}" if agent == "hermes" and req.get("profile") else ""))
-    cancelled = os.path.join(RUNS, run_id + ".cancel")
-    if analysis and os.path.exists(cancelled):
-        os.unlink(cancelled)
-        sys.exit(0)
-    started = time.time()
+    fail("approval channel required")
+
+
+def run_group(req):
+    """Validate the paired project, hold a writer lease until the child exits."""
+    fields = {"run_id", "agent", "model", "effort", "session", "cwd", "channel", "capability",
+              "group", "profile", "use_default", "checkout"}
+    if req.get("agent") == "claude":
+        fields.add("ultracode")
+    op = req.get("group")
+    if (set(req) - fields or op not in GATE_FLAGS or req.get("session") != ""
+            or not req.get("capability") or group_status() != req["capability"]):
+        fail("group approval unavailable")
+    agent = group_agent(req, op)
+    project = project_dir(req.get("cwd"))
+    if not project or project != req["cwd"]:
+        fail("folder not allowed")
+    rid = check(req["run_id"], r"[0-9a-f]{16}", "run id")
+    root = os.stat(project)
+    profile = req["profile"]
+    if agent == "hermes":
+        if not valid_profile(profile, req["use_default"]) or not hermes_worktree.available():
+            fail("Hermes profile unavailable")
+        signature = profile_signature(profile_home(profile))
+    elif profile:
+        fail("unexpected profile")
+    if op != "worktree" and req["checkout"] != {}:
+        fail("unexpected checkout")
+    launched = False
+
+    def mark_started():
+        nonlocal launched
+        launched = True
+
+    def execute(workspace):
+        cwd = workspace[0] if workspace else project
+        directory = os.stat(cwd)
+
+        def current(full):
+            try:
+                if (group_status() != req["capability"] or project_dir(project) != project
+                        or not os.path.samestat(root, os.stat(project)) or os.path.realpath(cwd) != cwd
+                        or not os.path.samestat(directory, os.stat(cwd))):
+                    return False
+                if agent == "hermes" and (signature != profile_signature(profile_home(profile))
+                        or (req["use_default"] and profile != active_profile())
+                        or (full and not valid_profile(profile, req["use_default"]))):
+                    return False
+                if full and workspace:
+                    info = wt.launch_info(BASE, project, rid)
+                    if info != req["checkout"] or info["cwd"] != cwd:
+                        return False
+                    wt.check_writer(BASE, project, rid, info["base"], check_target=True)
+                if full and op == "direct" and wt.repository(project)["committed"]:
+                    return False
+                return True
+            except (OSError, wt.ReviewError):
+                return False
+
+        if not current(True):
+            fail("group target changed")
+        return run_turn(req, agent, analysis=True, workspace=workspace, direct=op == "direct",
+                        group=(current, agy_model, mark_started))
+
+    if op != "worktree":
+        return execute(None)
+    leased = False
     try:
-        proc = subprocess.Popen(argv, cwd=cwd, start_new_session=True, env=env, stdin=stdin,
-                                pass_fds=(workspace[1],) if workspace else ())  # stdout passes through
-    except OSError as e:
-        name = "Antigravity" if agent == "gemini" else agent
-        fail(f"{name} not installed on the host ({e.strerror})", 127)
-    pidfile = os.path.join(RUNS, run_id + ".pid")
-    with open(pidfile, "w") as f:
-        f.write(str(proc.pid))
-    try:
-        if analysis and os.path.exists(cancelled):
-            os.killpg(proc.pid, signal.SIGKILL)
-        code = proc.wait()
+        with wt.writer(BASE, project, rid, agent) as workspace:
+            leased = True
+            return execute(workspace)
     finally:
-        try:
-            os.remove(pidfile)
-            if analysis and os.path.exists(cancelled):
-                os.remove(cancelled)
-        except OSError:
-            pass
-    if agent == "gemini":
-        label = agy_model(started)
-        if label:
-            sys.stdout.write(json.dumps({"agentroom": "model", "model": label}) + "\n")
-            sys.stdout.flush()
-    log(f"run {agent} run={run_id} exit={code}")
-    sys.exit(code)
+        if leased and not launched:
+            wt.review(BASE, project, rid, "info", cancel_unstarted=True)
 
 
 def main():
@@ -944,25 +996,35 @@ def main():
         print(json.dumps(res, ensure_ascii=False))
         return
 
-    if cmd in ("direct-edit", "worktree-run", "worktree-review"):
+    if cmd == "group-probe":
+        print(json.dumps(group_status()))
+        return
+
+    if cmd == "run-group":
+        try:
+            return run_group(decode(arg))
+        except (EOFError, OSError, ValueError, TypeError, KeyError, RecursionError):
+            fail("group session interrupted or invalid")
+
+    if cmd == "worktree-review":
         req = decode(arg)
         project = project_dir(req.get("cwd"))
         if not project:
             fail("folder not allowed")
         try:
-            if cmd == "direct-edit":
-                if wt.repository(project)["committed"]:
-                    fail("Git 專案請使用 worktree")
-                run_turn(req, group_agent(req, "direct"), analysis=True, direct=True)
-            if cmd == "worktree-run":
-                agent = group_agent(req, "worktree")
-                with wt.writer(BASE, project, req.get("run_id"), agent) as workspace:
-                    run_turn(req, agent, analysis=True, workspace=workspace)
+            if "capability" in req and (not req["capability"] or req["capability"] != group_status()):
+                fail("group pairing changed")
             action = req.get("action")
             if action == "prepare":
+                if not req.get("capability") or project != req["cwd"]:
+                    fail("group approval required")
                 result = wt.prepare(BASE, project, req.get("ids"), req.get("source"))
+                for entry in result.values():
+                    entry.update(wt.launch_info(BASE, project, entry["id"]))
             elif action in ("repo", "init"):
                 result = wt.repository(project, initialize=action == "init")
+            elif action == "cancel-unstarted" and req.get("capability"):
+                result = wt.review(BASE, project, req.get("rid"), "info", cancel_unstarted=True)
             elif action in ("info", "diff", "merge", "discard"):
                 result = wt.review(BASE, project, req.get("rid"), action, commit=req.get("commit"), path=req.get("path"))
             else:
@@ -972,17 +1034,8 @@ def main():
             fail(str(exc))
         return
 
-    if cmd == "analyze":
-        req = decode(arg)
-        run_turn(req, group_agent(req, "analysis"), analysis=True)
-
-    if cmd == "run":
-        req = decode(arg)
-        run_turn(req, check(req.get("agent"), r"claude|hermes|gemini|codex", "agent"))
-
-    if cmd == "chat":
-        run_turn(decode(arg), "hermes")
-
+    if cmd in ("run", "chat", "worktree-run", "direct-edit", "analyze"):
+        fail("this operation requires an updated AgentRoom client with SSH approvals")
     fail("command not allowed: " + cmd[:40])
 
 
