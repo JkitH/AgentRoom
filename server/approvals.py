@@ -4,6 +4,8 @@ import threading
 import time
 import uuid
 
+from agent_capabilities import AUTO_OPERATIONS
+
 
 class DecisionError(ValueError):
     def __init__(self, message, status=409):
@@ -34,11 +36,13 @@ def summary(record):
 
 
 class RunApprovals:
-    def __init__(self, project_id, run_id, agent, agent_instance, cwd, decisions, emit, lock=None):
+    def __init__(self, project_id, run_id, agent, agent_instance, cwd, decisions, emit, lock=None,
+                 policy_revision=None):
         self.context = dict(project_id=project_id, run_id=run_id, agent=agent,
                             agent_instance=agent_instance, cwd=cwd)
         self.decisions = tuple(decisions)
         self.emit = emit
+        self.policy_revision = policy_revision
         self.lock = lock or threading.RLock()
         self.records = {}
         self.waiters = {}
@@ -72,6 +76,17 @@ class RunApprovals:
             self.records[aid] = record
             future = self.waiters[aid] = Future()
             eligible = "allow_run" in choices and not require_confirmation
+            # Manual grants retain their original semantics, including delivery
+            # races. Never turn a policy decision into a grant for the whole run.
+            if (eligible and "allow_once" in choices and self.policy_revision
+                    and not self.allow_run and not self.grants_in_flight
+                    and operation_type in AUTO_OPERATIONS.get(record["agent"], ())):
+                revision = self.policy_revision()
+                if revision:
+                    record.update(decision_source="project_policy", policy_revision=revision)
+                    future.set_result("allow_once")
+                    self.emit("approval_responding", dict(summary(record), status="responding"))
+                    return aid, future
             if self.allow_run and eligible:
                 future.set_result("allow_run")
             elif self.grants_in_flight and eligible:
@@ -96,6 +111,7 @@ class RunApprovals:
                 raise DecisionError("這筆請求不支援此選項", 400)
             if decision == "allow_run":
                 self.grants_in_flight.add(aid)
+            self.records[aid]["decision_source"] = "manual"
             waiter.set_result(decision)
 
     def _finish(self, aid, status, decision=None):
@@ -127,6 +143,7 @@ class RunApprovals:
         with self.lock:
             decision = self.waiters[aid].result(timeout=0)
             if decision == "allow_run":
+                self.records[aid].setdefault("decision_source", "run")
                 self.allow_run = True
                 self._settle_grant(aid, delivered=True)
             self._finish(aid, "denied" if decision == "deny" else "allowed", decision)

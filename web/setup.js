@@ -132,8 +132,9 @@ const Setup = (function setup() {
     if (i === 2) return `<p>夥伴會讀取和修改裡面的檔案。<br>之後可以再加其他資料夾。</p><div class="row">${button("folder", folder ? "換一個資料夾" : "選擇資料夾")}${folder ? button("next", "不用換", "bare") : button("remote", "在另一台電腦上", "bare")}</div>`;
     if (leaving) return `<p>${esc(aname(who))} 收到了，馬上帶你過去。</p>`;
     if (!who) return `<p>還沒有夥伴準備好。登入其中一位就能開始。</p><div class="row">${button("login", "回去登入")}${button("enter", "先進去看看", "bare")}</div>`;
+    const auto = chatPolicy?.mode === "auto" && AG[who]?.approval?.mode === "interactive";
     return `<form class="first"><input aria-label="第一句話" placeholder="跟 ${esc(aname(who))} 說…" maxlength="300" autocomplete="off"><button class="go" aria-label="送出並開始" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>` +
-      `<p class="risk"${direct(who) ? "" : " aria-hidden=\"true\""}>${esc(aname(who))} 會直接執行指令，不會先問你。</p>` +
+      `<p class="risk"${direct(who) || auto ? "" : " aria-hidden=\"true\""}>${auto ? "自動放行已開啟，符合條件的操作會自動允許。" : esc(aname(who)) + " 會直接執行指令，不會先問你。"}</p>` +
       `<div class="ideas">${IDEAS.map((t) => `<button type="button">${t}</button>`).join("")}</div>`;
   }
 
@@ -177,6 +178,7 @@ const Setup = (function setup() {
     }));
     const form = inner.querySelector(".first");
     if (!form) return;
+    const revision = chatPolicy?.revision;
     const input = form.querySelector("input"), send1 = form.querySelector(".go");
     input.oninput = () => (send1.disabled = !input.value.trim());
     inner.querySelectorAll(".ideas button").forEach((b) => (b.onclick = () => { input.value = b.textContent; send1.disabled = false; send1.focus({ focusVisible: false }); }));
@@ -193,6 +195,9 @@ const Setup = (function setup() {
       $("#input").value = text;
       autosize();
       renderComposer();
+      // The guide can be replayed in an existing project. Keep the first
+      // message in the composer if the policy changed while it was open.
+      if (revision !== chatPolicy?.revision) return toast(policyChanged);
       send();
     };
   }

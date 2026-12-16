@@ -214,7 +214,21 @@
   </div>
   <footer class="cli-foot"><button class="sp-btn" id="cliCancel">取消</button><button class="sp-btn primary-soft" id="cliSave">儲存</button></footer>
 </dialog>
+<dialog id="policyConfirm" aria-labelledby="policyConfirmTitle" aria-describedby="policyRisk">
+  <h2 id="policyConfirmTitle">開啟自動放行？</h2>
+  <strong class="no-i18n"></strong>
+  <code></code>
+  <p>目前適用的 Agent 包括 <span class="no-i18n" id="policyRecipients"></span>。</p>
+  <p id="policyUnavailable" hidden>目前沒有可自動放行的 Agent。</p>
+  <p id="policyRisk">Agent 可能在未逐次詢問時執行指令、修改或刪除檔案，影響範圍可能超出專案資料夾。這項設定會保留到你關閉或移除專案為止。</p>
+  <p>日後新增符合條件的 Agent 也會套用。額外權限和多人改檔仍須確認。已送達的授權無法追回。</p>
+  <form method="dialog" class="sp-inline">
+    <button class="sp-btn" value="cancel" autofocus>取消</button>
+    <button class="sp-btn" value="enable">確認開啟自動放行</button>
+  </form>
+</dialog>
 <script src="i18n.js"></script>
+<script src="project-policy.js"></script>
 <script src="cast.js"></script>
 <script src="characters.js"></script>
 <script src="setup.js"></script>

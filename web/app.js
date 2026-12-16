@@ -105,6 +105,8 @@ function wearFaces(faces) {
   }
 }
 let projects = [];
+let chatPolicy = null;
+const policyChanged = "專案權限已變更，請確認提示後再送出。";
 let cur = null;        // current project
 let msgs = [];
 let runs = [];         // each live reply has a stable run_id
@@ -317,9 +319,11 @@ function approvalHTML(a) {
   if (a.status !== "pending") {
     const labels = {responding: "正在轉達你的決定", denied: "✕ 已拒絕", cancelled: "－ 已取消", expired: "－ 已失效"};
     const allowed = {allow_once: "✓ 已允許一次", allow_run: "✓ 已允許本次執行", allow_permissions: "✓ 已允許本輪權限"};
-    const result = a.status === "allowed" ? allowed[a.decision] : labels[a.status];
+    const automatic = a.status === "allowed" && a.decision_source === "project_policy";
+    const result = automatic ? "✓ 依專案設定自動允許" : a.status === "allowed" ? allowed[a.decision] : labels[a.status];
+    const target = automatic ? [who, a.target].filter(Boolean).join(" · ") : hermes ? who : a.target || a.tool_name;
     const outcome = {completed: "工具執行成功", failed: "工具執行失敗", declined: "工具未執行"}[a.tool_outcome];
-    return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">${esc(result)} · ${op}${launch ? "" : ` <code>${esc(hermes ? who : a.target || a.tool_name)}</code>`}${outcome ? " · " + outcome : ""}</div>`;
+    return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">${esc(result)} · ${op}${launch ? "" : ` <code>${esc(target)}</code>`}${outcome ? " · " + outcome : ""}</div>`;
   }
   const input = a.tool_input || {};
   const previewField = launch ? "task" : {hermes: "command", bash: "command", read: "file_path", write: "file_path", edit: "file_path"}[a.operation_type];
@@ -788,13 +792,19 @@ function floatBy(el, at, end) {
 }
 
 const DIRECT = "會直接執行指令，不會先問你";
-function approvalNotice(info, {agent, name, detail} = {}) {
+function approvalNotice(info, {agent, name, detail, policy} = {}) {
   if (!info || info.mode === "parallel") return "";
   const interactive = info.mode === "interactive";
   let label, explanation;
   if (interactive) {
-    label = "需要你同意時會先問你";
-    explanation = "對話裡會出現卡片，按了同意才會繼續。";
+    label = policy ? "人工核准" : "需要你同意時會先問你";
+    explanation = policy ? "需要你同意時會先問你。只有 CLI 要求核准時才會顯示卡片。" : "對話裡會出現卡片，按了同意才會繼續。";
+    if (policy === "auto") {
+      label = "自動放行已開啟";
+      explanation = agent === "hermes" || agent?.startsWith("hermes:")
+        ? "只自動允許支援本輪核准的一般指令，依每次請求判斷。"
+        : "符合條件的操作會自動允許，額外權限仍會詢問。";
+    }
   } else if (info.mode === "worktree" || info.mode === "direct") {
     label = info.mode === "direct" ? "動手的那位會先問你" : "每位動手前都會先問你";
     explanation = info.mode === "direct" ? "同意後，它會直接改你的檔案。" : "同意後在各自的副本裡改，做完再由你挑。";
@@ -876,7 +886,7 @@ function renderApprovalHint(draft, running) {
   if (!cur || (!text && !pending.length)) {
     draftApproval = null;
   } else if (draftApproval?.pid !== cur.id || addressEdited(text, target.name)) {
-    draftApproval = {pid: cur.id, text, ...target};
+    draftApproval = {pid: cur.id, text, revision: chatPolicy?.revision, ...target};
   } else {
     draftApproval.text = text;
   }
@@ -890,9 +900,16 @@ function renderApprovalHint(draft, running) {
         html = approvalNotice({mode: onHost() ? "ssh" : draft.mode});
       }
     } else if (!running?.analysis && (running || ORDER.includes(agent))) {
-      html = approvalNotice(info, {agent, name});
+      const policy = running && running.auto_revision !== chatPolicy?.revision ? "manual" : chatPolicy?.mode;
+      html = approvalNotice(info, {agent, name, policy});
+      if (info?.mode === "interactive" && policy === "auto") {
+        html += '<button type="button" class="policy-link">管理權限</button>';
+      }
     }
     if (!running && changedRecipient(target)) html += '<div class="approval-mode changed">' + recipientChanged + '</div>';
+    else if (!running && draftApproval && draftApproval.revision !== chatPolicy?.revision) {
+      html += '<div class="approval-mode changed policy-change">' + policyChanged + '</div>';
+    }
   }
   const stuck = running || draft.mode ? "" : wayOut(agent);
   if (stuck) html = stuck + (changedRecipient(target) ? '<div class="approval-mode changed">' + recipientChanged + '</div>' : "");
@@ -901,6 +918,8 @@ function renderApprovalHint(draft, running) {
   node._notice = html;
   node.hidden = !html;
   node.innerHTML = html;
+  const manage = node.querySelector(".policy-link");
+  if (manage) manage.onclick = () => openSettings("sp-policy");
   // The short warning sits beside the send button, so it never moves the box. The reason is one hover away.
   const why = node.querySelector(".approval-mode:not([data-mode=interactive]):not(.changed) .why")?.textContent || "";
   if (why) node.title = why; else { node.removeAttribute("title"); delete node.dataset.tip; }
@@ -1350,6 +1369,7 @@ async function openSettings(where) {
   if (where) showSettingsFor(where);
   const page = $("#settingsPage");
   page.hidden = false;
+  policyManager.open();
   customManager.refresh();
   if (settingsData) renderSettingsPage();
   else page.querySelector(".sp-body").innerHTML = `<div class="sp-loading">讀取設定中…</div>`;
@@ -1367,6 +1387,7 @@ function showSettingsFor(where) {
 }
 
 function closeSettings() {
+  policyManager.close();
   $("#settingsPage").hidden = true;
 }
 
@@ -1449,6 +1470,7 @@ function renderSettingsPage() {
     ["sp-agents", "夥伴"],
     ["sp-custom", "自己加的夥伴"],
     ["sp-hermes", "Hermes 的身分"],
+    ["sp-policy", "專案權限"],
     ["sp-look", "外觀與語言"],
     ["sp-behavior", "對話習慣"],
     ["sp-machines", "電腦與連線"],
@@ -1671,6 +1693,7 @@ function renderSettingsPage() {
     pane("sp-agents", "", "", castHTML + agHTML) +
     pane("sp-custom", "", "", "") +
     pane("sp-hermes", "Hermes 的身分", "同一個 Hermes 可以有好幾個分身，各有自己的記憶和個性。", hermesHTML) +
+    pane("sp-policy", "", "", "") +
     pane("sp-look", "外觀與語言", "", lookHTML) +
     pane("sp-behavior", "對話習慣", "", behaviorHTML) +
     pane("sp-machines", "電腦與連線", "", machinesHTML) +
@@ -1678,6 +1701,7 @@ function renderSettingsPage() {
   body.dataset.pane = settingsPane;
 
   customManager.render();
+  policyManager.render();
   for (const a of opened) body.querySelector(`details [data-faces="${CSS.escape(a)}"]`)?.closest("details").setAttribute("open", "");
   body.scrollTop = scroll;
   wireFaces(body);
@@ -1844,6 +1868,7 @@ $("#settingsPage .sp-recheck").onclick = async () => {
   const ok = await loadAgents(true);
   if (ok) {
     try { settingsData = await api("/settings"); } catch (e) {}
+    policyManager.refresh();
     renderSettingsPage();
     toast("都檢查過了");
   } else toast("狀態檢查失敗，請再試一次。");
@@ -1876,7 +1901,10 @@ function showAgentStatus(j) {
   HOST_SSH = j.host || ""; selectAgentStatuses();
   if (j.names) { HN = j.names.host || HN; LN = j.names.laptop || LN; applyNames(); }
   renderAgentStatus();
-  if (!$("#settingsPage").hidden && settingsData) renderSettingsPage();
+  if (!$("#settingsPage").hidden && settingsData) {
+    renderSettingsPage();
+    policyManager.refresh();
+  }
   if (cur && previousEditors !== eligible("worktree").join() && $("#msgs .review")) render();
   else if (cur) renderComposer();
 }
@@ -2565,6 +2593,7 @@ async function openProject(id) {
   if (request !== projectRequest) return;
   reviewCache.clear();
   cur = j.project; msgs = j.messages; runs = j.runs; hermesFiles = j.hermes_files !== false;
+  chatPolicy = j.policy;
   hermesProfile = j.hermes_profile || "";
   sk.places = null;
   showAgentStatus(catalog);
@@ -2589,8 +2618,14 @@ function connect(id) {
     if (!cur || cur.id !== id) return;
     const ev = JSON.parse(e.data);
     if (ev.type === "sync") {
+      chatPolicy = ev.policy;
+      policyManager.sync(id, ev.policy);
       reviewCache.clear();
       msgs = ev.messages; runs = ev.runs; render();
+    } else if (ev.type === "policy_changed") {
+      chatPolicy = ev.policy;
+      policyManager.sync(id, ev.policy);
+      renderComposer();
     } else if (ev.type === "agents_changed") {
       loadAgents(false);
       if (!$("#settingsPage").hidden) customManager.refresh();
@@ -2733,6 +2768,11 @@ async function send() {
   const draft = addressedDraft(text);
   const destination = draftTarget(draft);
   if (changedRecipient(destination)) return toast(recipientChanged);
+  if (draftApproval && draftApproval.revision !== chatPolicy?.revision) {
+    draftApproval.revision = chatPolicy?.revision;
+    renderComposer();
+    return toast(policyChanged);
+  }
   let target;
   if (draft.mode) {
     if (!validGroup(draft.mode, draft.agents, directWriter)) return toast("要選兩到四位準備好的夥伴。");
@@ -2764,7 +2804,9 @@ async function send() {
   clearPending();
   input.value = ""; autosize();
   try {
-    await api(`/projects/${saved.pid}/send`, { method: "POST", body: { ...target, text, files } });
+    await api(`/projects/${saved.pid}/send`, { method: "POST", body: {
+      ...target, text, files, expected_policy_revision: chatPolicy?.revision
+    } });
   } catch (e) {
     if (cur?.id === saved.pid && project === projectRequest && submission === lastSubmission && composerEmpty()) {
       restoreDraft(saved);
@@ -2775,6 +2817,13 @@ async function send() {
     }
     toast(e.message);
     if (e.status === 409) {
+      if (e.message === policyChanged && cur?.id === saved.pid) {
+        const current = await api(`/projects/${saved.pid}/approval-policy`).catch(() => null);
+        if (!current || project !== projectRequest) return;
+        chatPolicy = current;
+        if (saved.approval && draftApproval === saved.approval) saved.approval.revision = current.revision;
+        renderComposer();
+      }
       await loadAgents(false);
       if (e.message === modeChanged && saved.approval && draftApproval === saved.approval && input.value === saved.raw) {
         const current = draftTarget(addressedDraft(saved.raw.trim()));
@@ -3031,7 +3080,7 @@ document.addEventListener("pointerdown", (e) => {
 });
 window.addEventListener("resize", () => { closeModes(); closeAgentPopover(); });
 document.addEventListener("keydown", (e) => {
-  if (locationBox.open || $("#cliEditor").open) return;
+  if (locationBox.open || $("#cliEditor").open || $("#policyConfirm").open) return;
   if (e.key === "Escape" && popState.agent) { e.preventDefault(); const at = popState.at; closeAgentPopover(); at?.focus(); return; }
   if (e.key === "Escape" && document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); return; }
   if (e.key === "Escape" && !$("#lightbox").hidden) { $("#lightbox").hidden = true; return; }
