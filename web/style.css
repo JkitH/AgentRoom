@@ -408,6 +408,8 @@ summary::-webkit-details-marker { display: none; }
 .several .box:focus-within::after { border-color: var(--ink-2); }
 .way-out { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
 .way-out .btn { min-height: 32px; padding: 0 12px; }
+[data-hermes-host] { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.way-out [data-hermes-host] { max-width: min(42vw, 230px); }
 #input { flex: 1; min-width: 0; border: 0; background: none; outline: 0; resize: none; min-height: 38px; max-height: 220px; padding: 7px 4px; line-height: 1.6; }
 #sendBtn { width: 38px; height: 38px; border-radius: 11px; background: var(--btn); flex: none; font-size: 0; overflow: hidden; position: relative; transition: opacity .15s, transform .12s; }
 #sendBtn::before { content: ""; position: absolute; inset: 0; margin: auto; width: 18px; height: 18px; background: var(--btn-ink);
@@ -502,6 +504,7 @@ body:has(:is(#settingsPage, #setup):not([hidden])) #toast, dialog #toast { left:
 #modeMenu button:not(:disabled):is(:hover, :focus-visible) { background: var(--hover); }
 #modeMenu button:disabled { cursor: default; }
 #modeMenu button:disabled b { opacity: .5; }
+#modeMenu [data-group-action] b { grid-column: 2; }
 #modeMenu b { font-weight: 600; }
 #modeMenu small { grid-column: 2; font-size: 13.5px; color: var(--ink-2); line-height: 1.5; }
 #modeMenu svg { width: 14px; height: 14px; margin-top: 6px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }

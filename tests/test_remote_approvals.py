@@ -305,6 +305,74 @@ class RemoteHermes(RemoteService):
         self.assertTrue((scratch / "allowed-a").exists())
         self.assertFalse((self.project / "allowed-a").exists())
 
+    def test_local_folder_can_pin_ssh_hermes_without_moving_other_agents(self):
+        switch = dict(previous="", target=self.target)
+        self.refused(self.base + "hermes-host", switch, (400,))
+        self.pid = self.api("projects", {"path": str(self.project), "host": "local"})["project"]["id"]
+        self.base = f"projects/{self.pid}/"
+        self.refused(self.base + "hermes-host", dict(switch, target="other@example"))
+        native = dict(agent="hermes", text="where", expected_recipient="native")
+        self.api(self.base + "send", native)
+        self.assertEqual(self.wait_done(self.pid)["text"], str(self.project))
+        catalog = self.api(self.base + "hermes-host", switch)
+        self.assertEqual(catalog["hermes_ssh_target"], self.target)
+        self.assertNotIn("hermes", catalog["operations"]["analysis"])
+        self.assertIn("claude", catalog["operations"]["analysis"])
+        self.assertEqual(catalog["agents"]["claude"]["approval"]["mode"], "interactive")
+        self.refused(self.base + "send", native)
+        self.assertFalse(self.api(self.base + "messages")["hermes_files"])
+        policy = self.api(self.base + "approval-policy")
+        self.assertTrue(policy["local"])
+        row = next(a for a in policy["agents"] if a["id"] == "hermes")
+        self.assertEqual((row["mode"], row["operations"]), ("ssh_interactive", []))
+        scratch = self.gate / "scratch" / self.pid
+        scratch.mkdir(parents=True)
+        self.mode = scratch / "d3-mode"
+        self.send = self.destination(refresh=True)
+        self.start_hermes("one")
+        local = dict(previous=self.target, target="")
+        self.refused(self.base + "hermes-host", local)
+        card, = self.cards()
+        self.assertEqual((card["local_project"], card["cwd"]), (str(self.project), str(scratch)))
+        self.decide(card, "deny")
+        self.assertNotIn("error", self.wait_done(self.pid))
+        self.api("host/setup/disconnect", {"target": self.target})
+        self.refused(self.base + "send", native)
+        self.api("host/setup/connect", {"target": "other@example"})
+        self.refused(self.base + "send", self.send)
+        self.refused(self.base + "send", native)
+        self.refused(self.base + "hermes-host", dict(local, previous=""))
+        self.api(self.base + "hermes-host", local)
+        self.api(self.base + "send", native)
+        self.assertEqual(self.wait_done(self.pid)["text"], str(self.project))
+        self.assertEqual(len(self.api(self.base + "messages")["messages"]), 6)
+
+    def test_local_folder_uses_synced_copy_and_selected_remote_profile(self):
+        profile = self.home_dir / "profiles/editor"
+        profile.mkdir(parents=True)
+        (profile / "config.yaml").write_text("model: example\n")
+        self.refresh()
+        self.pid = self.api("projects", {"path": str(self.project), "host": "local"})["project"]["id"]
+        self.base = f"projects/{self.pid}/"
+        synced = self.mini.parent / "Documents/GitHub/demo"
+        synced.mkdir(parents=True)
+        self.api("settings", {"general": {"path_map": [[str(self.project), str(synced)]]}})
+        self.api(self.base + "hermes-host", dict(previous="", target=self.target))
+        default = self.destination()
+        changed = self.api(self.base + "hermes-profile", {"profile": "editor"})
+        self.assertEqual(changed["hermes_profile"], "editor")
+        self.refused(self.base + "send", default)
+        self.assertTrue(self.api(self.base + "messages")["hermes_files"])
+        for folder in (synced, self.project):
+            (folder / "d3-mode").write_text("one")
+        self.api(self.base + "send", self.destination())
+        card, = self.cards()
+        self.assertEqual((card["profile"], card["cwd"]), ("editor", str(synced)))
+        self.decide(card, "deny")
+        self.assertNotIn("error", self.wait_done(self.pid))
+        self.api(self.base + "hermes-host", dict(previous=self.target, target=""))
+        self.assertEqual(self.api(self.base + "messages")["hermes_profile"], "")
+
     def test_mixed_handoff_never_inherits_local_auto_approval(self):
         self.pid = "cefa22446688"
         self.base = f"projects/{self.pid}/"

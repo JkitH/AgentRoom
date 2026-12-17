@@ -432,11 +432,20 @@ def profile_choices() -> list:
     return out
 
 
+def native_hermes_project(pr):
+    return is_local(pr) and not pr.get("hermes_ssh_target")
+
+
+def hermes_profile_field(pr):
+    # Keep the laptop CLI's profile intact when switching to the paired Mac.
+    return "remote_hermes_profile" if is_local(pr) and pr.get("hermes_ssh_target") else "hermes_profile"
+
+
 def hermes_profile(pr: dict | None, cfg: dict) -> str:
     """The Hermes profile this project works with ("" = the host's default one)."""
-    if is_local(pr):
+    if native_hermes_project(pr):
         return (pr.get("hermes_profile") or "").strip()  # otherwise use the local CLI's active profile
-    want = ((pr or {}).get("hermes_profile") or cfg["agents"].get("hermes", {}).get("profile") or "").strip()
+    want = ((pr or {}).get(hermes_profile_field(pr)) or cfg["agents"].get("hermes", {}).get("profile") or "").strip()
     known = profile_choices()
     available = [p["id"] for p in known if remote_hermes_key(cfg, p["name"]) not in unbound_hermes(cfg)]
     if known and want not in available:
@@ -465,7 +474,7 @@ def hermes_targets(cfg, project, include_unbound=False):
         for p in profile_choices():
             targets[remote_hermes_key(cfg, p["name"])] = (None, p["name"])
         targets.setdefault(remote_hermes_key(cfg), (None, REMOTE_HERMES.get("active_profile") or "default"))
-    elif not is_host(project) and not project.get("ssh_target"):
+    elif not is_host(project) and not project.get("ssh_target") and not project.get("hermes_ssh_target"):
         targets["native"] = (None, "")
     if not is_host(project):
         targets.update({"instance:" + key: (item, "") for key, item in LOCAL_HERMES.items()})
@@ -620,7 +629,7 @@ def operation_error(cfg, project, key, operation, profile=None):
         else:
             if not host and not hermes_worktree.available():
                 return "這台機器未提供原生 Hermes 的檔案寫入隔離。"
-            if hermes_remote(cfg, project) and not host:
+            if not host and (hermes_remote(cfg, project) or project.get("hermes_ssh_target")):
                 return "這個 Hermes 在遠端，請選擇同一台機器上的專案或本機 Hermes 實例。"
             if not host and operation == "analysis" and project.get("path"):
                 runtime = cfg["agents"]["hermes"].get("native_gateway") or NATIVE_GATEWAY
@@ -745,13 +754,18 @@ def agents_payload(project=None, *, include_operations=True) -> dict:
         remote = is_host(project or {}) or (key == "hermes" and bool(hermes_remote(cfg, project)))
         item["approval"] = approval_capabilities(key, remote=remote, enabled=item.get("enabled", True),
                                                  hermes_gateway=bool(native) and not remote)
-        if key == "hermes" and remote and project:
+        if key == "hermes" and is_local(project) and project.get("hermes_ssh_target") and not remote:
+            # The paired Mac changed. Never present native auto-approval for a pinned SSH recipient.
+            item["approval"] = ssh_capability(key, project, None, False)
+        elif key == "hermes" and remote and project:
             item["approval"] = hermes_ssh_capability(project, cfg, hermes_profile(project, cfg), item["enabled"])
             for profile in item["profiles"]:
                 profile["approval"] = hermes_ssh_capability(project, cfg, profile["id"], item["enabled"])
         elif key in SSH_APPROVAL_AGENTS and remote and project:
             item["approval"] = ssh_capability(key, project, hermes_remote(cfg, project), item.get("enabled", True))
     return {"order": list(out), "agents": out, "custom_agent_errors": errors + invalid,
+            "hermes_ssh_target": (project or {}).get("hermes_ssh_target", ""),
+            "hermes_profile": hermes_profile(project, cfg),
             "group_revision": ssh_group_info(project, cfg)["remote_revision"] if is_host(project or {}) else None,
             "operations": operations, "project_id": (project or {}).get("id"),
             "hermes_instances": [{**item, **identity("instance:" + item["id"]),
@@ -772,9 +786,9 @@ def is_local(pr: dict | None) -> bool:
 
 def hermes_remote(cfg: dict, pr: dict | None = None) -> dict | None:
     h = cfg["agents"].get("hermes", {})
-    if pr and pr.get("ssh_target") and h.get("remote") != pr["ssh_target"]:
+    if pr and any(pr.get(key) and h.get("remote") != pr[key] for key in ("ssh_target", "hermes_ssh_target")):
         return None
-    return h if h.get("remote") and not is_local(pr) else None
+    return h if h.get("remote") and not native_hermes_project(pr) else None
 
 
 def map_path(path: str, cfg: dict) -> str | None:
@@ -1027,8 +1041,13 @@ def host_status(force: bool = False) -> dict:
     with LOCK:
         if generation != HOST_GENERATION:
             return {}
+        changed = any(STATUS.get(a, {}).get("host") != value for a, value in out.items())
         for a in out:
             STATUS.setdefault(a, {})["host"] = out[a]
+        if changed:
+            # A folder can open before the first SSH status probe finishes.
+            for pid in list(SUBS):
+                publish(pid, {"type": "agents_changed"})
     return out
 
 
@@ -1411,7 +1430,7 @@ def policy_details(project, can_edit):
     for key, item in catalog["agents"].items():
         if item.get("custom"):
             continue
-        if key == "hermes" and is_local(project):
+        if key == "hermes" and native_hermes_project(project):
             if "native" in catalog["unbound_hermes"] or "native" in catalog["deleted_hermes"]:
                 continue
             item = item["local"]
@@ -1720,7 +1739,7 @@ class Turn:
         # A local step can outlive a disconnect or profile switch. Bind both
         # @Hermes and the named remote profiles when the step starts.
         self.mixed_routes = {}
-        if not project.get("host") and hermes_remote(self.cfg, project):
+        if not self.host and hermes_remote(self.cfg, project):
             profiles = {key: name if name != active_profile else "" for key, item, name in self.calls.values() if not item}
             profiles[None] = hermes_profile(project, self.cfg)
             self.mixed_routes = {key: hermes_ssh_capability(project, self.cfg, profile)["remote_revision"]
@@ -2389,7 +2408,7 @@ class Turn:
                     receiver = Turn(self.project, agent,
                                     f"【原始需求】\n{self.user_msg['text']}\n\n【{AGENTS[self.agent]['name']} 交辦】\n{task}",
                                     self.files, "nickname_work", task, item, profile)
-                    if agent == "hermes" and not item and not self.project.get("host"):
+                    if agent == "hermes" and not item and not self.host:
                         if (bool(self.mixed_routes) != receiver.controlled or
                                 (receiver.controlled and self.mixed_routes.get(key) != receiver.approval()["remote_revision"])):
                             msg["error"] = ssh_approvals.CHANGED
@@ -2985,14 +3004,19 @@ def check_agents(include_remote=True):
                 res[a]["host"] = STATUS[a]["host"]
         STATUS.update(res)
     refresh_hermes_models(cfg, include_remote)
-    if not include_remote or not hermes_remote(cfg):
+    if include_remote:
+        check_remote_agents(cfg)
+
+
+def check_remote_agents(cfg):
+    if not hermes_remote(cfg):
         return
     ac = cfg["agents"]["hermes"]
     if not ac.get("enabled", True):
         update_remote_hermes(ac, {"state": "off", "hint": "已在設定中關閉"})
     elif not any(t.remote and t.agent == "hermes" for t in list(RUNNING.values())):
         try:
-            out = subprocess.run(ssh_base(ac, DATA) + ["version"], env=env, capture_output=True, text=True,
+            out = subprocess.run(ssh_base(ac, DATA) + ["version"], env=child_env(), capture_output=True, text=True,
                                  timeout=25, stdin=subprocess.DEVNULL)
             if out.returncode == 0 and "Hermes" in out.stdout:
                 update_remote_hermes(ac, {"state": "ok", "where": HN(), "hint": ""})
@@ -3157,7 +3181,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["names"] and method == "POST":
             return self.send_json(save_names(self.body_json()))
         if p == ["agents", "hermes", "refresh"] and method == "POST":
-            refresh_hermes_models(load_config(), not is_local(project))
+            refresh_hermes_models(load_config(), not native_hermes_project(project))
             return self.send_json(agents_payload(project))
         if p == ["agents", "hermes", "nickname"] and method == "POST":
             body = self.body_json()
@@ -3179,8 +3203,13 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["agents", "claude", "refresh"] and method == "POST":
             refresh_local_claude()
             return self.send_json(agents_payload(project))
+        if p == ["agents", "host", "refresh"] and method == "POST":
+            cfg = load_config()
+            if project and hermes_remote(cfg, project):
+                check_remote_agents(cfg)
+            return self.send_json(agents_payload(find_project(pid)))
         if p == ["agents", "refresh"] and method == "POST":
-            check_agents(include_remote=not is_local(project))
+            check_agents(include_remote=not native_hermes_project(project))
             return self.send_json(agents_payload(project))
         if len(p) == 3 and p[0] == "agents" and p[1] in ("codex", "claude") and p[2] in ("effort", "ultracode") and method == "POST":
             agent, setting = p[1:]
@@ -3541,6 +3570,28 @@ class Handler(BaseHTTPRequestHandler):
                         pages = []
                     return self.send_json({"port": PREVIEW_PORT, "pages": pages, "why": ""})
                 return self.send_json({"port": None, "pages": [], "why": "找不到這個專案的資料夾"})
+            if rest == ["hermes-host"] and method == "POST":
+                body = self.body_json()
+                target = body.get("target")
+                with LOCK:
+                    ps = projects()
+                    current = next((x for x in ps if x["id"] == pid), None)
+                    if not is_local(current) or current.get("ssh_target"):
+                        return self.send_json({"error": "只有本機專案可以切換 Hermes 所在的電腦。"}, 400)
+                    if project_turns(pid):
+                        return self.send_json({"error": "有 agent 正在工作"}, 409)
+                    cfg = load_config()
+                    if (not isinstance(target, str) or body.get("previous") != current.get("hermes_ssh_target", "")
+                            or (target and target != (hermes_remote(cfg) or {}).get("remote"))):
+                        return self.send_json({"error": ssh_approvals.CHANGED}, 409)
+                    if target:
+                        current["hermes_ssh_target"] = target
+                    else:
+                        current.pop("hermes_ssh_target", None)
+                        current.pop("remote_hermes_profile", None)
+                    save_projects(ps)
+                    publish(pid, {"type": "agents_changed"})
+                return self.send_json(agents_payload(current))
             if rest == ["hermes-profile"] and method == "POST":
                 want = str(self.body_json().get("profile") or "").strip()
                 cfg = load_config()
@@ -3551,13 +3602,16 @@ class Handler(BaseHTTPRequestHandler):
                     ps = projects()
                     for x in ps:
                         if x["id"] == pid:
+                            if x.get("hermes_ssh_target") != pr.get("hermes_ssh_target"):
+                                return self.send_json({"error": ssh_approvals.CHANGED}, 409)
+                            field = hermes_profile_field(x)
                             if want:
-                                x["hermes_profile"] = want
+                                x[field] = want
                             else:
-                                x.pop("hermes_profile", None)
+                                x.pop(field, None)
                     save_projects(ps)
                 log(f"hermes profile {pid} -> {want or 'default'}")
-                return self.send_json({"hermes_profile": want})
+                return self.send_json(agents_payload(find_project(pid)))
             if rest == ["stop"] and method == "POST":
                 with LOCK:
                     body = self.body_json()

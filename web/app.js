@@ -32,19 +32,20 @@ let customAgentErrors = [];
 let localHermes = [];
 let unboundHermes = {};
 let unavailableHermes = new Set();
-/* Hermes can live on two machines. This says which one a status is about and how the other one is doing. */
 function hermesLocalHint(h) {
   const loc = (h && h.local) || {};
-  const why = loc.state === "missing" ? `${LN} 沒有安裝 Hermes` : (loc.hint || `${LN} 上的 Hermes 目前不能用`);
-  return h && h.state === "ok" && HOST_SSH
-    ? `${why}，所以標成「${LN}」的專案不能用 Hermes。${HN} 上的 Hermes 是正常的，用 ${HN} 的專案就能用。`
-    : why;
+  return loc.state === "missing" ? `${LN} 沒有安裝 Hermes` : (loc.hint || `${LN} 上的 Hermes 目前不能用`);
 }
 
 function selectAgentStatuses() {
-  AG = cur?.host === "local" && allAgents.hermes?.local ? { ...allAgents, hermes: allAgents.hermes.local } : allAgents;
-  if (cur?.host === "local" && allAgents.hermes?.local && allAgents.hermes.local.state !== "ok") {
+  const native = cur?.host === "local" && !cur.hermes_ssh_target;
+  AG = native && allAgents.hermes?.local ? { ...allAgents, hermes: allAgents.hermes.local } : allAgents;
+  if (native && allAgents.hermes?.local && allAgents.hermes.local.state !== "ok") {
     AG = { ...AG, hermes: { ...AG.hermes, hint: hermesLocalHint(allAgents.hermes) } };
+  }
+  if (cur?.hermes_ssh_target && cur.hermes_ssh_target !== HOST_SSH) {
+    AG = { ...AG, hermes: { name: "Hermes", color: AG.hermes.color, state: "error", where: cur.hermes_ssh_target,
+      hint: "請重新連上原本的電腦，或改用本機 Hermes。", approval: {mode: "ssh_unavailable", target: cur.hermes_ssh_target} } };
   }
   const hermesEnabled = allAgents.hermes?.enabled !== false;
   ORDER = agentOrder.filter(a => allAgents[a]?.enabled !== false);
@@ -56,7 +57,7 @@ function selectAgentStatuses() {
   }
   if (hermesEnabled && localHermes.length && !onHost()) {
     AG = { ...AG };
-    if (cur?.host === "local" || !HOST_SSH) AG.hermes = { ...AG.hermes, name: "Hermes · 原生" };
+    if (native || (!HOST_SSH && !cur?.hermes_ssh_target)) AG.hermes = { ...AG.hermes, name: "Hermes · 原生" };
     const keys = [];
     for (const item of localHermes) {
       const key = "hermes:" + item.id;
@@ -71,6 +72,7 @@ function selectAgentStatuses() {
   AG = { ...AG, hermes: { ...hermes, nickname, nickname_key: profile?.nickname_key || hermes.nickname_key,
     approval: profile?.approval || hermes.approval,
     model: profile ? profile.model : hermes.model, name: nickname || hermes.name } };
+  hermesFiles = !AG.hermes.approval?.route?.scratch_id;
   const wrongHost = cur?.ssh_target && cur.ssh_target !== HOST_SSH;
   if (!hermesEnabled || unavailableHermes.has(AG.hermes.nickname_key) || wrongHost || (onHost() && !HOST_SSH)) {
     ORDER = ORDER.filter(a => a !== "hermes");
@@ -679,9 +681,12 @@ function poseOf(a) {
 function wayOut(a) {
   if (!AG[a] || !["login", "missing", "cli_missing"].includes(stateOf(a))) return "";
   const { s, hostAgent } = agentDisplayData(a);
-  return `<div class="way-out"><span>${esc(issueOf(a))}</span>${agentAction(a, s, hostAgent).replace(/(>登入) .*?(<)/, "$1$2")}</div>`;
+  const action = (a === "hermes" && hermesHostButton()) || agentAction(a, s, hostAgent).replace(/(>登入) .*?(<)/, "$1$2");
+  return `<div class="way-out"><span>${esc(issueOf(a))}</span>${action}</div>`;
 }
 $("#approvalHint").addEventListener("click", (e) => {
+  const host = e.target.closest("[data-hermes-host]");
+  if (host) return chooseHermesHost(host);
   const b = e.target.closest("[data-pop-login], [data-pop-host-login]");
   if (b) login(b.dataset.popLogin || b.dataset.popHostLogin, b.hasAttribute("data-pop-host-login"));
 });
@@ -743,6 +748,7 @@ function renderSwitch() {
   const label = !paired ? "一位回答" : paired === "analysis" ? "大家一起看" : "各做一版";
   if (mode.dataset.label !== label) { mode.dataset.label = label; mode.innerHTML = label + DOWN_SVG; }
   if (mode.hidden) closeModes();
+  else if (!$("#modeMenu").hidden) renderModes();
   $("#composer").style.setProperty("--c", color(paired ? participants[0] : selected));
   if (!runs.length) $("#input").placeholder = paired === "worktree" ? "想改什麼？大家各做一版…" : paired === "direct" ? "想改什麼？" : paired === "analysis" ? "問一個問題，大家各自回答…" : stateOf(selected) === "login" ? `${aname(selected)} 還在睡，登入就會醒來` : `跟 ${aname(selected)} 說…`;
   $("#composer").classList.toggle("several", !!paired);
@@ -780,21 +786,55 @@ function closeModes(refocus) {
   $("#modeBtn").setAttribute("aria-expanded", "false");
   if (refocus) $("#modeBtn").focus();
 }
-function openModes() {
-  closeAgentPopover();
+let checkingGroups = null;
+async function checkGroups() {
+  const id = cur.id;
+  if (checkingGroups === id) return renderModes();
+  checkingGroups = id;
+  renderModes();
+  try {
+    showAgentStatus(await api("/agents/host/refresh", {method: "POST"}));
+  } catch (e) {
+    if (cur?.id === id) toast("狀態檢查失敗，請再試一次。");
+  } finally {
+    if (checkingGroups === id) checkingGroups = null;
+    if (cur?.id === id && !$("#modeMenu").hidden) renderModes();
+  }
+}
+function renderModes() {
   const menu = $("#modeMenu"), now = !paired ? "one" : paired === "analysis" ? "analysis" : "worktree";
-  menu.innerHTML = MODES.map(([k, cls, name, about]) => {
+  const checking = checkingGroups === cur?.id;
+  const needsUpdate = onHost() && !groupRevision && ORDER.some(a => stateOf(a) === "ok");
+  const reason = checking ? "正在檢查遠端夥伴…" : needsUpdate ? "請重新配對以更新遠端門衛。"
+    : onHost() && !groupRevision ? "無法確認遠端夥伴的狀態，請檢查連線。" : "";
+  let html = MODES.map(([k, cls, name, about]) => {
     const can = k === "one" || k === now || hasGroup(k);
+    const missing = k === "worktree" ? "現在沒有兩位以上能在這個資料夾各做一版。" : "要有兩位以上準備好的夥伴。";
     return `<button type="button" role="menuitemradio" class="${cls}" data-mode="${k}" aria-checked="${k === now}"${can ? "" : " disabled"}>${CHK_SVG}<b>${name}</b>` +
-      `<small>${can ? about : k === "worktree" ? "現在沒有兩位以上能在這個資料夾各做一版。" : "要有兩位以上準備好的夥伴。"}</small></button>`;
+      `<small>${can ? about : reason || missing}</small></button>`;
   }).join("");
+  if (onHost() && (!hasGroup("analysis") || !hasGroup("worktree")) && !checking) {
+    html += `<button type="button" role="menuitem" data-group-action="${needsUpdate ? "pair" : "check"}"><b>${needsUpdate ? "重新配對" : "再檢查一次"}</b></button>`;
+  }
+  if (menu._html === html && !menu.hidden) return;
+  const focus = menu.contains(document.activeElement) && document.activeElement.dataset.mode;
+  menu._html = html;
+  menu.innerHTML = html;
   menu.hidden = false;
   floatBy(menu, $("#modeBtn"), true);
+  (menu.querySelector(`[data-mode="${focus}"]:enabled`) || menu.querySelector("[aria-checked=true]")).focus({ focusVisible: false });
+}
+function openModes() {
+  closeAgentPopover();
   $("#modeBtn").setAttribute("aria-expanded", "true");
-  menu.querySelector("[aria-checked=true]").focus({ focusVisible: false });
+  if (onHost() && (!hasGroup("analysis") || !hasGroup("worktree"))) checkGroups();
+  else renderModes();
 }
 $("#modeBtn").onclick = () => ($("#modeMenu").hidden ? openModes() : closeModes());
 $("#modeMenu").onclick = (e) => {
+  const action = e.target.closest("[data-group-action]")?.dataset.groupAction;
+  if (action === "check") return checkGroups();
+  if (action === "pair") return repairHost();
   const b = e.target.closest("button[data-mode]");
   if (!b) return;
   const mode = b.dataset.mode;
@@ -1211,11 +1251,35 @@ async function chooseProfile(id, lab) {
   if (id === hermesProfile) return;
   try {
     const j = await api(`/projects/${cur.id}/hermes-profile`, { method: "POST", body: { profile: id } });
-    hermesProfile = j.hermes_profile || "";
-    sl.cache = {};
-    selectAgentStatuses(); renderAgentStatus(); renderComposer();
+    if (cur?.id !== j.project_id) return;
+    showAgentStatus(j);
     toast(`下一則訊息開始由 ${lab} 接手，前面的對話會一起交給它`);
   } catch (e) { toast(e.message); renderAgentStatus(); }
+}
+
+function hermesHostButton() {
+  if (cur?.host !== "local" || (!HOST_SSH && !cur.hermes_ssh_target)) return "";
+  const target = cur.hermes_ssh_target ? "" : HOST_SSH;
+  if (unavailableHermes.has(target ? allAgents.hermes.nickname_key : "native")) return "";
+  return `<button type="button" class="btn soft sm" data-hermes-host="${esc(target)}"${runs.length ? " disabled" : ""}>改用 ${esc(target ? HN : LN)} 的 Hermes</button>`;
+}
+
+async function chooseHermesHost(button) {
+  const pid = cur.id, target = button.dataset.hermesHost;
+  button.disabled = true;
+  try {
+    const catalog = await api(`/projects/${pid}/hermes-host`, {method: "POST",
+      body: {target, previous: cur.hermes_ssh_target || ""}});
+    if (cur?.id !== pid) return;
+    closeAgentPopover();
+    showAgentStatus(catalog);
+    pick("hermes");
+    if (target && !AG.hermes.approval?.enabled) await loadAgents(true);
+  } catch (e) {
+    button.disabled = false;
+    toast(e.message);
+    if (e.status === 409) loadAgents(false);
+  }
 }
 
 const STATE_LABELS = { ok: "準備好了", login: "還沒登入", missing: "還沒安裝", cli_missing: "少了指令工具", off: "目前關閉", checking: "正在確認", error: "連不上" };
@@ -1296,9 +1360,10 @@ function renderAgentPopoverContent(a) {
   const doing = run ? (awaitingApproval(run) ? "在等你決定" : "正在忙") : s.custom ? "準備好了" : STATE_LABELS[s.state] || "連不上";
 
   let body = !ok && s.hint ? `<p class="pop-hint">${esc(s.hint)}</p>` : "";
-  const act = agentAction(a, s, hostAgent);
+  const act = (a === "hermes" ? hermesHostButton() : "") + agentAction(a, s, hostAgent);
   if (act || !ok) body += `<div class="pop-actions">${act}${ok || s.state === "checking" || s.state === "off" ? "" : '<button type="button" class="btn soft sm" data-pop-check>再檢查一次</button>'}</div>`;
   if (ok && isHermes) {
+    if (a === "hermes" && !hermesFiles) body += `<p class="pop-hint">${esc(hintOf(a))}</p>`;
     const profs = a === "hermes" ? profileOpts() : [];
     if (profs.length > 1) body += pickList("data-pop-profile", profs.map(([id, lab]) => [id, lab]), hermesProfile || profs[0][0], "這個資料夾用哪個身分");
     body += `<div class="fld"><span>模型</span><span class="val${s.model ? " no-i18n" : ""}">${esc(s.model || "由 Hermes 決定")}</span></div>`;
@@ -1310,6 +1375,9 @@ function renderAgentPopoverContent(a) {
     if (s.supports_ultracode) body += pickList("data-pop-ultra", ultraOptions, reasoningOption(s, "ultracode"), "Ultracode");
   }
   if (ok) body += approvalNotice(s.approval, {agent: a});
+  if (s.approval?.mode === "ssh_unavailable" && HOST_SSH && (onHost() || cur?.hermes_ssh_target === HOST_SSH)) {
+    body += '<button type="button" class="btn soft sm" data-pop-pair>重新配對</button>';
+  }
   if (!hostAgent && cur?.host !== "local" && HOST_SSH && a !== "hermes" && s.host && s.host.state !== "ok") {
     body += `<div class="fld"><span>在${esc(HN)}上${esc(STATE_LABELS[s.host.state] || "連不上")}</span>` +
       (s.host.state === "login" ? `<button type="button" class="link" data-pop-host-login="${esc(a)}">登入</button>` : "") + `</div>`;
@@ -1326,6 +1394,8 @@ function renderAgentPopoverContent(a) {
   const picked = (b) => b.options[b.selectedIndex].textContent;
   on("[data-pop-login]", () => { closeAgentPopover(); login(a); });
   on("[data-pop-host-login]", () => { closeAgentPopover(); login(a, true); });
+  on("[data-hermes-host]", chooseHermesHost);
+  on("[data-pop-pair]", repairHost);
   on("[data-pop-check]", async (b) => { b.disabled = true; b.textContent = "檢查中…"; if (!await loadAgents(true)) toast("狀態檢查失敗，請再試一次。"); });
   on("[data-pop-model]", (b) => { b.blur(); setAgentModel(a, b.value, picked(b)); }, "change");
   on("[data-pop-effort]", (b) => { b.blur(); setAgentReasoning(a, "effort", b.value); }, "change");
@@ -1555,6 +1625,10 @@ function renderSettingsPage() {
     let cfgRows = "";
     if (cfgA.enabled) {
       if (a === "hermes") {
+        // An unlinked native profile has no card on the bench.
+        if (!ORDER.includes("hermes") && hermesHostButton()) {
+          cfgRows += `<div class="sp-subrow"><b class="no-i18n">${esc(cur.name)}</b>${hermesHostButton()}</div>`;
+        }
         cfgRows += approvalNotice(st.local?.approval, {agent: a, name: LN});
         if (dual) cfgRows += approvalNotice(st.approval?.route ? st.approval : st.host_approval, {agent: a, name: HN});
         const mod = st.model || st.local?.model || "由 Hermes 決定";
@@ -1749,6 +1823,7 @@ function renderSettingsPage() {
   policyManager.render();
   for (const a of opened) body.querySelector(`details [data-faces="${CSS.escape(a)}"]`)?.closest("details").setAttribute("open", "");
   body.scrollTop = scroll;
+  body.querySelector("[data-hermes-host]")?.addEventListener("click", e => chooseHermesHost(e.currentTarget));
   wireFaces(body);
   body.querySelector(`.cast [aria-selected=true]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   nav.querySelectorAll("[data-sp-jump]").forEach((b) => {
@@ -1851,7 +1926,7 @@ function renderSettingsPage() {
   body.querySelector("#spSaveNames").onclick = () => {
     patchSettings({ names: { laptop: body.querySelector("#spLaptopName").value, host: body.querySelector("#spHostName").value } }, "名稱已更新");
   };
-  body.querySelector("#spPairHost").onclick = () => { closeSettings(); askFolder(); if (!HOST_SSH) pairHost(false); };
+  body.querySelector("#spPairHost").onclick = () => { closeSettings(); askFolder(); pairHost(false); };
   body.querySelector("#spUnpairHost")?.addEventListener("click", () => { $("#disconnectHost").click(); });
   const pmList = body.querySelector("#spPathMap");
   pmList.querySelectorAll("[data-pm-del]").forEach((b) => b.onclick = () => b.closest(".sp-pm-row").remove());
@@ -1942,8 +2017,17 @@ function showAgentStatus(j) {
   unboundHermes = j.unbound_hermes || {};
   unavailableHermes = new Set([...Object.keys(unboundHermes), ...(j.deleted_hermes || [])]);
   wearFaces(j.faces);
-  HOST_SSH = j.host || ""; selectAgentStatuses();
+  if (cur) {
+    if (cur.hermes_ssh_target !== j.hermes_ssh_target || hermesProfile !== j.hermes_profile) {
+      sl.cache = {};
+      sk.places = null;
+    }
+    cur.hermes_ssh_target = j.hermes_ssh_target;
+    hermesProfile = j.hermes_profile || "";
+  }
+  HOST_SSH = j.host || "";
   if (j.names) { HN = j.names.host || HN; LN = j.names.laptop || LN; applyNames(); }
+  selectAgentStatuses();
   renderAgentStatus();
   if (!$("#settingsPage").hidden && settingsData) {
     renderSettingsPage();
@@ -2048,13 +2132,22 @@ function askMacFolder() {
 
 const locationBox = $("#locationBox");
 let setupRequest = 0;
+let repairProject = "";
 
 function askFolder() {
+  repairProject = "";
   $("#sshSetup").hidden = true;
   $("#disconnectHost").hidden = !HOST_SSH;
   $("#hostChoiceHint").textContent = HOST_SSH || "讓夥伴在別台 Mac 上工作";
   $("#setupStatus").textContent = "";
   locationBox.showModal();
+}
+function repairHost() {
+  closeModes();
+  closeAgentPopover();
+  askFolder();
+  repairProject = cur.id;
+  pairHost(false);
 }
 $("#disconnectHost").onclick = async () => {
   const target = HOST_SSH;
@@ -2113,7 +2206,7 @@ async function pairHost(submit) {
     HOST_SSH = job.target;
     locationBox.close();
     loadAgents(false);
-    openPicker("host");
+    if (repairProject !== cur?.id) openPicker("host");
   } catch (err) {
     if (active()) status.textContent = err.message;
   } finally {
@@ -2628,6 +2721,8 @@ function showEmpty() {
 let projectRequest = 0;
 async function openProject(id) {
   const request = ++projectRequest;
+  closeModes();
+  closeAgentPopover();
   document.body.classList.remove("drawer");
   if (!cur || cur.id !== id) { clearPending(); paired = false; }
   if (es) { es.close(); es = null; }
@@ -2636,7 +2731,7 @@ async function openProject(id) {
   catch (e) { toast(e.message); return; }
   if (request !== projectRequest) return;
   reviewCache.clear();
-  cur = j.project; msgs = j.messages; runs = j.runs; hermesFiles = j.hermes_files !== false;
+  cur = j.project; msgs = j.messages; runs = j.runs;
   chatPolicy = j.policy;
   hermesProfile = j.hermes_profile || "";
   sk.places = null;
