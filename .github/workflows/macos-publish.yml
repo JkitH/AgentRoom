@@ -1,0 +1,101 @@
+name: Publish macOS release
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Confirm publication by pasting vVERSION@RUN_ID:SHA256 from the tested main build'
+        required: true
+        type: string
+
+permissions: {}
+concurrency: macos-publish
+
+jobs:
+  validate:
+    # Numeric IDs bind this workflow to JkitH/AgentRoom and SnorlaxGotcha.
+    # A re-run inherits the original actor's permissions, so require a fresh dispatch.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository_id == '1490742311' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == '35795004' &&
+      github.triggering_actor == github.actor &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      run_id: ${{ steps.check.outputs.run_id }}
+      digest: ${{ steps.check.outputs.digest }}
+    steps:
+      - name: Verify the approved build and version
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        shell: bash
+        run: |
+          if [[ ! "$CONFIRMATION" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+)@([1-9][0-9]*):([0-9a-f]{64})$ ]]; then
+            echo 'Copy the full confirmation line from the successful main build.' >&2
+            exit 1
+          fi
+          tag=${BASH_REMATCH[1]}
+          run_id=${BASH_REMATCH[2]}
+          digest=${BASH_REMATCH[3]}
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$run_id" | jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            .path == ".github/workflows/macos-build.yml" and
+            .event == "push" and .conclusion == "success" and
+            .head_repository.full_name == $repo and .head_branch == "main" and .head_sha == $sha'
+          version=$(gh api -H 'Accept: application/vnd.github.raw+json' "$repo/contents/mac/Info.plist?ref=$GITHUB_SHA" |
+            python3 -c 'import plistlib, sys; print(plistlib.loads(sys.stdin.buffer.read())["CFBundleShortVersionString"])')
+          [[ "$tag" == "v$version" ]] || { echo 'Version does not match Info.plist.' >&2; exit 1; }
+          gh api "$repo/git/matching-refs/tags/$tag" | jq -e --arg ref "refs/tags/$tag" 'all(.[]; .ref != $ref)' ||
+            { echo 'Cannot confirm the tag is unused. Existing versions must not be replaced.' >&2; exit 1; }
+          printf 'tag=%s\nrun_id=%s\ndigest=%s\n' "$tag" "$run_id" "$digest" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: validate
+    # Do not let a retry of only this job reuse a previous successful validation.
+    if: github.run_attempt == '1' && github.triggering_actor == github.actor
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.validate.outputs.run_id }}
+          name: macos
+      - name: Verify the exact DMG and publish a new version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          DIGEST: ${{ needs.validate.outputs.digest }}
+        run: |
+          dmg=AgentRoom-universal.dmg
+          [[ -f "$dmg" && ! -L "$dmg" && -f "$dmg.sha256" && ! -L "$dmg.sha256" ]] || exit 1
+          printf '%s  %s\n' "$DIGEST" "$dmg" | cmp - "$dmg.sha256"
+          sha256sum --check "$dmg.sha256"
+          repo="repos/$GITHUB_REPOSITORY"
+          head_sha=$(gh api "$repo/git/ref/heads/main" --jq .object.sha)
+          [[ "$head_sha" == "$GITHUB_SHA" ]] || { echo 'main moved. Review the new build.' >&2; exit 1; }
+          # Atomic create only. A conflicting tag must fail even if added after validation.
+          gh api --method POST "$repo/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --silent
+          cat > notes.md <<'NOTES'
+          **macOS 13+ · Apple Silicon & Intel**
+
+          Download **AgentRoom-universal.dmg** below and drag AgentRoom into Applications. The app includes Python and Git for local projects, including **Separate copies**. Install and sign in to the AI CLIs you want to use. This build is ad hoc signed and has not been notarized by Apple.
+
+          請下載下方的 **AgentRoom-universal.dmg**，把 AgentRoom 拖到「應用程式」。本機專案已內建 Python 和 Git，使用「各做一版」無須另裝開發工具。請另外安裝並登入你要使用的 AI 命令列工具。此版本使用臨時簽章，尚未經 Apple 公證。
+          NOTES
+          gh release create "$TAG" "$dmg" "$dmg.sha256" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest --title "AgentRoom $TAG" --notes-file notes.md

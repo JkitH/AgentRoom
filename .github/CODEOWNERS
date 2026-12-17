@@ -1,0 +1,4 @@
+# Request release maintainer review for changes to CI and the DMG toolchain.
+/.github/                 @SnorlaxGotcha
+/mac/                     @SnorlaxGotcha
+/tests/check_mac_bundle.* @SnorlaxGotcha
