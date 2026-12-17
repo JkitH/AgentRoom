@@ -541,7 +541,7 @@ $("#msgs").addEventListener("click", async e => {
     } else if (action.startsWith("resolve-")) {
       cache.busy = true; render();
       await api(route, {method: "POST", body: {action: "resolve", agent: action.slice(8), commit: cache.review.commit,
-        expected_remote_revision: onHost() ? groupRevision : undefined}});
+        ui_language: I18N.lang, expected_remote_revision: onHost() ? groupRevision : undefined}});
     } else {
       cache.busy = true; render();
       const result = await api(route, {method: "POST", body: {action, commit: cache.review.commit}});
@@ -1716,7 +1716,7 @@ function renderSettingsPage() {
     </div>
     <div class="modes" role="radiogroup" aria-label="外觀">${mode("light", "淺色")}${mode("dark", "深色")}</div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>語言</b><p class="sp-desc">只會換介面的文字，對話內容不會變。</p></div>
+      <div class="sp-info"><b>語言</b><p class="sp-desc">選擇英文介面時，內建夥伴預設用英文回覆。既有對話會保留原文。</p></div>
       <div class="sp-ctrl"><div class="sp-pills" role="group" aria-label="語言" id="settingsLanguages"></div></div>
     </div>
     <div class="sp-subrow">
@@ -2860,7 +2860,7 @@ async function send() {
   input.value = ""; autosize();
   try {
     await api(`/projects/${saved.pid}/send`, { method: "POST", body: {
-      ...target, text, files, expected_policy_revision: chatPolicy?.revision
+      ...target, text, files, ui_language: I18N.lang, expected_policy_revision: chatPolicy?.revision
     } });
   } catch (e) {
     if (cur?.id === saved.pid && project === projectRequest && submission === lastSubmission && composerEmpty()) {

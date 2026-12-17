@@ -164,6 +164,26 @@ class CompanionsBrowser(ProjectService):
         expect(page.locator("html")).to_have_attribute("lang", "en")
         self.assertEqual(self.errors, [])
 
+    def test_reply_language_follows_the_interface_in_a_resumed_chat(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        page = self.open()
+        page.locator('[data-a="codex"]').click()
+        for lang, text in [("zh-TW", "先看一下"), ("en", "What could we improve?"), ("zh-CN", "继续")]:
+            with self.subTest(lang=lang):
+                page.evaluate("lang => I18N.set(lang)", lang)
+                page.locator("#input").fill(text)
+                with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
+                    page.locator("#sendBtn").click()
+                self.assertEqual(sent.value.json()["message"]["text"], text)
+                self.assertNotIn("error", self.wait_done(pid))
+                expect(page.locator(".live")).to_have_count(0)
+                request = json.loads(self.cli.with_suffix(".turn-args").read_text())
+                self.assertEqual(request["method"], "thread/start" if lang == "zh-TW" else "thread/resume")
+                prompt = request["turn"]["input"][0]["text"]
+                self.assertEqual("Use English for progress updates and the final reply" in prompt, lang == "en")
+                self.assertEqual("使用者的語言回覆" in prompt, lang != "en")
+        self.assertEqual(self.errors, [])
+
     def test_character_change_shows_everywhere_and_taken_ones_are_locked(self):
         self.api("projects", {"host": "local", "path": str(self.project)})
         page = self.open()

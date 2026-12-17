@@ -176,7 +176,12 @@ else:
     reply = str(Path.cwd())
     if "--mode" in sys.argv and sys.argv[sys.argv.index("--mode")+1] == "plan":
         assert "ANALYSIS_TEST" in sys.argv[-1] and "--dangerously-skip-permissions" not in sys.argv
-        perms = json.loads(sys.argv[sys.argv.index("--settings")+1])["permissions"]
+        assert "[AgentRoom read-only project snapshot]" in sys.argv[-1]
+        if "READCHECK" in sys.argv[-1]:
+            assert "analysis-input.txt" in sys.argv[-1]
+        policy = json.loads(sys.argv[sys.argv.index("--settings")+1])
+        assert policy["allowNonWorkspaceAccess"] is False
+        perms = policy["permissions"]
         assert "write_file(*)" in perms["deny"] and "command(*)" in perms["deny"]
         await_release()
         reply = "Antigravity finished"
@@ -417,10 +422,11 @@ else:
     os.execv(sys.executable, command)
 """)
 
-    def send_remote(self, pid, agent, text):
+    def send_remote(self, pid, agent, text, ui_language=None):
         info = self.api(f"agents/refresh?pid={pid}", {})["agents"][agent]["approval"]
         self.assertEqual(info["mode"], "ssh_interactive", info)
-        return self.api(f"projects/{pid}/send", dict(agent=agent, text=text, expected_recipient=info.get("route", {}).get("key", agent),
+        return self.api(f"projects/{pid}/send", dict(agent=agent, text=text, ui_language=ui_language,
+                        expected_recipient=info.get("route", {}).get("key", agent),
                         expected_approval=info["mode"], expected_remote_revision=info["remote_revision"]))
 
     def test_pair_real_gate_and_keep_projects_independent(self):
@@ -502,10 +508,13 @@ else:
         for host, path in [("local", self.project), ("host", self.mini)]:
             pid = self.api("projects", {"host":host, "path":str(path)})["project"]["id"]
             if host == "host":
-                sent = self.send_remote(pid, "claude", "HANDOFF_TEST")
+                sent = self.send_remote(pid, "claude", "HANDOFF_TEST", ui_language="en")
             else:
                 sent = self.api(f"projects/{pid}/send", {"agent":"claude", "text":"HANDOFF_TEST"})
             self.assertEqual(self.wait_done(pid)["text"], "Claude reviewed the result")
+            if host == "host":
+                request = json.loads((self.mini.parent / ".local/bin/codex.turn-args").read_text())
+                self.assertIn("Use English", request["turn"]["input"][0]["text"])
             log = self.api(f"projects/{pid}/messages")["messages"]
             self.assertEqual([m["role"] for m in log], ["user","agent","agent","agent"])
             self.assertEqual([(m["agent"],m["phase"]) for m in log[1:]],
@@ -665,6 +674,7 @@ else:
                                           "expected_remote_revision": there["group_revision"]})
         self.wait_done(host)
         history = self.api(f"projects/{host}/messages")["messages"]
+        self.assertEqual(next(m["text"] for m in history[-2:] if m["agent"] == "gemini"), "Antigravity finished")
         self.assertEqual(next(m["text"] for m in history[-2:] if m["agent"] == "hermes"), "Hermes read the project")
         self.assertFalse((self.mini / "analysis-write.txt").exists())
         omit.write_text(json.dumps([["codex", "can_worktree"], ["hermes", "can_worktree"], ["hermes", "can_analyze"]]))

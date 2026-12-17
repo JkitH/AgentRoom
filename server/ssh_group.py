@@ -7,6 +7,7 @@ import signal
 import subprocess
 import time
 
+import antigravity_cli
 from claude_stdio import frame
 from ssh_protocol import DECISION_SECONDS, Link, MAX_FRAME, require
 from stream_io import byte_lines
@@ -147,7 +148,7 @@ def run(req, argv, env, cwd, max_prompt, workspace, current, model_after, on_lau
     agy = req["agent"] == "gemini"
     editor = req["agent"] == "claude" and req["group"] != "analysis"
     if agy:
-        argv += ["-p", prompt]
+        argv += antigravity_cli.prompt_args(prompt, cwd, readonly=req["group"] == "analysis")
     elif editor:
         argv += ["--input-format", "stream-json"]
     started = time.time()

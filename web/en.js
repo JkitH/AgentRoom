@@ -543,7 +543,7 @@ const englishUI = (() => {
     "跟隨系統外觀": "Follow system appearance",
     "外觀": "Appearance",
     "語言": "Language",
-    "只會換介面的文字，對話內容不會變。": "Changes the interface language. Your conversations stay as written.",
+    "選擇英文介面時，內建夥伴預設用英文回覆。既有對話會保留原文。": "With the English interface, built-in agents reply in English by default. Past messages stay as written.",
     "改完自動更新預覽": "Auto-refresh preview",
     "預覽打開時，夥伴每次做完就重新整理。": "Refresh an open preview whenever an agent finishes.",
     "保留原始輸出": "Keep raw output",
