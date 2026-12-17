@@ -233,7 +233,7 @@ def gemini_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
         argv += ["--model", cfg["model"]]
     if session:
         argv += ["--conversation", session]
-    argv += ["-p", prompt]  # -p takes the prompt as its value
+    argv += antigravity_cli.prompt_args(prompt, cwd, readonly=not cfg.get("worktree"))
     return argv, None
 
 

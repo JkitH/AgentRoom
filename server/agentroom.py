@@ -1534,6 +1534,11 @@ def unsubscribe(pid: str, q):
 
 # ------------------------------------------------------------------ hand-over prompt
 
+ENGLISH_REPLIES = ("[AgentRoom] The interface is in English. Use English for progress updates and the final reply "
+                   "on this turn, even if the message, history or handoff uses another language. "
+                   "Honor explicit requests from the user for another language or a translation.")
+
+
 def who(m: dict) -> str:
     if m.get("role") == "user":
         if m.get("agents"):
@@ -1564,7 +1569,8 @@ def render_history(msgs: list, budget: int, per_msg: int, root: str = "") -> str
 
 
 def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str, cfg: dict, fresh: bool,
-                 folder_note: str | None = None, automatic: bool = False, instance_key="", instance_name="", analysis=False, worktree=False, direct=False) -> str:
+                 folder_note: str | None = None, automatic: bool = False, instance_key="", instance_name="",
+                 analysis=False, worktree=False, direct=False, english_replies=False) -> str:
     name = instance_name or AGENTS[agent]["name"]
     others = "、".join(AGENTS[a]["name"] for a in ORDER if a != agent)
     if agent == "hermes" and instance_name:
@@ -1572,12 +1578,17 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
     # The last message is the current request, or the previous agent's output which
     # is supplied explicitly in the work order/review prompt.
     prior = msgs[:-1]
+    # The interface can change mid-session. Keep the current preference after
+    # all history, handoff instructions and reminders, outside the saved message.
+    if not fresh and not analysis:
+        user_text += "\n\n" + TURN_REMINDER
+    user_text += "\n\n" + (ENGLISH_REPLIES if english_replies else "請用使用者的語言回覆。")
     if analysis:
         history = render_history(prior, cfg["context_chars"], cfg["per_message_chars"], project["path"])
         instruction = ("你是本輪唯一的寫入者，請直接修改這個專案。" if direct else
                        "請在你目前的工作目錄依需求改檔，服務會保存差異供使用者審查。" if worktree
                        else "請在專案資料夾唯讀分析。")
-        return (f"你是 {name}，{instruction}獨立用使用者的語言回覆。\n"
+        return (f"你是 {name}，{instruction}請獨立作答。\n"
                 + (f"【之前的對話紀錄】\n{history}\n\n" if history else "")
                 + "【本次問題】\n" + user_text)
     parts = []
@@ -1591,8 +1602,7 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
             + folder +
             f"對話紀錄裡 {others} 說的話與做的事是他們的，不是你的；需要時可直接看專案資料夾裡的實際檔案確認。\n"
             "要給使用者看圖片時，把圖存在專案資料夾裡，用 Markdown 圖片語法 ![說明](圖片完整路徑)，AgentRoom 會直接顯示。\n"
-            + WORK_STANDARD + "\n"
-            "回覆使用使用者的語言。")
+            + WORK_STANDARD)
         history = prior
     else:
         history = prior[st["seen"].get(instance_key or agent, 0):]
@@ -1602,12 +1612,10 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
         title = "【之前的對話紀錄】" if fresh else "【你上次回覆之後，房間裡的新對話】"
         parts.append(title + "\n" + render_history(history, cfg["context_chars"], cfg["per_message_chars"],
                                                     project["path"]))
-    # A resumed session saw the work standard only on its first turn, long ago; say it again briefly.
-    reminder = "" if fresh else "\n\n" + TURN_REMINDER
     if parts:
-        parts.append(("【AgentRoom 自動交接】\n" if automatic else "【使用者現在對你說】\n") + user_text + reminder)
+        parts.append(("【AgentRoom 自動交接】\n" if automatic else "【使用者現在對你說】\n") + user_text)
         return "\n\n".join(parts)
-    return user_text + reminder
+    return user_text
 
 
 # ------------------------------------------------------------------ turns
@@ -1662,6 +1670,7 @@ class Turn:
         if self.custom:
             self.identity = {"instance_name": self.custom["name"]}
         self.text = text
+        self.english_replies = False
         self.files = files or []
         self.phase = phase
         self.handoff_from = ""
@@ -1982,6 +1991,9 @@ class Turn:
             visible = not (self.remote and not self.remote_path)
             user_text += "\n\n" + att.prompt_note(self.files, self.project["path"], self.agent, visible)
         if self.custom:
+            # A custom CLI expects the user's original text on stdin.
+            if self.english_replies:
+                env["AGENTROOM_REPLY_LANGUAGE"] = "en"
             argv = [self.custom["command"], *self.custom["args"]]
             return self.run_process(argv, user_text, user_text, None, env)
 
@@ -2048,7 +2060,7 @@ class Turn:
                         "你這一輪看不到也改不了裡面的檔案；請根據對話內容協助，需要檔案內容時請使用者或其他 agent 提供。\n")
             prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None,
                                   folder_note=note, automatic=bool(self.phase), analysis=self.parallel,
-                                  worktree=self.worktree, direct=self.direct_write)
+                                  worktree=self.worktree, direct=self.direct_write, english_replies=self.english_replies)
             if not self.host:
                 prompt = to_remote(prompt, cfg)
             ac = cfg["agents"].get(self.agent, {})
@@ -2086,7 +2098,8 @@ class Turn:
         else:
             prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None,
                                   automatic=bool(self.phase), instance_key=self.key,
-                                  instance_name=self.identity.get("instance_name", ""), analysis=self.parallel, worktree=self.worktree, direct=self.direct_write)
+                                  instance_name=self.identity.get("instance_name", ""), analysis=self.parallel,
+                                  worktree=self.worktree, direct=self.direct_write, english_replies=self.english_replies)
             ac = dict(cfg["agents"].get(self.agent, {}), analysis=self.parallel, worktree=self.worktree or self.direct_write)
             if self.agent == "claude":
                 ac["allow_handoff"] = not self.phase and not self.parallel and self.hops < self.limit
@@ -2440,6 +2453,7 @@ class Turn:
                     msg["error"], following = "交接對象已停用。", None
                 else:
                     following.hops, following.limit = self.hops + 1, self.limit
+                    following.english_replies = self.english_replies
                     following.auto_revision = None if self.controlled or following.controlled else self.auto_revision
                     following.handoff_from = self.identity.get("instance_name") or AGENTS[self.agent]["name"]
             if following or self.phase or msg.get("limit_reached"):
@@ -2640,7 +2654,7 @@ def review_op(project, action, **fields):
 
 def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False, worktree=False,
                participants=None, source=None, direct_writer=None, expected_approval=None, expected_recipient=None,
-               expected_policy_revision=None, expected_remote_revision=None):
+               expected_policy_revision=None, expected_remote_revision=None, ui_language=None):
     group_probe = None
     if analysis and is_host(project):
         group_probe = ssh_probe(project, "group")
@@ -2740,6 +2754,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         history = messages(pid) if analysis else None
         for turn in turns:
             turn.user_msg = user_msg
+            turn.english_replies = ui_language == "en"
             if policy["mode"] == "auto" and not analysis and not turn.remote:
                 turn.auto_revision = policy["revision"]
             turn.direct_write = turn.agent == direct_writer
@@ -3394,6 +3409,7 @@ class Handler(BaseHTTPRequestHandler):
                                 + "\n衝突檔案：" + "、".join(info.get("conflicts", [])))
                         msg, err = start_turn(pr, agent, task, analysis=True, worktree=True, participants=[agent],
                                               source={"rid": rid, "commit": info["commit"]},
+                                              ui_language=b.get("ui_language"),
                                               expected_remote_revision=b.get("expected_remote_revision"))
                         return self.send_json({"error": err} if err else {"message": msg}, 409 if err else 200)
                     result = review_op(pr, action, rid=rid, path=(qs.get("path") or [None])[0], commit=b.get("commit"))
@@ -3457,6 +3473,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json({"error": ssh_approvals.CHANGED if probe else ssh_approvals.UNAVAILABLE}, 409)
                 msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), analysis,
                                       worktree, participants=b.get("agents"), direct_writer=direct,
+                                      ui_language=b.get("ui_language"),
                                       expected_approval=b.get("expected_approval"),
                                       expected_recipient=b.get("expected_recipient"),
                                       expected_remote_revision=b.get("expected_remote_revision"),

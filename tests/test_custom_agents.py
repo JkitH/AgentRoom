@@ -214,6 +214,15 @@ if "WAIT" in prompt:
         history = self.api(f"projects/{pid}/messages")["messages"]
         self.assertEqual([m["agent"] for m in history], ["pause"] * 4)
 
+    def test_reply_language_hint_preserves_custom_stdin(self):
+        self.install(cli("probe", "text", "-c",
+                         "import os, sys; print(os.getenv('AGENTROOM_REPLY_LANGUAGE', '-'), sys.stdin.read(), end='')"))
+        pid = self.open_local(self.project)
+        text = "  中文\n"
+        for lang, hint in [("en", "en"), ("zh-TW", "-"), ("unexpected", "-")]:
+            self.api(f"projects/{pid}/send", {"agent": "probe", "text": text, "ui_language": lang})
+            self.assertEqual(self.wait_done(pid)["text"], hint + " " + text)
+
     def test_cli_inherits_hermes_approval_setting(self):
         pid = self.open_local(self.project)
         probe = cli("env", "text", "-c", "import os; print(os.getenv('HERMES_YOLO_MODE', 'unset'), end='')")
