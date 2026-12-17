@@ -3180,9 +3180,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": str(e)}, 400)
         if p == ["names"] and method == "POST":
             return self.send_json(save_names(self.body_json()))
-        if p == ["agents", "hermes", "refresh"] and method == "POST":
-            refresh_hermes_models(load_config(), not native_hermes_project(project))
-            return self.send_json(agents_payload(project))
+        if method == "POST" and p in (["agents", "refresh"], ["agents", "host", "refresh"],
+                                      ["agents", "hermes", "refresh"], ["agents", "claude", "refresh"]):
+            if p[1] == "host":
+                cfg = load_config()
+                if project and hermes_remote(cfg, project):
+                    check_remote_agents(cfg)
+            elif p[1] == "hermes":
+                refresh_hermes_models(load_config(), not native_hermes_project(project))
+            elif p[1] == "claude":
+                refresh_local_claude()
+            else:
+                check_agents(include_remote=not native_hermes_project(project))
+            # The user may have switched Hermes hosts or profiles while a CLI was responding.
+            return self.send_json(agents_payload(find_project(pid) if pid else None))
         if p == ["agents", "hermes", "nickname"] and method == "POST":
             body = self.body_json()
             try:
@@ -3199,17 +3210,6 @@ class Handler(BaseHTTPRequestHandler):
                     set_hermes_binding(body.get("key"), body.get("bound"))
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
-            return self.send_json(agents_payload(project))
-        if p == ["agents", "claude", "refresh"] and method == "POST":
-            refresh_local_claude()
-            return self.send_json(agents_payload(project))
-        if p == ["agents", "host", "refresh"] and method == "POST":
-            cfg = load_config()
-            if project and hermes_remote(cfg, project):
-                check_remote_agents(cfg)
-            return self.send_json(agents_payload(find_project(pid)))
-        if p == ["agents", "refresh"] and method == "POST":
-            check_agents(include_remote=not native_hermes_project(project))
             return self.send_json(agents_payload(project))
         if len(p) == 3 and p[0] == "agents" and p[1] in ("codex", "claude") and p[2] in ("effort", "ultracode") and method == "POST":
             agent, setting = p[1:]

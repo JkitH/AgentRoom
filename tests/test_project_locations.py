@@ -104,6 +104,9 @@ elif "--tools" in sys.argv:
     emit({"type":"result","result":"Claude started and finished"})
 elif sys.argv[1:] in (["auth", "status", "--json"], ["auth", "status"]):
     fixture = Path(__file__).with_suffix(".auth-status")
+    if fixture.with_suffix(".hold-auth").exists():
+        fixture.with_suffix(".checking").touch()
+        await_release(fixture.parent)
     print(fixture.read_text() if fixture.exists() else '{"loggedIn":true}')
     sys.exit(1 if fixture.exists() else 0)
 elif sys.argv[1:] == ["auth", "login"]:

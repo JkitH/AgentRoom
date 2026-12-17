@@ -347,6 +347,25 @@ class RemoteHermes(RemoteService):
         self.assertEqual(self.wait_done(self.pid)["text"], str(self.project))
         self.assertEqual(len(self.api(self.base + "messages")["messages"]), 6)
 
+    def test_slow_status_check_keeps_the_new_hermes_host(self):
+        pid = self.api("projects", {"path": str(self.project), "host": "local"})["project"]["id"]
+        # Hold a status probe that started while the laptop was still selected.
+        self.cli.with_suffix(".hold-auth").touch()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.api, "agents/claude/refresh?pid=" + pid, {})
+            try:
+                for _ in range(100):
+                    if self.cli.with_suffix(".checking").exists():
+                        break
+                    time.sleep(.05)
+                self.assertTrue(self.cli.with_suffix(".checking").exists())
+                self.api(f"projects/{pid}/hermes-host", dict(previous="", target=self.target))
+            finally:
+                (self.root / "release").touch()
+            catalog = pending.result()
+        self.assertEqual(catalog["hermes_ssh_target"], self.target)
+        self.assertEqual(catalog["agents"]["hermes"]["approval"]["mode"], "ssh_interactive")
+
     def test_local_folder_uses_synced_copy_and_selected_remote_profile(self):
         profile = self.home_dir / "profiles/editor"
         profile.mkdir(parents=True)
