@@ -1,0 +1,62 @@
+name: macOS release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the version tag
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' mac/Info.plist)
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Build universal DMG
+        run: ./mac/build.sh --dmg
+      - name: Test the installed copy without system Git or Python
+        run: ./tests/check_mac_bundle.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: |
+            dist/AgentRoom-universal.dmg
+            dist/AgentRoom-universal.dmg.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos
+      - name: Publish the verified DMG and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check AgentRoom-universal.dmg.sha256
+          cat > notes.md <<'NOTES'
+          **macOS 13+ · Apple Silicon & Intel**
+
+          Download **AgentRoom-universal.dmg** below and drag AgentRoom into Applications. The app includes Python and Git for local projects, including **Separate copies**. Install and sign in to the AI CLIs you want to use. This build is ad hoc signed and has not been notarized by Apple.
+
+          請下載下方的 **AgentRoom-universal.dmg**，把 AgentRoom 拖到「應用程式」。本機專案已內建 Python 和 Git，使用「各做一版」無須另裝開發工具。請另外安裝並登入你要使用的 AI 命令列工具。此版本使用臨時簽章，尚未經 Apple 公證。
+          NOTES
+          gh release create "$GITHUB_REF_NAME" AgentRoom-universal.dmg AgentRoom-universal.dmg.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "AgentRoom $GITHUB_REF_NAME" --notes-file notes.md

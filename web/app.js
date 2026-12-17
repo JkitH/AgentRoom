@@ -491,7 +491,7 @@ function reviewHTML(id, agent, saved, error) {
     ${r.conflicts?.length ? `<p class="review-error">撞到的檔案：${r.conflicts.map(esc).join("、")}</p>` : ""}
     <div class="review-files">${r.files?.map(f => `<button type="button" data-file="${esc(f.path)}" ${disabled} aria-expanded="${cache?.path === f.path}"><b>${esc(changeText[f.status] || f.status)}</b><span class="no-i18n">${esc(f.path)}</span><i>${cache?.path === f.path ? "收起" : "看內容"}</i></button>`).join("") || "<span>沒有改到檔案</span>"}</div>
     ${cache?.path ? `<pre tabindex="0" class="review-patch${cache.diff == null ? " ui-label" : ""}">${(cache.diff == null ? ["讀取差異中…"] : changedLines(cache.diff)).map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
-    ${r.backup ? `<details><summary>想找回這一版</summary><p>在終端機執行：</p><code>git branch recovered-${esc(id)} ${esc(r.backup)}</code></details>` : ""}
+    ${r.backup ? `<details><summary>想找回這一版</summary><p>在終端機執行：</p><code class="no-i18n">${esc(r.recovery_command || `git branch recovered-${id} ${r.backup}`)}</code></details>` : ""}
     ${cache?.error || r.cleanup_error ? `<p class="review-error">${esc(cache?.error || r.cleanup_error)}</p>` : ""}
     ${cache?.error && !cache.review ? '<button data-decision="refresh">重新讀取</button>' : ""}
     ${pending ? `<p class="review-note">選了就會放進你的資料夾（<code>${esc(r.target)}</code>）。</p>` : ""}

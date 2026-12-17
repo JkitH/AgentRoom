@@ -1,5 +1,7 @@
 # AgentRoom
 
+**[下載 Mac 版（.dmg）](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg)** · macOS 13 以上 · Apple Silicon 與 Intel 通用 · [版本說明](https://github.com/JkitH/AgentRoom/releases/latest) · [SHA-256 校驗檔](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg.sha256)
+
 [English](README.md) · **繁體中文** · [快速開始](#第一次在這台-mac-使用) · [SSH 配對](#第一次連-mac-mini) · [開發計畫](ROADMAP.md)
 
 AgentRoom 是一款 Mac App，讓你在同一段專案對話裡使用 **Claude Code、Codex、Antigravity 和 Hermes**。你可以讓 Claude 派工給 Codex 再接回驗收，也可以請幾位夥伴同時回答，或各自在獨立的 Git worktree 試做一版。
@@ -10,18 +12,27 @@ AgentRoom 是一款 Mac App，讓你在同一段專案對話裡使用 **Claude C
 
 ## 第一次在這台 Mac 使用
 
-需要 macOS 13 或更新版本。請在專案所在的 Mac 安裝至少一位夥伴的命令列工具（CLI）。新手教學會檢查已安裝的夥伴，並引導你登入。
+DMG 版內建 Python 和 Git，在這台 Mac 使用「**各做一版**」不必另裝 Git、Python 或 Xcode 命令列工具。這個版本使用臨時簽章，尚未經 Apple 公證。
 
-1. [下載最新原始碼 ZIP](https://github.com/JkitH/AgentRoom/archive/refs/heads/main.zip) 並解壓縮，或用 Finder 打開已有的專案副本。
-2. 雙擊 [安裝 AgentRoom.command](安裝%20AgentRoom.command)。若 macOS 詢問是否安裝命令列工具，按「安裝」。等 AgentRoom 自動開啟後再關閉終端機。
+1. 打開 [AgentRoom-universal.dmg](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg)，將 AgentRoom 拖到「應用程式」，再退出磁碟映像檔。
+2. 在專案所在的 Mac 安裝夥伴的命令列工具（CLI）。單人對話只需一位，「各做一版」至少需要兩位。從「應用程式」開啟 AgentRoom。
 3. 在歡迎視窗登入夥伴並選擇資料夾。若已略過教學，從側欄選「加入資料夾 → 這台 Mac」。之後也能從「設定 → 重看新手教學」重新開始。
 4. 在輸入框上方選一位夥伴，送出「請執行 `pwd` 並告訴我結果」，確認回覆中的路徑是剛選的資料夾。
 
-**開啟與結束**　從 `~/Applications/AgentRoom.app` 啟動服務，也能用這台 Mac 的 Safari 或 Chrome 開啟 [AgentRoom 本機網頁](http://127.0.0.1:8790/)。若 8790 埠被占用，可在 `~/Library/Application Support/AgentRoom/port` 查看實際埠號。關閉視窗後服務會繼續執行。按 **⌘Q** 會結束服務並停止進行中的工作。
+**開啟與結束**　開啟已安裝的 AgentRoom 即可啟動服務，也能用這台 Mac 的 Safari 或 Chrome 開啟 [AgentRoom 本機網頁](http://127.0.0.1:8790/)。若 8790 埠被占用，可在 `~/Library/Application Support/AgentRoom/port` 查看實際埠號。關閉視窗後服務會繼續執行。按 **⌘Q** 會結束服務並停止進行中的工作。
 
 **切換語言**　App 和瀏覽器各自依首選語言顯示繁體中文、簡體中文或英文。其他語言預設顯示英文。歡迎視窗右上角只列出可切換的語言。想換成英文就按 **EN**，也可以到「設定 → 外觀與語言」選擇，或[直接開啟英文本機網頁](http://127.0.0.1:8790/?lang=en)。App 和各瀏覽器會分別記住選擇，切換時保留教學進度及草稿。
 
-**更新已安裝的 App**　先等工作完成，再按 **⌘Q** 結束。下載並解壓縮最新 ZIP，或更新本機的 Git 副本，然後再雙擊一次安裝程式。App 使用安裝時打包的介面和服務，單獨執行 `git pull` 不會更新已安裝的版本。專案清單、設定和對話另存於 `~/Library/Application Support/AgentRoom/`。
+**更新已安裝的 App**　先等工作完成，再按 **⌘Q** 結束。把新 DMG 裡的 App 拖到原來的位置取代舊版。從原始碼安裝的預設位置是 `~/Applications`，也可以更新原始碼後再執行一次安裝程式。專案清單、設定和對話另存於 `~/Library/Application Support/AgentRoom/`。
+
+<details>
+<summary>從原始碼安裝或自行製作 DMG</summary>
+
+[下載原始碼 ZIP](https://github.com/JkitH/AgentRoom/archive/refs/heads/main.zip) 並解壓縮，或用 Finder 打開專案副本。雙擊 [安裝 AgentRoom.command](安裝%20AgentRoom.command)。若 macOS 詢問是否安裝命令列工具，按「安裝」。等 AgentRoom 自動開啟後再關閉終端機。
+
+要自行製作通用版 DMG，可在開發用 Mac 的專案根目錄執行 `./mac/build.sh --dmg`。腳本會下載並核對兩種架構的 [CPython 發行檔](https://github.com/astral-sh/python-build-standalone) 和 [Git 原始碼](https://www.kernel.org/pub/software/scm/git/)，編譯 Git，再將 DMG 和 SHA-256 校驗檔放進 `dist/`。執行 `./tests/check_mac_bundle.sh` 可測試暫存副本。兩個指令都會保留已安裝的 App。
+
+</details>
 
 ## 選擇工作方式
 
@@ -45,7 +56,7 @@ AgentRoom 是一款 Mac App，讓你在同一段專案對話裡使用 **Claude C
 
 ### 審查不同版本
 
-「各做一版」需要專案所在的電腦安裝 Git 2.38 或更新版本。尚未提交的變更會留在原資料夾。先核對每位寫入者的任務、工作目錄、目標分支和起始版本，再逐一核准。核准只適用於該位夥伴這一輪，保留原有工具限制，改檔過程中不再逐筆詢問。
+DMG 版會用內建 Git 處理本機專案。從原始碼安裝或透過 SSH 操作時，專案所在的 Mac 需要 Git 2.38 以上。尚未提交的變更會留在原資料夾。先核對每位寫入者的任務、工作目錄、目標分支和起始版本，再逐一核准。核准只適用於該位夥伴這一輪，保留原有工具限制，改檔過程中不再逐筆詢問。
 
 - 按「用這一版」合併變更，或按「不用，先備份起來」保留備份。審查卡會列出找回版本的指令。
 - 合併有衝突時，可另外請一位夥伴在新的 worktree 提出修正版。這一輪需要重新核准，完成後再由你審查合併。
@@ -111,5 +122,7 @@ SSH 讓夥伴處理遠端檔案。網頁服務仍只接受本機連線。測試�
 ## 授權條款
 
 AgentRoom 採用 [MIT 授權條款](LICENSE)，著作權為 © 2026 JkitH。
+
+DMG 隨附獨立執行的 Git 命令列工具，其 GPLv2 授權、對應的原始碼封存檔和建置腳本位於 `AgentRoom.app/Contents/Resources/Git/`。Python 和第三方授權聲明位於 `Contents/Resources/Python/`。
 
 Hermes Agent 同樣採用 MIT。若你散布 Hermes Agent 的分支或副本，依其維護者的規定，須使用自己的 Google Cloud OAuth 用戶端。詳見 [Hermes Agent 授權條款與憑證說明](https://github.com/NousResearch/hermes-agent/blob/main/LICENSE)。

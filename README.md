@@ -1,5 +1,7 @@
 # AgentRoom
 
+**[Download for Mac (.dmg)](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg)** · macOS 13+ · Apple Silicon & Intel · [Release notes](https://github.com/JkitH/AgentRoom/releases/latest) · [SHA-256](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg.sha256)
+
 **English** · [繁體中文](README.zh-TW.md) · [Quick start](#start-on-one-mac) · [SSH setup](#work-on-a-mac-mini-over-ssh) · [Roadmap](ROADMAP.md)
 
 AgentRoom is a Mac app for working with **Claude Code, Codex, Antigravity and Hermes** in one chat per project. Ask one agent to review another’s work, compare answers side by side, or let several agents try the same change in separate Git worktrees.
@@ -10,18 +12,27 @@ Projects can live on this Mac or on another Mac over SSH. You can start with one
 
 ## Start on one Mac
 
-You’ll need macOS 13 or later. Install at least one agent’s command-line tool (CLI) on the Mac where the project lives. The setup guide checks which agents are available and helps you sign in.
+The DMG includes Python and Git. You can use **Separate copies** on this Mac without installing Git, Python or Xcode Command Line Tools. This build uses an ad hoc signature and has not been notarized by Apple.
 
-1. [Download the latest source ZIP](https://github.com/JkitH/AgentRoom/archive/refs/heads/main.zip) and unzip it, or open your existing checkout in Finder.
-2. Double-click [安裝 AgentRoom.command](安裝%20AgentRoom.command). If macOS prompts for Command Line Tools, click **Install**. Leave Terminal open until AgentRoom launches.
+1. Open [AgentRoom-universal.dmg](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg), drag AgentRoom to **Applications** and eject the disk image.
+2. Install the agent CLIs on the Mac that holds the project. Start with one for a chat or two for **Separate copies**. Open AgentRoom from Applications.
 3. In the welcome window, sign in to an agent and choose a folder. If you skip setup, use **Add folder → This Mac** in the sidebar. You can return to **Settings → Replay setup** at any time.
 4. Select an agent above the message box and ask “Run `pwd` and show me the result.” Check that the reply names the folder you selected.
 
-**App and browser.** Launch `~/Applications/AgentRoom.app` to start the service. You can also open [AgentRoom in Safari or Chrome](http://127.0.0.1:8790/) on the same Mac. If port 8790 is busy, check `~/Library/Application Support/AgentRoom/port` for the port in use. Closing the window leaves the service running. **⌘Q** stops it and any active work.
+**App and browser.** Launch the installed app to start the service. You can also open [AgentRoom in Safari or Chrome](http://127.0.0.1:8790/) on the same Mac. If port 8790 is busy, check `~/Library/Application Support/AgentRoom/port` for the port in use. Closing the window leaves the service running. **⌘Q** stops it and any active work.
 
 **Language.** AgentRoom follows the primary language of your Mac or browser. It supports Traditional Chinese, Simplified Chinese and English, with English as the fallback. The welcome window shows the two other languages in the top right. Choose **EN**, **繁** or **简** there or go to **Settings → Theme & language**. You can also [open the web app in English](http://127.0.0.1:8790/?lang=en). The app and each browser remember your choice separately. Switching keeps your draft and setup progress.
 
-**Updating the app.** Finish active work and quit with **⌘Q**. Download the latest ZIP or update your checkout, then double-click the installer again. The app bundles its own copy of the interface and service, so pulling new code alone won’t update the installed app. Your projects, settings and conversations live separately in `~/Library/Application Support/AgentRoom/`.
+**Updating the app.** Finish active work and quit with **⌘Q**. Replace the existing app with the copy from the new DMG. The source installer uses `~/Applications` by default. You can also update the source and rerun the installer. Your projects, settings and conversations live separately in `~/Library/Application Support/AgentRoom/`.
+
+<details>
+<summary>Install from source or build a DMG</summary>
+
+[Download the source ZIP](https://github.com/JkitH/AgentRoom/archive/refs/heads/main.zip) and unzip it, or open your checkout. Double-click [安裝 AgentRoom.command](安裝%20AgentRoom.command). Allow macOS to install Command Line Tools if prompted. Leave Terminal open until AgentRoom launches.
+
+To build a universal DMG on a development Mac, run `./mac/build.sh --dmg` at the repository root. It verifies both [CPython builds](https://github.com/astral-sh/python-build-standalone) and the [Git source](https://www.kernel.org/pub/software/scm/git/), builds Git and writes the DMG and its SHA-256 checksum to `dist/`. Run `./tests/check_mac_bundle.sh` to test a temporary copy. Neither command replaces your installed app.
+
+</details>
 
 ## Choose how to work
 
@@ -45,7 +56,7 @@ The chat shows Claude’s assignment, Codex’s result and Claude’s review. Au
 
 ### Review competing changes
 
-To use **Separate copies**, install Git 2.38 or later on the Mac that holds the project. Uncommitted changes stay in the original folder. Approve each writer separately after checking the task, directory, branch and starting commit. This grants one run under that agent’s tool limits, with no further prompts for individual edits.
+The DMG uses its own Git for local reviews. For source installations or SSH projects, the project Mac needs Git 2.38 or later. Uncommitted changes stay in the original folder. Approve each writer separately after checking the task, directory, branch and starting commit. This grants one run under that agent’s tool limits, with no further prompts for individual edits.
 
 - Choose **Merge this version** to apply a change or **Back up and discard** to set it aside. The review card includes a recovery command.
 - If a merge conflicts, ask an agent to prepare a fix in a fresh worktree. Approve the new run and review the result before merging.
@@ -111,5 +122,7 @@ Each turn sends the message to stdin as UTF-8. Write diagnostics to stderr. Defi
 ## License
 
 [MIT License](LICENSE) © 2026 JkitH.
+
+The DMG includes Git as a separate local command-line tool. Its GPLv2 license, matching source archive and build scripts are in `AgentRoom.app/Contents/Resources/Git/`. Python and its third-party notices are in `Contents/Resources/Python/`.
 
 Hermes Agent also uses MIT. If you distribute a fork or copy of Hermes Agent, its maintainers require your own Google Cloud OAuth client. See the [Hermes Agent license and credential notice](https://github.com/NousResearch/hermes-agent/blob/main/LICENSE).

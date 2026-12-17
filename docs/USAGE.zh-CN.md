@@ -1,6 +1,6 @@
 # AgentRoom 使用说明（本地项目与 SSH 主机）
 
-> 服务在笔记本上运行。首次使用请在 Finder 双击 [安裝 AgentRoom.command](../安裝%20AgentRoom.command)，安装完成会自动打开 App。Safari 和 Chrome 也可以开启 [本地网页](http://127.0.0.1:8790/)。如果 8790 端口已被占用，AgentRoom 会改用下一个可用的端口，号码存在 `~/Library/Application Support/AgentRoom/port`。「笔记本」是你手上那台、「主机」是透过 SSH 连接的远程 Mac；两个名字都可以在左下角「机器名称」改成你喜欢的。开源后的方向见 [ROADMAP.md](../ROADMAP.md)。
+> 服务在笔记本上运行。首次使用请[下载 DMG](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg)，将 AgentRoom 拖到「应用程序」后打开。Safari 和 Chrome 也可以开启 [本地网页](http://127.0.0.1:8790/)。如果 8790 端口已被占用，AgentRoom 会改用下一个可用的端口，号码存在 `~/Library/Application Support/AgentRoom/port`。「笔记本」是你手上那台、「主机」是透过 SSH 连接的远程 Mac；两个名字都可以在左下角「机器名称」改成你喜欢的。开源后的方向见 [ROADMAP.md](../ROADMAP.md)。
 > 在「设置 → 外观与语言」切换界面语言，也可以在网址后面加 `?lang=zh-CN` 切换到简体中文。选择英文界面时，四位内置助手默认用英文报告进度和回复，交接后也一样。想用其他语言，直接在消息中指定即可。切换语言从下一条消息生效，过去的对话会保留原文。
 
 一个项目文件夹 = 一段对话。对话中随时可以换 Claude / Hermes / Antigravity / Codex 接手；
@@ -12,7 +12,7 @@
 
 | | 在哪里跑 | 用谁的登录 / 设置 |
 |---|---|---|
-| App + 服务 | 笔记本（`~/Applications/AgentRoom.app`） | — |
+| App + 服务 | 笔记本（`/Applications/AgentRoom.app` 或 `~/Applications/AgentRoom.app`） | — |
 | Claude | 笔记本 | 笔记本上 `claude` 的订阅账号 |
 | Codex | 笔记本 | 笔记本上 Codex CLI 登录的账号 |
 | Antigravity | 笔记本 | 笔记本上 `agy`（Antigravity CLI）的 Google 账号 |
@@ -32,7 +32,7 @@
 - Antigravity 在只读分析时会收到最多 128 个经过筛选的项目相对路径，再按需读取文件。清单不完整时会注明，并跳过隐藏文件、符号链接和常见的密钥文件。
 - 从同一个菜单选「各做一版」，用按钮或消息开头的 `@` 从 Claude、Codex、Antigravity、Hermes 中选两到四位。每位都从当前分支的同一提交建立独立的 Git worktree。未提交的更改留在原项目。如果文件夹还没有提交，可选「建立起始版本」，或指定一位直接改原文件、其余参与者只读。
 - 若选择运行中的 Docker Hermes，容器需要可写入的 Git 目录挂载，且 Hermes 版本须支持限制文件工具的写入范围。SSH 项目按配对主机网关报告的能力开放选项。
-- 每张改文件卡会先打开第一个改过的文件，也能点其他文件名看内容。点「用这一版」会把该份更改合入卡片上标示的分支。「不用，先备份起来」会留下找回命令。如果合并有冲突，原项目会保留原状，可选一位当前能独立改文件的 agent 处理冲突，再单独审查修正版。刷新后可继续审查。试合并使用 Git 2.38 及以上版本。
+- 每张改文件卡会先打开第一个改过的文件，也能点其他文件名看内容。点「用这一版」会把该份更改合入卡片上标示的分支。「不用，先备份起来」会留下找回命令。如果合并有冲突，原项目会保留原状，可选一位当前能独立改文件的 agent 处理冲突，再单独审查修正版。刷新后可继续审查。DMG 版使用内置 Git。从源码安装或使用 SSH 时，项目所在的 Mac 需要 Git 2.38 及以上版本。
 - 合并或放弃后，AgentRoom 会清理 worktree 和临时分支。如果仍有未提交或被 Git 忽略的文件，会保留目录并显示路径。备份只包含已审查的提交。请先移走需要保留的文件，处理剩余更改后点「再清一次副本」。
 - 「停止」中止工作中的 agent；「新对话」封存目前对话、四个 agent 都从头开始
 - 需要 Claude 派工时，直接对 Claude 说「请把这个修改交给 Codex，完成后你来验收」。展开「委派内容」可以看 Codex 收到的工作。Codex 会在同一个项目运行，完成后 Claude 会拿到原始需求、委派内容与回报，接回来检查。
@@ -348,14 +348,16 @@ SSH 主机请重新配对以更新 v2 门卫，并确认主机上的 Hermes 支�
 
 ## 安装（笔记本）
 
-用 Finder 双击 [安裝 AgentRoom.command](../安裝%20AgentRoom.command)。若系统要求安装命令行工具，按「安装」并等待。安装工具会把服务、网页与配对用的文件一起放入 `~/Applications/AgentRoom.app`，然后开启 App。下次直接打开 App 即可。
+DMG 版已内置 Python 和 Git，使用本地项目无需安装 Xcode 命令行工具。此版使用临时签名，尚未经过 Apple 公证。
+
+若要从源码安装，请用 Finder 双击 [安裝 AgentRoom.command](../安裝%20AgentRoom.command)。若系统要求安装命令行工具，按「安装」并等待。安装工具会把服务、网页与配对用的文件一起放入 `~/Applications/AgentRoom.app`，然后开启 App。下次直接打开 App 即可。
 
 使用 Mac mini 时，在笔记本网页完成[首次配对](../README.zh-TW.md#第一次連-mac-mini)。Mac mini 只需开放 SSH，并备妥运行项目所需的 agent。配对需要 macOS 命令行工具提供的 Python，若缺少会提示安装。
 
 第一次打开 App，macOS 会问「AgentRoom 想访问“文稿”文件夹」→ 允许。
 没按之前，agent 会停在启动前（2 分钟后自动停掉并提示）。
 
-App 用一把固定的本机签章（`mac/signing.sh` 创建，放在独立的
+从源码安装时，构建脚本会尝试使用固定的本机签章（`mac/signing.sh` 创建，放在独立的
 `~/Library/Keychains/agentroom-signing.keychain-db`），所以之后重编不会再问。
 这把签章只用来签 AgentRoom，不被信任做别的事。
 

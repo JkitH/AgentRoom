@@ -90,8 +90,12 @@ DEFAULT_CONFIG = {
     "names": {"laptop": "筆電", "host": "主機"},
 }
 
-EXTRA_PATH = [str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin",
-              "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+EXTRA_PATH = [str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+# Give agent subprocesses the bundled tools before macOS's developer-tool
+# stubs, while honoring user-installed CLIs. Reviews always use wt.GIT.
+if wt.BUNDLED:
+    EXTRA_PATH.extend([str(ROOT.parent / "Python/bin"), str(ROOT.parent / "Git/bin")])
+EXTRA_PATH.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
 
 LOCK = threading.RLock()
 
@@ -2649,7 +2653,11 @@ def review_op(project, action, **fields):
                           container_hermes=fields.get("container_hermes", False))
     if action in ("repo", "init"):
         return wt.repository(project["path"], initialize=action == "init")
-    return wt.review(DATA, project["path"], fields["rid"], action, commit=fields.get("commit"), path=fields.get("path"))
+    result = wt.review(DATA, project["path"], fields["rid"], action, commit=fields.get("commit"), path=fields.get("path"))
+    if wt.BUNDLED and result.get("backup"):
+        result["recovery_command"] = shlex.join([wt.GIT, "-C", project["path"], "branch",
+                                                 "recovered-" + fields["rid"], result["backup"]])
+    return result
 
 
 def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False, worktree=False,

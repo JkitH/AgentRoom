@@ -66,6 +66,12 @@ func ensureFreePort() {
 }
 let servicePath = "\(home.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 let rootPath = Bundle.main.resourceURL!.appendingPathComponent("AgentRoom").path
+// DMG builds always use the interpreter in the copied app, including Terminal logins.
+#if BUNDLED_PYTHON
+let servicePython = Bundle.main.resourceURL!.appendingPathComponent("Python/bin/python3").path
+#else
+let servicePython = "/usr/bin/python3"
+#endif
 let agentOrder = ["claude", "hermes", "gemini", "codex"]
 let agentColors: [String: NSColor] = [
     "claude": NSColor(srgbRed: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x57 / 255.0, alpha: 1),
@@ -514,9 +520,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         ensureFreePort()
         logHandle?.write("\(stamp) app: service port \(servicePort)\n".data(using: .utf8)!)
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        p.arguments = [script]
+        p.executableURL = URL(fileURLWithPath: servicePython)
+        p.arguments = ["-EsBu", script]
         var env = ProcessInfo.processInfo.environment
+        // Helpers launched through sys.executable must find this same standard library.
+        env.removeValue(forKey: "PYTHONHOME")
+        env.removeValue(forKey: "PYTHONPATH")
         env["PATH"] = servicePath
         env["LANG"] = "en_US.UTF-8"
         env["PYTHONUNBUFFERED"] = "1"
@@ -617,6 +626,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             func quoted(_ value: String) -> String {
                 "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
             }
+            let python = quoted(servicePython) + " -EsB "
             let localLogin: String
             switch cmd {
             case "claude", "agy":
@@ -624,9 +634,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     ?? home.appendingPathComponent("Library/Application Support/AgentRoom").path
                 let helper = quoted(rootPath + "/server/agentroom.py")
                 let action = cmd == "agy" ? "--login-antigravity" : "--login-claude"
-                localLogin = "AGENTROOM_DATA=\(quoted(data)) PATH=\(quoted(servicePath)) /usr/bin/python3 -B \(helper) \(action)"
+                localLogin = "AGENTROOM_DATA=\(quoted(data)) PATH=\(quoted(servicePath)) \(python)\(helper) \(action)"
             case "codex":
-                localLogin = "/usr/bin/python3 -B " + quoted(rootPath + "/server/codex_cli.py")
+                localLogin = python + quoted(rootPath + "/server/codex_cli.py")
             default: localLogin = cmd
             }
             let hostHint = ui("這是在主機上登入：先輸入主機的登入密碼（不是 AgentRoom 的）。",

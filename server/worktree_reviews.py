@@ -10,8 +10,16 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 from agent_capabilities import supports
+
+
+# Only the service running inside the DMG app has a private Git. Source
+# installs and SSH gates keep using Git from their own environment.
+_resources = Path(__file__).resolve().parent.parent.parent
+BUNDLED = Path(sys.executable).resolve() == _resources / "Python/bin/python3"
+GIT = str(_resources / "Git/bin/git") if BUNDLED else "git"
 
 
 class ReviewError(ValueError):
@@ -23,7 +31,7 @@ def git(cwd, *args, check=True):
     env.update(GIT_TERMINAL_PROMPT="0", GIT_LITERAL_PATHSPECS="1",
                GIT_AUTHOR_NAME="AgentRoom", GIT_AUTHOR_EMAIL="agentroom@localhost",
                GIT_COMMITTER_NAME="AgentRoom", GIT_COMMITTER_EMAIL="agentroom@localhost")
-    result = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+    result = subprocess.run([GIT, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
                              "-c", "submodule.recurse=false", "-C", str(cwd), *args],
                             env=env, capture_output=True, stdin=subprocess.DEVNULL)
     if check and result.returncode:
