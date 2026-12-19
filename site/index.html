@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AgentRoom — 四位 AI 夥伴，同一間房</title>
+<meta name="description" content="AgentRoom 把 Claude Code、Codex、Antigravity 和 Hermes 放進同一段對話。一個專案就是一間房，夥伴們輪流上場、互相交接。">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#1D1A25">
+<meta property="og:title" content="AgentRoom">
+<meta property="og:description" content="Claude Code, Codex, Antigravity and Hermes in one conversation per project.">
+<meta property="og:image" content="https://jkith.github.io/AgentRoom/assets/claude-happy.webp">
+<link rel="icon" href="assets/claude-ok.webp" type="image/webp">
+<link rel="stylesheet" href="assets/page.css">
+</head>
+<body>
+<div class="thread" aria-hidden="true"></div>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="logo" href="#top" aria-label="AgentRoom"><span class="face" data-face="claude" data-state="ok"></span>AgentRoom</a>
+    <nav class="links" aria-label="Sections">
+      <a href="#relay" data-en="Relay">接力</a>
+      <a href="#modes" data-en="Together">一起做</a>
+      <a href="#approve" data-en="Approvals">核准</a>
+      <a href="#start" data-en="Get started">開始</a>
+      <button class="lang" type="button" id="lang" aria-label="Switch to English">EN</button>
+      <a class="gh" href="https://github.com/JkitH/AgentRoom"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.34.66.07-.52.28-.87.5-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg><span>GitHub</span></a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+<!-- ============================================ hero: the product's own message box -->
+<section class="hero">
+  <div class="motes" aria-hidden="true"></div>
+  <div class="wrap">
+    <h1 id="h1"><span class="mask"><span data-en="Four AI agents.">四位 AI 夥伴，</span></span><span class="mask"><span data-en="One room.">同一間房</span></span></h1>
+    <p class="lead" data-en="Claude Code, Codex, Antigravity and Hermes share one conversation per project.<br>Ask once, and they hand the work to each other.">Claude Code、Codex、Antigravity、Hermes 同在一段對話裡。<br>一個專案就是一間房，你說一次，夥伴們自己接力。</p>
+    <div class="cta">
+      <a class="btn btn-main" href="https://github.com/JkitH/AgentRoom"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10m-4.5-4.5L10 13l4.5-4.5M4 17h12"/></svg><span data-en="Download from GitHub">從 GitHub 下載</span></a>
+      <a class="btn btn-ghost" href="#relay" data-en="Watch the relay">看牠們怎麼接力</a>
+    </div>
+  </div>
+
+  <div class="stage" id="stage">
+    <div class="mates" role="group" aria-label="選一位夥伴" data-en-label="Pick an agent">
+      <button class="mate" type="button" data-agent="claude" aria-pressed="false" aria-label="Claude"><span class="face" data-face="claude"></span></button>
+      <button class="mate" type="button" data-agent="hermes" aria-pressed="false" aria-label="Hermes"><span class="face" data-face="hermes"></span></button>
+      <button class="mate" type="button" data-agent="gemini" aria-pressed="false" aria-label="Antigravity"><span class="face" data-face="gemini"></span></button>
+      <button class="mate" type="button" data-agent="codex" aria-pressed="false" aria-label="Codex"><span class="face" data-face="codex"></span></button>
+    </div>
+    <div class="box">
+      <div class="tabs" role="tablist" aria-label="Agent">
+        <button class="tab" role="tab" data-agent="claude" style="--k:var(--claude)" aria-selected="true"><i></i>Claude</button>
+        <button class="tab" role="tab" data-agent="hermes" style="--k:var(--hermes)" aria-selected="false"><i></i>Hermes</button>
+        <button class="tab" role="tab" data-agent="gemini" style="--k:var(--gemini)" aria-selected="false"><i></i>Antigravity</button>
+        <button class="tab" role="tab" data-agent="codex" style="--k:var(--codex)" aria-selected="false"><i></i>Codex</button>
+      </div>
+      <p class="type" aria-live="polite"><span id="typed"></span><span class="caret"></span></p>
+      <div class="foot">
+        <span class="chip"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 1.5 3 3.5v4c0 3 2.2 5.5 5 7 2.8-1.5 5-4 5-7v-4z"/></svg><span data-en="Manual approval">人工核准</span></span>
+        <span class="status" id="status"></span>
+        <button class="send" type="button" id="send" aria-label="送出" data-en-label="Send"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5"/></svg></button>
+      </div>
+    </div>
+    <p class="hint" data-en="Tap a monster to pick an agent, then press send.">點一隻小怪物換夥伴，再按送出看看。</p>
+  </div>
+</section>
+
+<!-- ============================================ relay: scroll drives the handoff -->
+<section class="relay" id="relay" aria-labelledby="relay-h">
+  <div class="relay-pin">
+    <div class="wrap relay-in">
+      <div>
+        <p class="kick" data-en="Delegate">交接</p>
+        <h2 class="big" id="relay-h" style="margin-top:12px" data-en="Ask once.<br>They relay the rest.">你說一次，<br>夥伴自己接力</h2>
+        <ol class="steps">
+          <li class="step on" style="--k:var(--claude)"><b>01</b><h3 data-en="You ask Claude">你跟 Claude 說</h3><p data-en="Send one request. Say who should do the work and who should check it.">送出一句話。誰動手、做完誰來看，寫在同一句裡。</p></li>
+          <li class="step" style="--k:var(--codex)"><b>02</b><h3 data-en="Codex takes it">Codex 接手</h3><p data-en="Codex edits and runs the tests in the same project. Its output streams into the thread.">Codex 在同一個專案裡改程式、跑測試，過程一路串流進對話。</p></li>
+          <li class="step" style="--k:var(--claude)"><b>03</b><h3 data-en="Claude reviews">Claude 回頭檢查</h3><p data-en="Claude reads the diff and tells you whether it holds. Stop cancels the rest of the chain.">Claude 讀完 diff 給你結論。按停止就能中斷剩下的接力。</p></li>
+        </ol>
+      </div>
+      <div class="scene" id="scene" aria-hidden="true">
+        <div class="spot" id="spot"></div>
+        <div class="floor"></div>
+        <div class="who l" id="rClaude"><span class="face" data-face="claude" data-state="ask"></span><span class="name">Claude</span></div>
+        <div class="who r idle" id="rCodex"><span class="face" data-face="codex"></span><span class="name">Codex</span></div>
+        <div class="bub you" id="bYou"><small data-en="You">你</small><span data-en="Ask Codex to fix the failing test and run it. Then review the diff.">請 Codex 修好壞掉的測試並跑一次，做完幫我看 diff。</span></div>
+        <div class="baton" id="baton1"><span data-en="To Codex: fix test_checkout">交給 Codex：修好 test_checkout</span></div>
+        <div class="bub term" id="bTerm"><small>Codex</small><div class="t1">$ pytest tests/</div><div class="t2">edit checkout.py</div><div class="t3 ok">✓ 24 passed</div></div>
+        <div class="baton back" id="baton2"><span class="m">+6 −2</span> checkout.py</div>
+        <div class="bub rev" id="bRev"><small>Claude</small><span data-en="The fix targets the cause of the failure. Good to merge.">這個修正對準了失敗的原因，可以合併。</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================ modes -->
+<section class="modes sec" id="modes" aria-labelledby="modes-h">
+  <div class="wrap">
+    <p class="kick" data-en="Together">一起做</p>
+    <h2 class="big" id="modes-h" style="margin-top:12px"><span class="mask"><span data-en="Ask two to four at once.">一次問兩到四位</span></span></h2>
+    <div class="seg" role="tablist" aria-label="Mode">
+      <span class="knob" aria-hidden="true"></span>
+      <button role="tab" data-mode="look" aria-selected="true" data-en="Everyone looks">大家一起看</button>
+      <button role="tab" data-mode="make" aria-selected="false" data-en="Each makes a version">各做一版</button>
+    </div>
+    <div class="room" id="room">
+      <div class="room-row">
+        <div class="seat" data-agent="claude"><div class="say"><p></p></div><span class="face" data-face="claude"></span><span class="nm">Claude</span></div>
+        <div class="seat" data-agent="codex"><div class="say"><p></p></div><span class="face" data-face="codex"></span><span class="nm">Codex</span></div>
+        <div class="seat" data-agent="gemini"><div class="say"><p></p></div><span class="face" data-face="gemini"></span><span class="nm">Antigravity</span></div>
+        <div class="seat" data-agent="hermes"><div class="say"><p></p></div><span class="face" data-face="hermes"></span><span class="nm">Hermes</span></div>
+      </div>
+      <svg class="tree" id="tree" viewBox="0 0 400 90" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M50 0 C 50 50, 200 40, 200 74" stroke="var(--claude)"/>
+        <path d="M150 0 C 150 50, 200 40, 200 74" stroke="var(--codex)"/>
+        <path d="M250 0 C 250 50, 200 40, 200 74" stroke="var(--gemini)"/>
+        <path d="M350 0 C 350 50, 200 40, 200 74" stroke="var(--hermes)"/>
+      </svg>
+      <p class="room-note" id="roomNote"></p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================ approvals -->
+<section class="approve sec" id="approve" aria-labelledby="ap-h" style="--k:var(--claude)">
+  <div class="wrap ap-in">
+    <div class="ap-text">
+      <p class="kick" style="color:var(--claude)" data-en="Approvals">核准</p>
+      <h2 class="big" id="ap-h" style="margin-top:12px"><span class="mask"><span data-en="You approve what runs.">要動手的事，<br>你點頭才算</span></span></h2>
+      <p class="lead" data-en="Every project starts on Manual. The room shows the command, file path or tool parameters before anything runs.">每個專案一開始都是人工核准。要跑的指令、要改的檔案、工具參數，都先攤開給你看。</p>
+      <ul class="facts">
+        <li data-en="<b>Allow once</b>, <b>Deny</b>, or <b>Allow for this run</b>. A new message or a stop ends the grant."><b>允許一次</b>、<b>拒絕</b>，或<b>這次執行都允許</b>。新訊息或按停止，授權就結束。</li>
+        <li data-en="Refresh, or open a second tab: the same request is still waiting.">重新整理或開第二個分頁，同一個請求還在等你。</li>
+        <li data-en="Trust a local project? Switch it to Auto-approve and confirm the risk.">信任的本機專案，可以改成自動核准，並確認風險。</li>
+      </ul>
+    </div>
+    <div class="ap-side">
+      <span class="floorlight" aria-hidden="true"></span>
+      <span class="face" id="apFace" data-face="claude" data-state="ask"></span>
+      <div class="card" id="apCard">
+        <h3><i></i><span data-en="Claude wants to run a command">Claude 想執行指令</span></h3>
+        <pre>npm test -- --runInBand</pre>
+        <p class="path">~/code/shop</p>
+        <div class="acts">
+          <button class="yes" type="button" data-v="once" data-en="Allow once">允許一次</button>
+          <button type="button" data-v="deny" data-en="Deny">拒絕</button>
+          <button type="button" data-v="run" data-en="Allow for this run">這次執行都允許</button>
+        </div>
+        <p class="verdict"><svg viewBox="0 0 24 24" fill="none" stroke="#8FD1AD" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span id="verdict" aria-live="polite"></span><button type="button" id="again" data-en="Try again">再試一次</button></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================ crew -->
+<section class="crew sec" id="crew" aria-labelledby="crew-h">
+  <div class="wrap">
+    <p class="kick" data-en="The crew">小怪物們</p>
+    <h2 class="big" id="crew-h" style="margin-top:12px"><span class="mask"><span data-en="Meet the crew.">認識一下小怪物們</span></span></h2>
+    <p class="lead" data-en="Pick a different one in Settings. There are ten. They blink, watch your cursor, and hop when it's their turn.">在設定裡可以幫夥伴換一隻，一共十隻。牠們會眨眼、會盯著你的游標，輪到誰就跳一下。</p>
+    <div class="cast" id="cast"></div>
+  </div>
+</section>
+
+<!-- ============================================ your mac -->
+<section class="mac sec" id="mac" aria-labelledby="mac-h">
+  <div class="wrap mac-in">
+    <div>
+      <p class="kick" data-en="Where it runs">在哪裡跑</p>
+      <h2 class="big" id="mac-h" style="margin-top:12px"><span class="mask"><span data-en="On your own Mac.">裝在你自己的 Mac 上</span></span></h2>
+      <ul class="places">
+        <li><h3 data-en="This Mac">這台 Mac</h3><p data-en="Pick a local folder and start. You can skip SSH entirely.">選一個本機資料夾就能開始，完全不用 SSH。</p></li>
+        <li><h3 data-en="Another Mac">另一台 Mac</h3><p data-en="Or keep a project on another Mac and reach it over SSH.">專案也可以放在另一台 Mac，透過 SSH 連過去。</p></li>
+        <li><h3 data-en="Window or browser">視窗或瀏覽器</h3><p data-en="Use the app window, or open <code>127.0.0.1:8790</code> in Safari or Chrome.">用 App 自己的視窗，或在 Safari、Chrome 打開 <code>127.0.0.1:8790</code>。</p></li>
+        <li><h3 data-en="Your own CLI">自己加的夥伴</h3><p data-en="A CLI that reads stdin and writes text or JSONL can join local projects.">會讀 stdin、輸出文字或 JSONL 的 CLI，都能在本機專案裡當夥伴。</p></li>
+      </ul>
+    </div>
+    <div class="link" aria-hidden="true">
+      <svg class="macs" viewBox="0 0 600 500">
+        <path class="wire" d="M120 210 C 230 60, 370 60, 480 210"/>
+        <rect class="scr" x="20" y="210" width="200" height="130" rx="14"/><rect class="base" x="0" y="340" width="240" height="14" rx="7"/>
+        <rect class="scr" x="380" y="210" width="200" height="130" rx="14"/><rect class="base" x="360" y="340" width="240" height="14" rx="7"/>
+        <text x="120" y="400" text-anchor="middle" data-en="This Mac">這台 Mac</text>
+        <text x="480" y="400" text-anchor="middle">SSH</text>
+      </svg>
+      <span class="mini" style="left:9%;top:43%" data-face="claude"></span>
+      <span class="mini" style="left:21%;top:45%" data-face="codex"></span>
+      <span class="mini" style="left:69%;top:43%" data-face="gemini"></span>
+      <span class="mini" style="left:80%;top:45%" data-face="echo" data-state="busy"></span>
+      <span class="flyer" data-face="hermes"></span>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================ start -->
+<section class="start sec" id="start" aria-labelledby="st-h">
+  <div class="wrap">
+    <p class="kick" data-en="Get started">開始</p>
+    <h2 class="big" id="st-h" style="margin-top:12px"><span class="mask"><span data-en="Up and running in three steps.">三步就能開始</span></span></h2>
+    <ol class="trail" id="trail">
+      <li style="--k:var(--claude)"><b>1</b><h3 data-en="Install">下載並安裝</h3><p data-en="Download the repository and double-click <code>安裝 AgentRoom.command</code>. If macOS asks for Command Line Tools, click Install.">下載這個 repo，雙擊 <code>安裝 AgentRoom.command</code>。macOS 要裝 Command Line Tools 時按安裝。</p></li>
+      <li style="--k:var(--gemini)"><b>2</b><h3 data-en="Add a folder">加入資料夾</h3><p data-en="The first launch finds your agents, helps you sign in, and asks for a project folder.">第一次打開會幫你找到夥伴、登入，再選一個專案資料夾。</p></li>
+      <li style="--k:var(--codex)"><b>3</b><h3 data-en="Send a turn">送出第一句</h3><p data-en="Try “Run <code>pwd</code> and show me the result.” The path should match your folder.">試試「執行 <code>pwd</code> 並顯示結果」，回覆的路徑就是你選的資料夾。</p></li>
+    </ol>
+    <div class="cta">
+      <a class="btn btn-main" href="https://github.com/JkitH/AgentRoom"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10m-4.5-4.5L10 13l4.5-4.5M4 17h12"/></svg><span data-en="Download from GitHub">從 GitHub 下載</span></a>
+      <a class="btn btn-ghost" id="readme" href="https://github.com/JkitH/AgentRoom/blob/main/README.zh-TW.md" data-en="Read the guide">看使用說明</a>
+    </div>
+  </div>
+</section>
+</main>
+
+<div class="foot-wrap">
+  <div class="peek" id="peek" aria-hidden="true"></div>
+  <footer>
+    <div class="wrap">
+      <span>AgentRoom · MIT License · © 2026 JkitH</span>
+      <span class="r"><a href="https://github.com/JkitH/AgentRoom">GitHub</a><a href="https://github.com/JkitH/AgentRoom/blob/main/ROADMAP.md" data-en="Roadmap">路線圖</a></span>
+    </div>
+  </footer>
+</div>
+
+<script src="assets/cast.js"></script>
+<script src="assets/vendor/gsap.min.js"></script>
+<script src="assets/vendor/ScrollTrigger.min.js"></script>
+<script src="assets/page.js"></script>
+</body>
+</html>
