@@ -28,6 +28,7 @@ let allAgents = AG;
 let agentOrder = ORDER;
 let operations = {};
 let groupRevision = null;
+let hostUpdating = false;  // the app is refreshing its helper on the other computer
 let customAgentErrors = [];
 let localHermes = [];
 let unboundHermes = {};
@@ -805,7 +806,7 @@ function renderModes() {
   const menu = $("#modeMenu"), now = !paired ? "one" : paired === "analysis" ? "analysis" : "worktree";
   const checking = checkingGroups === cur?.id;
   const needsUpdate = onHost() && !groupRevision && ORDER.some(a => stateOf(a) === "ok");
-  const reason = checking ? "正在檢查遠端夥伴…" : needsUpdate ? "請重新配對以更新遠端門衛。"
+  const reason = hostUpdating ? "正在更新遠端電腦，好了就能選。" : checking ? "正在檢查遠端夥伴…" : needsUpdate ? "請重新配對以更新遠端門衛。"
     : onHost() && !groupRevision ? "無法確認遠端夥伴的狀態，請檢查連線。" : "";
   let html = MODES.map(([k, cls, name, about]) => {
     const can = k === "one" || k === now || hasGroup(k);
@@ -813,7 +814,7 @@ function renderModes() {
     return `<button type="button" role="menuitemradio" class="${cls}" data-mode="${k}" aria-checked="${k === now}"${can ? "" : " disabled"}>${CHK_SVG}<b>${name}</b>` +
       `<small>${can ? about : reason || missing}</small></button>`;
   }).join("");
-  if (onHost() && (!hasGroup("analysis") || !hasGroup("worktree")) && !checking) {
+  if (onHost() && (!hasGroup("analysis") || !hasGroup("worktree")) && !checking && !hostUpdating) {
     html += `<button type="button" role="menuitem" data-group-action="${needsUpdate ? "pair" : "check"}"><b>${needsUpdate ? "重新配對" : "再檢查一次"}</b></button>`;
   }
   if (menu._html === html && !menu.hidden) return;
@@ -872,7 +873,8 @@ function approvalNotice(info, {agent, name, detail, policy} = {}) {
   } else if (info.mode === "ssh_interactive" || info.mode === "ssh_unavailable") {
     name = [name, info.target, info.route && "Profile " + info.route.profile].filter(Boolean).join(" · ");
     label = interactive ? "SSH · 遠端逐筆核准" : "SSH · 無法核准";
-    if (!interactive) explanation = "請檢查遠端夥伴的登入狀態並重新配對更新門衛。";
+    if (!interactive && hostUpdating) explanation = "正在更新遠端電腦，請稍候。";
+    else if (!interactive) explanation = "請檢查遠端夥伴的登入狀態並重新配對更新門衛。";
     else if (info.route?.scratch_id) explanation = "本機專案未同步。指令會在遠端暫存目錄執行，可能修改遠端檔案。";
     else if (agent === "hermes") explanation = "只有 Hermes 詢問時才顯示卡片，已允許的操作可能直接改檔。";
     else if (agent === "gemini") explanation = "只有 Antigravity 詢問時才顯示卡片，已允許的操作可能直接改檔。";
@@ -2012,6 +2014,7 @@ function showAgentStatus(j) {
   const previousEditors = eligible("worktree").join();
   operations = j.operations;
   groupRevision = j.group_revision || null;
+  hostUpdating = !!j.host_updating;
   customAgentErrors = j.custom_agent_errors || [];
   agentOrder = j.order; allAgents = j.agents; localHermes = j.hermes_instances || [];
   unboundHermes = j.unbound_hermes || {};
@@ -2195,7 +2198,7 @@ async function pairHost(submit) {
     }
     const id = job.id;
     while (job.state === "working") {
-      status.textContent = "請在剛打開的終端機照著登入。連上之後，這裡會列出另一台電腦的資料夾。";
+      status.textContent = job.silent ? "正在更新遠端電腦，請稍候。" : "請在剛打開的終端機照著登入。連上之後，這裡會列出另一台電腦的資料夾。";
       await new Promise(resolve => setTimeout(resolve, 700));
       if (!active()) return;
       job = await api(endpoint);

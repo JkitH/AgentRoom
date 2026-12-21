@@ -14,6 +14,9 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "server"))
+import pairing
+from agent_capabilities import GATE_VERSION
 
 # Never consult the developer's installed CLIs, credentials or gate.
 CLI = '''#!/usr/bin/env python3
@@ -1277,7 +1280,12 @@ from pathlib import Path
 home = Path({str(host)!r})
 os.environ["HOME"] = str(home)
 if sys.argv[-1].startswith("/bin/sh -c "):
-    assert "StrictHostKeyChecking=ask" in sys.argv
+    silent = "BatchMode=yes" in sys.argv
+    assert ("StrictHostKeyChecking=yes" if silent else "StrictHostKeyChecking=ask") in sys.argv and "-i" not in sys.argv
+    with (home / "installs").open("a") as log:
+        log.write("silent\\n" if silent else "terminal\\n")
+    if silent and (home / "needs-password").exists():
+        sys.exit("Permission denied (publickey,password).")
     os.environ["SSH_CONNECTION"] = (home / "peer").read_text() + " 5555 100.64.0.20 22"
     os.execv("/bin/sh", ["/bin/sh", "-c", sys.argv[-1]])
 assert "IdentitiesOnly=yes" in sys.argv and "BatchMode=yes" in sys.argv
@@ -1339,6 +1347,64 @@ os.execv("/bin/sh", ["/bin/sh", "-c", forced])
         self.api("host/setup/pair", target)
         self.assertEqual(self.pairing_result()["state"], "error")
         self.assertEqual(keys.read_bytes(), custom)
+
+    def test_app_update_refreshes_the_remote_gate_without_a_prompt(self):
+        target = {"target": "test@mini.example"}
+        self.api("host/setup/key", {})
+        self.enable_pairing_transport()
+        host = self.mini.parent
+        gate, installs = host / ".agentroom-remote", host / "installs"
+        self.api("host/setup/pair", target)
+        self.assertEqual(self.pairing_result()["state"], "ready")
+        pid = self.api("projects", {"host": "host", "path": str(self.mini)})["project"]["id"]
+        self.api(f"agents/refresh?pid={pid}", {})
+        self.assertEqual(installs.read_text(), "terminal\n")  # a current gate is left alone
+        keys = (host / ".ssh/authorized_keys").read_bytes()
+
+        def age_gate():
+            # Gates from before group replies report neither a version nor the group capability.
+            self.stop_service()
+            (gate / "ssh_group.py").unlink()
+            script = gate / "gate.py"
+            script.chmod(0o700)
+            script.write_text(script.read_text().replace("dict(agent_status(), gate_version=GATE_VERSION)", "agent_status()"))
+
+        def settled(count):
+            for _ in range(400):
+                if len(installs.read_text().splitlines()) == count and self.api("host/setup/pair").get("state") != "working":
+                    return self.api("host/setup/pair")
+                time.sleep(.05)
+            self.fail(installs.read_text())
+
+        age_gate()
+        self.start_service()
+        self.assertEqual(settled(2)["state"], "ready")
+        self.assertEqual(installs.read_text(), "terminal\nsilent\n")
+        self.assertTrue((gate / "ssh_group.py").exists())
+        self.assertEqual((host / ".ssh/authorized_keys").read_bytes(), keys)
+        catalog = self.api(f"agents/refresh?pid={pid}", {})
+        self.assertTrue(catalog["group_revision"])
+        self.assertFalse(catalog["host_updating"])
+
+        # Without a passwordless login, try once and leave the prompt to the user.
+        age_gate()
+        (host / "needs-password").touch()
+        self.start_service()
+        failed = settled(3)
+        self.assertEqual(failed["state"], "error")
+        self.assertIn("登入一次", failed["error"])
+        self.assertFalse(self.api(f"agents/refresh?pid={pid}", {})["group_revision"])
+        self.assertEqual(len(installs.read_text().splitlines()), 3)
+        self.api("host/setup/pair", target)
+        self.assertEqual(settled(4)["state"], "ready")
+        self.assertTrue(self.api(f"agents/refresh?pid={pid}", {})["group_revision"])
+
+    def test_gate_version_follows_the_installed_files(self):
+        # Paired hosts only update when GATE_VERSION rises. If this fails, raise it, then copy the new pair here.
+        digest = hashlib.sha256()
+        for name in pairing.GATE_FILES:
+            digest.update(name.encode() + b"\0" + (ROOT / name).read_bytes() + b"\0")
+        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (1, "61fc16cc4d6e33ba"))
 
 
 if __name__ == "__main__":

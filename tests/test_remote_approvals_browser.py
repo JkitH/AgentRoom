@@ -41,6 +41,36 @@ class RemoteApprovalBrowser(RemoteService):
             self.assertFalse((self.mini / "analysis-write.txt").exists())
             browser.close()
 
+    def test_group_menu_waits_for_an_automatic_gate_update(self):
+        module, old = self.gate / "ssh_group.py", self.gate / "old-group"
+        ready = self.mini.parent / "finish-update"
+        script = self.ssh.read_text()
+        self.ssh.write_text(script.replace("os.environ.update(", f"""if sys.argv[-1].startswith("/bin/sh -c "):
+    import time
+    for _ in range(600):
+        if Path({str(ready)!r}).exists():
+            Path({str(old)!r}).rename({str(module)!r})
+            sys.exit(0)
+        time.sleep(.05)
+    sys.exit(1)
+os.environ.update(""", 1))
+        module.rename(old)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page()
+            page.goto(self.url + "/?lang=en")
+            expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+            self.refresh()
+            page.locator("#modeBtn").click()
+            group = page.locator(".pair-toggle")
+            expect(group).to_contain_text("Updating the remote Mac", timeout=30_000)
+            expect(group).to_be_disabled()
+            expect(page.locator("[data-group-action]")).to_have_count(0)
+            self.assertIn("更新遠端電腦", self.refused(self.base + "send", self.body))
+            ready.touch()
+            expect(group).to_be_enabled(timeout=30_000)
+            browser.close()
+
     def test_local_folder_without_hermes_can_use_paired_mac(self):
         self.api("settings", {"agents": {"hermes": {"bin": str(self.root / "absent-hermes")}}})
         pid = self.api("projects", {"path": str(self.project), "host": "local"})["project"]["id"]

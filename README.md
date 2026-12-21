@@ -96,7 +96,7 @@ Install AgentRoom.app on the Mac you work from. The four built-in agents run on 
 2. In AgentRoom, choose **Add folder → Another computer**. Enter the account and address, such as `alex@mac-mini.local`, and select **Connect and set up**.
 3. In the Terminal window that opens, verify the host fingerprint and enter your remote account password if prompted. AgentRoom sets up a dedicated SSH key and installs the host helper. Return to the picker and choose the remote folder.
 
-**Upgrading an existing host?** Click **Pair again** in the remote folder picker to install the current helper. Check the host, account, project and working directory before approving. After a disconnect, inspect the remote files before retrying. Disconnecting the host preserves project history, SSH key authorization and CLI sign-ins.
+**Updating the remote Mac.** You never install AgentRoom there. After an app update, AgentRoom refreshes its remote helper over your SSH login. If SSH asks for a password, click **Pair again** in the remote folder picker and sign in once. Check the host, account, project and working directory before approving. After a disconnect, inspect the remote files before retrying. Disconnecting the host preserves project history, SSH key authorization and CLI sign-ins.
 
 SSH lets the app work on remote files. The web interface still listens on the local Mac. See [SSH tests and remaining external checks](docs/D8-acceptance.zh-TW.md) for what has been verified on a single Mac using OpenSSH loopback.
 
