@@ -71,6 +71,14 @@ class Assigned(ProjectService):
                      "【Codex 的結果】\nCodex started and finished", "【你的工作】\nput it together", "負責第 3 段"):
             self.assertIn(part, prompt)
 
+    def test_group_cannot_switch_the_selected_hermes_instance(self):
+        with self.assertRaises(urllib.error.HTTPError) as exc:
+            self.api(self.base + "send", {"agents": ["hermes", "claude"], "text": "ANALYSIS_TEST",
+                                          "expected_recipient": "instance:other"})
+        self.assertEqual(exc.exception.code, 409)
+        self.assertIn("Hermes", json.load(exc.exception)["error"])
+        self.assertEqual(self.api(self.base + "messages")["messages"], [])
+
     def test_the_same_companion_can_return_and_replies_never_dispatch(self):
         self.prompts()
         # RELAY_TEST makes the fixture answer "@Antigravity 請繼續", which would normally hand the work over.
@@ -207,8 +215,8 @@ class Parsing(unittest.TestCase):
         cls.page.add_script_tag(content=(ROOT / "web" / "assign.js").read_text() + """
             const names = [..."claude,Claude,codex,hermes,gemini,Antigravity,小紫".split(",").map(name => ({name})), {name: "My Bot", custom: true}];
             window.split = (text, plain) => {
-              const r = Assign.split(text, names, new Set(plain));
-              return r && [r.context, r.steps.map(s => [s.name.name, s.text]), r.unknown.map(u => u.word)];
+              const r = Assign.parse(text, names, new Set(plain));
+              return r.steps ? [r.context, r.steps.map(s => [s.name.name, s.text]), r.unknown.map(u => u.word)] : null;
             };
             window.found = text => Assign.scan(text, names).map(x => x.name ? x.name.name : "?" + x.word);""")
 
@@ -257,6 +265,13 @@ class Parsing(unittest.TestCase):
 
 @BROWSER
 class AssignBrowser(ProjectService):
+    @classmethod
+    def setUpClass(cls):
+        driver = sync_playwright().start()
+        cls.addClassCleanup(driver.stop)
+        cls.browser = driver.chromium.launch(channel="chrome")
+        cls.addClassCleanup(cls.browser.close)
+
     def setUp(self):
         super().setUp()
         self.cfg["agents"]["hermes"]["nicknames"] = {"native": "小紫"}
@@ -265,11 +280,9 @@ class AssignBrowser(ProjectService):
         (self.project / "release").touch()
         self.pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
         self.api("agents/refresh?pid=" + self.pid, {})
-        self.pw = sync_playwright().start()
-        self.addCleanup(self.pw.stop)
-        browser = self.pw.chromium.launch(channel="chrome")
-        self.addCleanup(browser.close)
-        self.page = browser.new_page(viewport={"width": 1180, "height": 800})
+        context = self.browser.new_context(viewport={"width": 1180, "height": 800})
+        self.addCleanup(context.close)
+        self.page = context.new_page()
         self.errors = []
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
         self.open()
@@ -288,6 +301,123 @@ class AssignBrowser(ProjectService):
     def look_together(self):
         self.page.locator("#modeBtn").click()
         self.page.locator(".pair-toggle").click()
+
+    def test_group_address_matches_the_bench_and_the_replies(self):
+        page = self.page
+        for text in ("@codex @Antigravity看這裡", "＠codex ＠Antigravity 看這裡", "@Codex、@Antigravity：看這裡"):
+            self.draft.fill(text)
+            expect(self.plan.locator("li")).to_have_count(0)
+            expect(page.locator("#modeBtn")).to_have_text("大家一起看")
+            expect(page.locator("#switch [aria-pressed=true] .nm")).to_have_text(["Antigravity", "Codex"])
+            expect(page.locator("#approvalHint")).to_be_hidden()
+        self.draft.fill("")
+        self.look_together()
+        self.draft.fill("＠Codex ＠Antigravity看這裡 ANALYSIS_TEST")
+        expect(page.locator("#switch [aria-pressed=true] .nm")).to_have_text(["Antigravity", "Codex"])
+        with page.expect_response(f"{self.url}/api/projects/{self.pid}/send") as sent:
+            self.draft.press("Enter")
+        body = sent.value.request.post_data_json
+        self.assertEqual((body["mode"], body["agents"], body["text"]),
+                         ("analysis", ["codex", "gemini"], "看這裡 ANALYSIS_TEST"))
+        self.wait_done(self.pid)
+        expect(page.locator(".group .who b")).to_have_text(["Codex", "Antigravity"])
+        expect(page.locator(".err-box")).to_have_count(0)
+
+    def test_no_split_keeps_a_leading_nickname_literal(self):
+        text = "@小紫 找路徑 @codex 看"
+        self.draft.fill(text)
+        self.plan.get_by_role("button", name="不要分派").click()
+        with self.page.expect_response(f"{self.url}/api/projects/{self.pid}/send") as sent:
+            self.go.click()
+        self.assertEqual(sent.value.status, 200)
+        message = sent.value.json()["message"]
+        self.assertEqual((message["agent"], message["text"]), ("claude", text))
+        self.assertNotIn("steps", message)
+        self.assertEqual(self.wait_done(self.pid)["agent"], "claude")
+        expect(self.page.locator(".live")).to_have_count(0)
+        self.look_together()
+        text = "@codex ANALYSIS_TEST 找路徑 @Antigravity 比較"
+        self.draft.fill(text)
+        self.plan.get_by_role("button", name="不要分派").click()
+        with self.page.expect_response(f"{self.url}/api/projects/{self.pid}/send") as sent:
+            self.go.click()
+        message = sent.value.json()["message"]
+        self.assertEqual((message["agents"], message["text"]), (["claude", "hermes"], text))
+        self.assertNotIn("steps", message)
+        self.wait_done(self.pid)
+        expect(self.page.locator(".group .who b")).to_have_text(["Claude", "小紫"])
+        expect(self.page.locator(".err-box")).to_have_count(0)
+
+    def test_unresolved_second_name_cannot_fall_back_to_the_default_group(self):
+        self.look_together()
+        self.draft.fill("@codex 找路徑 @claud 整合")
+        expect(self.plan.locator(".lost")).to_contain_text("@claud")
+        expect(self.go).to_be_disabled()
+        self.draft.press("Enter")
+        self.assertEqual(self.api(f"projects/{self.pid}/messages")["messages"], [])
+        self.plan.get_by_role("button", name="交給 Claude").click()
+        expect(self.plan.locator(".job span")).to_have_text(["找路徑", "整合"])
+        expect(self.go).to_be_enabled()
+        self.draft.fill("@codex 看 @claude 比較 @media")
+        self.plan.get_by_role("button", name="當成一般文字").click()
+        expect(self.plan.locator(".job span")).to_have_text(["看", "比較 @media"])
+        expect(self.go).to_be_enabled()
+
+    def test_write_access_cannot_move_to_another_job(self):
+        self.look_together()
+        self.draft.fill("@hermes 找路徑 @Claude 整合")
+        self.plan.locator("[data-access=write]").last.click()
+        self.draft.fill("@Claude 只檢查 @hermes 找路徑 @Claude 整合")
+        expect(self.plan.locator("[aria-pressed=true]")).to_have_text(["只看", "只看", "只看"])
+        self.draft.press("Control+4")
+        expect(self.draft).to_have_value("@Claude 只檢查 @hermes 找路徑 @Claude 整合 @Codex ")
+        expect(self.plan.locator("[aria-pressed=true]")).to_have_text(["只看"] * 4)
+        self.draft.fill("@Claude 只檢查 @hermes 找路徑 @Claude 整合")
+        self.plan.locator("[data-access=write]").last.click()
+        self.draft.fill("@Claude 只檢查 @hermes 找路徑 @Claude 整合 @codex 驗收")
+        expect(self.plan.locator("[aria-pressed=true]")).to_have_text(["只看", "只看", "可改檔", "只看"])
+        self.draft.fill("@Claude 只檢查 @hermes 找路徑")
+        self.draft.fill("@Claude 只檢查 @hermes 找路徑 @Claude 整合")
+        expect(self.plan.locator("[aria-pressed=true]")).to_have_text(["只看", "只看", "只看"])
+        self.page.locator("#modeBtn").click()
+        self.page.locator(".mode-one").click()
+        expect(self.plan).to_be_hidden()
+        expect(self.page.locator("#modeBtn")).to_have_text("一位回答")
+        expect(self.page.locator("#switch [aria-pressed=true] .nm")).to_have_text(["Claude"])
+        expect(self.draft).to_have_value("@Claude 只檢查 @hermes 找路徑 @Claude 整合")
+
+    def test_three_readers_resume_after_reload_and_the_name_menu_fits(self):
+        page = self.page
+        self.look_together()
+        text = ("ANALYSIS_TEST 專案裡有多份測試報告，要放在同一個面板供大家查閱\n"
+                "請 @hermes 提供資料路徑 @antigravity設計報告查詢介面 @Claude整合程式到面板")
+        page.set_viewport_size({"width": 390, "height": 680})
+        self.draft.fill(text + " @")
+        menu = page.locator("#slashMenu")
+        expect(menu).to_be_in_viewport(ratio=1)
+        expect(self.go).to_be_in_viewport(ratio=1)
+        bounds = menu.bounding_box()
+        self.assertLessEqual(bounds["y"] + bounds["height"], self.draft.bounding_box()["y"])
+        self.draft.fill(text + " @缺少名字 @找資料 @驗收 @檢查")
+        expect(self.go).to_be_in_viewport(ratio=1)
+        expect(self.plan.locator(".lost").first).to_be_in_viewport()
+        self.draft.fill(text)
+        expect(self.plan.locator("[aria-pressed=true]")).to_have_text(["只看", "只看", "只看"])
+        page.set_viewport_size({"width": 1040, "height": 640})
+        bounds = self.plan.bounding_box()
+        self.assertLessEqual(bounds["y"] + bounds["height"], self.draft.bounding_box()["y"])
+        page.set_viewport_size({"width": 390, "height": 680})
+        (self.project / "release").unlink()
+        self.go.click()
+        expect(page.locator(".live .part")).to_contain_text("提供資料路徑", timeout=15_000)
+        page.reload()
+        expect(page.locator(".live .part")).to_contain_text("提供資料路徑", timeout=15_000)
+        (self.project / "release").touch()
+        self.wait_done(self.pid)
+        expect(page.locator(".m.agent:not(.live) .part b")).to_have_text(
+            ["提供資料路徑", "設計報告查詢介面", "整合程式到面板"], timeout=10_000)
+        expect(page.locator(".skipped, .err-box")).to_have_count(0)
+        self.assertFalse((self.project / "analysis-write.txt").exists())
 
     def test_plan_is_shown_before_sending_and_read_only_by_default_in_group_mode(self):
         page, plan = self.page, self.plan
@@ -308,6 +438,8 @@ class AssignBrowser(ProjectService):
         expect(rows.nth(2)).to_contain_text("整合程式到面板")
         expect(plan.locator(".lost")).to_have_count(0)
         rows.nth(2).get_by_role("button", name="可改檔").click()
+        expect(page.locator("#modeBtn")).to_have_text("依序分派")
+        expect(plan.locator(".rule")).to_contain_text("直接在原專案工作")
         expect(rows.nth(2)).to_contain_text("需要你同意時會先問你")
         expect(rows.nth(2).get_by_role("button", name="可改檔")).to_be_focused()
         with page.expect_response(f"{self.url}/api/projects/{self.pid}/send") as sent:

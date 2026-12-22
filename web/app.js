@@ -752,30 +752,32 @@ function renderSwitch() {
   }
   sw.querySelectorAll("[data-a]").forEach((b) => {
     const a = b.dataset.a, pose = poseOf(a), issue = issueOf(a);
-    const on = plan ? plan.steps.some(s => s.agent === a) : paired ? participants.includes(a) : a === selected;
+    const on = plan ? plan.steps.some(s => s.agent === a) : groupDraft ? groupDraft.agents.includes(a) : a === selected;
     b.classList.toggle("on", on);
     b.classList.toggle("warn", !!issue);
     b.setAttribute("aria-pressed", on);
     b.setAttribute("aria-label", [aname(a), {busy: "正在忙", ask: "在等你決定"}[pose] || issue || "準備好了"].join("，"));
-    b.disabled = !plan && !!paired && !eligible(paired === "analysis" ? "analysis" : "worktree").includes(a);
+    b.disabled = !!groupDraft && !eligible(groupDraft.mode === "analysis" ? "analysis" : "worktree").includes(a);
     b.style.setProperty("--c", color(a));
     if (b.dataset.pose !== pose) { b.dataset.pose = pose; b.querySelector(".hold").innerHTML = portrait(a, pose); }
   });
   const mode = $("#modeBtn");
   mode.hidden = !!runs.length || ORDER.length < 2;
-  const label = !paired ? "一位回答" : paired === "analysis" ? "大家一起看" : "各做一版";
+  const modeName = groupDraft?.mode || paired;
+  const label = plan ? "依序分派" : !modeName ? "一位回答" : modeName === "analysis" ? "大家一起看" : "各做一版";
   if (mode.dataset.label !== label) { mode.dataset.label = label; mode.innerHTML = label + DOWN_SVG; }
   if (mode.hidden) closeModes();
   else if (!$("#modeMenu").hidden) renderModes();
-  $("#composer").style.setProperty("--c", color(paired ? participants[0] : selected));
+  $("#composer").style.setProperty("--c", color(groupDraft?.agents[0] || selected));
   if (!runs.length) $("#input").placeholder = paired === "worktree" ? "想改什麼？大家各做一版…" : paired === "direct" ? "想改什麼？" : paired === "analysis" ? "問一個問題，大家各自回答…" : stateOf(selected) === "login" ? `${aname(selected)} 還在睡，登入就會醒來` : `跟 ${aname(selected)} 說…`;
-  $("#composer").classList.toggle("several", !!paired);
+  $("#composer").classList.toggle("several", !!modeName || !!plan);
   if ($("#ideas").childElementCount) renderIdeas(true);
 }
 
 function pickFromBench(a, button) {
   const run = runOf(a);
   if (run && awaitingApproval(run)) return showApproval(run.run_id);
+  if (groupDraft?.address) return toast("請修改訊息開頭的 @點名來更換夥伴。");
   const called = plan && !runs.length && mentionItems().find(x => x.agent === a);
   if (called) {  // everyone already has a job in the message: a click adds the next one
     const inp = $("#input"), gap = inp.value && !/\s$/.test(inp.value) ? " " : "";
@@ -828,7 +830,7 @@ async function checkGroups() {
   }
 }
 function renderModes() {
-  const menu = $("#modeMenu"), now = !paired ? "one" : paired === "analysis" ? "analysis" : "worktree";
+  const menu = $("#modeMenu"), now = (groupDraft?.mode || paired) === "analysis" ? "analysis" : paired ? "worktree" : plan ? null : "one";
   const checking = checkingGroups === cur?.id;
   const needsUpdate = onHost() && !groupRevision && ORDER.some(a => stateOf(a) === "ok");
   const reason = hostUpdating ? "正在更新遠端電腦，好了就能選。" : checking ? "正在檢查遠端夥伴…" : needsUpdate ? "請重新配對以更新遠端門衛。"
@@ -848,7 +850,7 @@ function renderModes() {
   menu.innerHTML = html;
   menu.hidden = false;
   floatBy(menu, $("#modeBtn"), true);
-  (menu.querySelector(`[data-mode="${focus}"]:enabled`) || menu.querySelector("[aria-checked=true]")).focus({ focusVisible: false });
+  (menu.querySelector(`[data-mode="${focus}"]:enabled`) || menu.querySelector("[aria-checked=true]") || menu.querySelector("button")).focus({ focusVisible: false });
 }
 function openModes() {
   closeAgentPopover();
@@ -866,6 +868,8 @@ $("#modeMenu").onclick = (e) => {
   const mode = b.dataset.mode;
   closeModes();
   if (b.getAttribute("aria-checked") === "true") return $("#input").focus();
+  assign.access.clear();
+  if (mode === "one" && (plan || groupDraft?.address)) assign.off = true;
   if (mode === "worktree") { paired = false; return selectWorktrees(); }
   draftApproval = null;
   paired = mode === "analysis" ? "analysis" : false;
@@ -956,12 +960,8 @@ const modeChanged = "核准方式已變更，請確認提示後再送出。";
 const newAssign = () => ({off: false, plain: new Set(), access: new Map()});
 let assign = newAssign();
 let plan = null;  // the draft in the box, when it gives several companions their own part
+let groupDraft = null;  // the actual parallel recipients, including a leading @ list
 const MAX_STEPS = 8;  // same as server/agentroom.py
-function startsWithHandle(text, name) {
-  return text.startsWith("@") && text.slice(1, 1 + name.length).toLowerCase() === name.toLowerCase()
-    && (!text[1 + name.length] || /[\s,:：，]/.test(text[1 + name.length]));
-}
-
 function recipientApproval(agent, key) {
   const profile = agent === "hermes" && AG.hermes.profiles?.find(p => p.nickname_key === key);
   return profile?.approval || AG[agent]?.approval;
@@ -1057,9 +1057,9 @@ const planMode = {analysis: "目前是「大家一起看」，所以先設成只
 function renderPlan(draft) {
   const node = $("#plan");
   let html = "";
-  if (draft.steps && !runs.length && !hostOffline(cur)) {
+  if ((draft.steps || draft.unknown?.length) && !runs.length && !hostOffline(cur)) {
     let remote = false;
-    const rows = draft.steps.map((s, i) => {
+    const rows = (draft.steps || []).map((s, i) => {
       const auto = s.mode === "interactive" && chatPolicy?.mode === "auto" && !remote;
       remote ||= s.mode === "ssh_interactive";
       const how = s.error ? `<small class="bad">${s.error}</small>` : s.access === "read" ? ""
@@ -1070,37 +1070,50 @@ function renderPlan(draft) {
         <div class="job"><b class="no-i18n">${esc(s.name)}</b> <span class="no-i18n">${esc(s.text)}</span>${how}</div>
         <div class="access" role="group" aria-label="權限">${access}</div></li>`;
     }).join("");
+    const used = draft.steps?.map(s => s.agent) || draft.known.map(x => x.name.agent);
+    const free = mentionItems().filter(m => !used.includes(m.agent)).slice(0, 3);
     const unknown = draft.unknown.map((x, i) => {
-      const free = mentionItems().filter(m => !draft.steps.some(s => s.agent === m.agent)).slice(0, 3);
       const give = free.map(m => `<button type="button" data-unknown="${i}" data-name="${esc(m.insert)}">交給 <span class="no-i18n">${esc(m.insert)}</span></button>`).join("");
       return `<div class="lost"><span>${x.word ? `沒有夥伴叫 <b class="no-i18n">@${esc(x.word.slice(0, 24))}</b>` : "有一個 @ 後面還沒有名字"}</span>${give}<button type="button" data-unknown="${i}">當成一般文字</button></div>`;
     }).join("");
-    html = (draft.context ? `<p class="shared"><span>大家都會看到：</span><span class="no-i18n">${esc(draft.context)}</span></p>` : "") +
-      `<ol>${rows}</ol>${unknown}<p class="rule"><span>依序進行，做完交給下一位。${paired && draft.steps.some(s => s.access === "read") ? planMode[paired] || planMode.direct : ""}</span>` +
+    const hint = paired && draft.steps?.some(s => s.access === "write") ? "選「可改檔」的夥伴會直接在原專案工作。"
+      : paired ? planMode[paired] || planMode.direct : "";
+    html = !draft.steps ? unknown : (draft.context ? `<p class="shared"><span>大家都會看到：</span><span class="no-i18n">${esc(draft.context)}</span></p>` : "") +
+      `<ol>${rows}</ol>${unknown}<p class="rule"><span>依序進行，做完交給下一位。${hint}</span>` +
       `<button type="button" data-off>不要分派</button></p>`;
   } else if (draft.note && !runs.length && !sl.mention) {
     html = `<p class="rule"><span>${draft.note}</span>${draft.canUndo ? '<button type="button" data-off>不要點名</button>' : ""}</p>`;
   }
   if (node._html === html) return;
   const at = node.contains(document.activeElement) && document.activeElement.dataset;
-  const list = node.querySelector("ol")?.scrollTop || 0;
+  const scroll = node.scrollTop;
+  const hadUnknown = !!node.querySelector(".lost");
   node._html = html;
   node.hidden = !html;
   node.innerHTML = html;
-  if (list) node.querySelector("ol")?.scrollTo(0, list);
+  const lost = node.querySelector(".lost");
+  if (lost && !hadUnknown) node.scrollTop = lost.offsetTop - node.offsetTop;
+  else node.scrollTop = !lost && hadUnknown ? 0 : scroll;
   if (at?.access) node.querySelector(`[data-step="${at.step}"][data-access="${at.access}"]`)?.focus();
 }
 $("#plan").onclick = (e) => {
   const b = e.target.closest("button");
-  if (!b || !plan && !b.hasAttribute("data-off")) return;
+  if (!b) return;
   const inp = $("#input");
-  if (b.dataset.access) assign.access.set(plan.steps[b.dataset.step].slot, b.dataset.access);
-  else if (b.hasAttribute("data-off")) assign.off = true;
-  else if (b.dataset.name) {
-    // Positions belong to the trimmed draft.
-    const lead = inp.value.length - inp.value.trimStart().length, at = lead + plan.unknown[b.dataset.unknown].at + 1;
-    inp.value = inp.value.slice(0, at) + b.dataset.name + " " + inp.value.slice(at).trimStart();
-  } else assign.plain.add(plan.unknown[b.dataset.unknown].word);
+  if (b.dataset.access) {
+    if (!plan || changedRecipient(draftTarget(plan))) return toast(recipientChanged);
+    assign.access.set(plan.steps[b.dataset.step].slot, b.dataset.access);
+  } else if (b.hasAttribute("data-off")) assign.off = true;
+  else {
+    const lost = addressedDraft(inp.value.trim()).unknown?.[b.dataset.unknown];
+    if (!lost) return;
+    if (b.dataset.name) {
+      const at = inp.value.length - inp.value.trimStart().length + lost.at + 1;
+      // Replace an unfinished name, but keep a job typed immediately after a bare @.
+      const replace = b.dataset.name.toLowerCase().startsWith(lost.word.toLowerCase());
+      inp.value = inp.value.slice(0, at) + b.dataset.name + " " + inp.value.slice(at + (replace ? lost.word.length : 0)).trimStart();
+    } else assign.plain.add(lost.word);
+  }
   draftApproval = null;
   autosize();
   if (!b.dataset.access) inp.focus();
@@ -1140,6 +1153,10 @@ function renderComposer() {
   if (!written) assign = newAssign();
   const draft = addressedDraft(written);
   plan = draft.steps ? draft : null;
+  groupDraft = draft.mode ? draft : null;
+  for (const slot of assign.access.keys()) {
+    if (!plan?.steps.some(s => s.slot === slot)) assign.access.delete(slot);
+  }
   renderSwitch();
   renderRunStatus();
   const restore = $("#restoreDraft");
@@ -1149,15 +1166,15 @@ function renderComposer() {
     restore.textContent = restore.disabled ? "輸入框清空後，可以還原沒送出的草稿" : "還原未送出的草稿";
   }
   // Questions get their own block above the desk. A plain note goes on the line under the box, where nothing moves.
-  const ask = paired === "nogit", hint = $("#worktreeHint"), note = $("#deskNote");
+  const ask = !plan && paired === "nogit", hint = $("#worktreeHint"), note = $("#deskNote");
   hint.hidden = !ask;
   hint.textContent = ask ? repoHint : "";
-  note.hidden = ask || !paired || paired === "analysis" || !!runs.length;
+  note.hidden = !!plan || ask || !paired || paired === "analysis" || !!runs.length;
   note.textContent = note.hidden ? "" : repoHint;
-  if (paired === "nogit") {
+  if (ask) {
     const choices = [["建立起始版本", () => {
       if (confirm("用資料夾現在的內容建立一份起始版本（Git 提交）？\n只會存在這台電腦上，不會上傳。")) selectWorktrees(true);
-    }], ...participants.filter(a => validGroup("direct", participants, a)).map(a => ["只讓 " + aname(a) + " 動手", () => {
+    }], ...draft.agents.filter(a => validGroup("direct", draft.agents, a)).map(a => ["只讓 " + aname(a) + " 動手", () => {
       draftApproval = null;
       paired = "direct"; directWriter = a; repoHint = aname(a) + " 會直接改你的檔案，其他人只看。"; renderComposer();
     }])];
@@ -1173,10 +1190,11 @@ function renderComposer() {
     btn.classList.remove("stop"); btn.disabled = true;
   } else if (running) { btn.textContent = running.step ? "停止這次分派" : running.hops ? "停止整條交接" : "停止 " + speaker(running); btn.title = btn.textContent; btn.classList.add("stop"); btn.disabled = false; }
   else {
-    const invalid = draft.steps ? !!planIssue(draft) : draft.mode && !validGroup(draft.mode, draft.agents, directWriter);
+    const issue = planIssue(draft);
+    const invalid = draft.mode && !validGroup(draft.mode, draft.agents, directWriter);
     btn.textContent = "送出"; btn.classList.remove("stop");
-    btn.disabled = invalid || !selected || hostOffline(cur) || (!draft.text && !pending.some(p => p.status === "ok"));
-    btn.title = draft.steps ? planIssue(draft) || "Enter 送出，Shift+Enter 換行" : paired === "nogit" ? "先決定要不要建立起始版本。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行";
+    btn.disabled = !!issue || invalid || !selected || hostOffline(cur) || (!draft.text && !pending.some(p => p.status === "ok"));
+    btn.title = issue || (paired === "nogit" && !plan ? "先決定要不要建立起始版本。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行");
   }
 }
 
@@ -3002,13 +3020,12 @@ function handleNames() {
 
 /* Different work for different companions. Every step runs like a message to that companion alone. */
 function planDraft({context, steps, unknown}, text) {
-  const turns = new Map();
   return {text, context, unknown, steps: steps.map(({name, text: task}, i) => {
     const agent = (name.agent === "hermes" && !name.nickname && paired && participants.find(a => participantType(a) === "hermes")) || draftAgent(name);
-    const nth = (turns.get(agent) || 0) + 1;
-    turns.set(agent, nth);
-    const slot = agent + "#" + nth, access = assign.access.get(slot) || (paired ? "read" : "write");
     const key = name.nicknameKey || AG[agent]?.nickname_key || agent;
+    // A grant belongs to this job, not to whichever job becomes e.g. Claude's first.
+    const slot = JSON.stringify([cur?.id, i, agent, key, paired ? task : null]);
+    const access = assign.access.get(slot) || (paired ? "read" : "write");
     const info = recipientApproval(agent, key), read = access === "read";
     // An older Hermes that takes over from someone asks once before it starts.
     const mode = read ? "readonly" : i && info?.mode === "legacy_hermes" ? "legacy_handoff" : info?.mode;
@@ -3026,55 +3043,50 @@ function planDraft({context, steps, unknown}, text) {
   })};
 }
 function planIssue(draft) {
-  if (draft.steps.length > MAX_STEPS) return `一次最多分派 ${MAX_STEPS} 段。`;
-  if (draft.unknown.length) return "有 @ 對不到夥伴，請先選一位或當成一般文字。";
-  const bad = draft.steps.find(s => s.error);
+  if (draft.steps?.length > MAX_STEPS) return `一次最多分派 ${MAX_STEPS} 段。`;
+  if (draft.unknown?.length) return "有 @ 對不到夥伴，請先選一位或當成一般文字。";
+  const bad = draft.steps?.find(s => s.error);
   return bad ? `${bad.name}：${bad.error}` : "";
 }
 
 function addressedDraft(text) {
-  const names = handleNames();
-  const parts = !assign.off && Assign.split(text, names, assign.plain);
-  if (parts) return planDraft(parts, text);
+  const hermesAgent = participants.find(a => participantType(a) === "hermes");
+  const manual = paired ? {mode: paired, agents: participants, mentionKey: AG[hermesAgent]?.nickname_key, text} : {text};
+  if (assign.off) return {...manual, literal: true};
+  const parsed = Assign.parse(text, handleNames(), assign.plain);
+  if (parsed.steps) return planDraft(parsed, text);
   if (!paired && AG[selected]?.custom) return {text};
-  const handles = [];
-  let rest = text;
-  if (rest.startsWith("@")) {
-    const aliases = names.filter(n => !n.custom).sort((a, b) => b.name.length - a.name.length);
-    while (rest.startsWith("@")) {
-      const handle = aliases.find(({name}) => startsWithHandle(rest, name));
-      if (!handle) break;
-      handles.push(handle);
-      rest = rest.slice(1 + handle.name.length).replace(/^[\s,:：，]+/, "");
-    }
-  }
-  if (handles.length > 1) {
-    const hermes = handles.find(h => participantType(h.agent) === "hermes");
+
+  const {known, unknown} = parsed;
+  // Don't silently send a partly addressed message to one agent or the previous group.
+  if (unknown.length && known.length + unknown.length > 1) return {...manual, unknown, known};
+  if (known.length > 1) {
+    const agents = known.map(x => x.name.agent);
+    const index = agents.findIndex(a => participantType(a) === "hermes");
+    const hermes = known[index]?.name;
     if (hermes?.agent === "hermes" && !hermes.nickname) {
       const operation = ["checking", "nogit", "worktree"].includes(paired) ? "worktree" : "analysis";
       const available = eligible(operation).filter(a => participantType(a) === "hermes");
       const chosen = paired ? participants.find(a => available.includes(a)) : available.includes(selected) && selected;
-      hermes.agent = chosen || (available.length === 1 ? available[0] : "hermes");
+      agents[index] = chosen || (available.length === 1 ? available[0] : "hermes");
     }
-    const address = text.slice(1, text.length - rest.length).replace(/[\s,:：，]+$/, "");
-    return {mode: paired || "analysis", agents: handles.map(h => h.agent), mention: hermes?.nickname,
-      mentionKey: hermes?.nicknameKey, address, text: rest};
+    const address = known.map(x => x.name.name.toLowerCase()).join("\n");
+    return {mode: paired || "analysis", agents, mention: hermes?.nickname,
+      mentionKey: hermes && (hermes.nicknameKey || AG[agents[index]]?.nickname_key), address,
+      text: text.slice(known.at(-1).end).replace(/^[\s,:：，、]+/, "")};
   }
-  const called = assign.off ? [] : Assign.scan(text, names);
-  const known = called.filter(x => x.name);
-  if (paired) {
-    return {mode: paired, agents: participants, text, note: known.length === 1 && "現在是多人模式，選到的每一位都會收到這句話。"};
-  }
-  // One name anywhere else in the sentence still says who it is for.
-  if (!handles.length && known.length === 1) {
+  if (paired) return {...manual, note: known.length === 1 && "現在是多人模式，選到的每一位都會收到這句話。"};
+  if (known.length) {
     const {at, end, name} = known[0];
-    return {handle: name, text: at ? text : text.slice(end).trim(), canUndo: true,
+    const rest = text.slice(end);
+    if (!at && (!rest || /^[\s,:：，、]/.test(rest))) {
+      return {handle: name, text: rest.replace(/^[\s,:：，、]+/, "")};
+    }
+    return {handle: name, text: at ? text : rest.trim(), canUndo: true,
       note: `這句話會交給 ${esc(name.nickname || aname(draftAgent(name)) || name.name)}。`};
   }
-  const lost = called.find(x => !x.name && x.word && !assign.plain.has(x.word) && (known.length || !x.at));
-  const to = handles[0] ? handles[0].nickname || aname(draftAgent(handles[0])) : aname(selected);
-  return {handle: handles[0], text: rest,
-    note: lost && `沒有夥伴叫「${esc(lost.word.slice(0, 24))}」，整句會交給 ${esc(to)}。`};
+  const lost = unknown.find(x => x.word && !x.at);
+  return {text, note: lost && `沒有夥伴叫「${esc(lost.word.slice(0, 24))}」，整句會交給 ${esc(aname(selected))}。`};
 }
 
 // A slow reply belongs to the submitted draft, never to the next message.
@@ -3124,9 +3136,9 @@ async function send() {
     return toast(policyChanged);
   }
   let target;
+  const issue = planIssue(draft);
+  if (issue) return toast(issue);
   if (draft.steps) {
-    const issue = planIssue(draft);
-    if (issue) return toast(issue);
     if (draftApproval?.pid === cur.id && (draftApproval.mode !== destination.mode || draftApproval.remoteRevision !== destination.remoteRevision)) {
       draftApproval.mode = destination.mode;
       draftApproval.remoteRevision = destination.remoteRevision;
@@ -3165,7 +3177,7 @@ async function send() {
       text = draft.text;
     }
     target = { agent: AG[agent]?.instance ? "hermes" : agent, instance: AG[agent]?.instance,
-      mention: handle?.nickname, expected_recipient: key, expected_approval: mode,
+      mention: handle?.nickname, literal: draft.literal, expected_recipient: key, expected_approval: mode,
       expected_remote_revision: destination.remoteRevision };
   }
   if (!text.trim() && !files.length) return;
@@ -3487,7 +3499,12 @@ document.addEventListener("keydown", (e) => {
   }
   if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key) && cur) {
     const a = ORDER[Number(e.key) - 1];
-    if (a) { e.preventDefault(); pick(a); }
+    if (a) {
+      e.preventDefault();
+      // Keep the same selection and access rules as clicking a companion.
+      if (plan || groupDraft) document.querySelector(`#switch [data-a="${CSS.escape(a)}"]`)?.click();
+      else pick(a);
+    }
   }
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshClaudeOnReturn(); refreshHermes(); loadProjects(); } });

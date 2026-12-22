@@ -2699,7 +2699,7 @@ def custom_management():
             "running": [{"id": k, "name": t.custom["name"]} for k, t in CLI_TESTS.items() if not t.finished.is_set()]}
 
 
-def single_turn(project, agent, text, files, instance_id, mention, cfg):
+def single_turn(project, agent, text, files, instance_id, mention, cfg, *, literal=False):
     if agent not in AGENTS:
         item = custom_agents.registry(cfg["custom_agents"])[0].get(agent)
         if item is None:
@@ -2715,6 +2715,9 @@ def single_turn(project, agent, text, files, instance_id, mention, cfg):
         target = next((v for n, v in aliases.items() if isinstance(mention, str) and n.casefold() == mention.casefold()), None)
         if not target:
             return None, "這個暱稱已變更或不在目前專案，請重新選擇。"
+    elif literal:
+        # "Don't split" keeps even a leading Hermes nickname in the message.
+        target = None
     else:
         target, text = addressed(text, aliases)
         if not target:
@@ -2775,6 +2778,8 @@ def step_turn(project, steps, index, cfg, files=None, results=()):
     if index:
         turn.phase, turn.assignment = "assigned", step["text"]
     turn.steps, turn.step, turn.results = steps, index, list(results)
+    if turn.controlled and gate_updating():
+        return None, "正在更新遠端電腦，完成後再送出。"
     if (turn.nickname_key or turn.agent) != step["expected_recipient"]:
         return None, "收件對象已變更，請重新選擇 agent 或修改 @點名。"
     if not custom:
@@ -2858,7 +2863,7 @@ def review_op(project, action, **fields):
 
 def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False, worktree=False,
                participants=None, source=None, direct_writer=None, expected_approval=None, expected_recipient=None,
-               expected_policy_revision=None, expected_remote_revision=None, ui_language=None, steps=None):
+               expected_policy_revision=None, expected_remote_revision=None, ui_language=None, steps=None, literal=False):
     group_probe = None
     if steps:
         cfg = load_config()
@@ -2925,6 +2930,8 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
                     return None, err
                 instance = LOCAL_HERMES[key[7:]] if key != name else None
                 turns.append(Turn(project, name, text, files, instance=instance, target_profile=profile if name == "hermes" else None))
+                if name == "hermes" and expected_recipient is not None and turns[-1].nickname_key != expected_recipient:
+                    return None, "這個 Hermes 暱稱已變更，請重新選擇。"
                 if group:
                     if (not group["remote_revision"] or expected_remote_revision != group["remote_revision"]
                             or group_probe != group["capability"] or agent_status_at(name, True).get("group_approval") != group_probe):
@@ -2935,7 +2942,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
                                                 writer=operation if operation != "analysis" else None)
                     turn.ssh_capability = dict(group, route=route, **cap)
         else:
-            turn, err = single_turn(project, agent, text, files, instance_id, mention, cfg)
+            turn, err = single_turn(project, agent, text, files, instance_id, mention, cfg, literal=literal)
             if err:
                 return None, err
             if not turn.custom and not cfg["agents"][turn.agent].get("enabled", True):
@@ -3705,14 +3712,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "專案資料夾不見了"}, 400)
                 if gate_updating() and (is_host(pr) or b.get("expected_approval") == "ssh_interactive"):
                     return self.send_json({"error": "正在更新遠端電腦，完成後再送出。"}, 409)
+                literal = b.get("literal") is True
                 if not analysis and b.get("expected_approval") == "ssh_interactive":
-                    candidate, err = single_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), load_config())
+                    candidate, err = single_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), load_config(),
+                                                 literal=literal)
                     if err or not candidate.controlled:
                         return self.send_json({"error": err or ssh_approvals.CHANGED}, 409)
                     if err := probe_turn(pr, candidate):
                         return self.send_json({"error": err}, 409)
                 msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), analysis,
-                                      worktree, participants=b.get("agents"), direct_writer=direct,
+                                      worktree, participants=b.get("agents"), direct_writer=direct, literal=literal,
                                       ui_language=b.get("ui_language"),
                                       expected_approval=b.get("expected_approval"),
                                       expected_recipient=b.get("expected_recipient"),

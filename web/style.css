@@ -445,8 +445,14 @@ summary::-webkit-details-marker { display: none; }
 
 /* one message, several jobs: who does what, listed between the desk and the words being typed */
 .box:has(#plan:not([hidden])) { flex-wrap: wrap; }
-#plan { order: -1; flex: 1 0 100%; min-width: 0; font-size: 14px; line-height: 1.5; padding: 4px 5px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
-#plan ol { list-style: none; max-height: min(38vh, 340px); overflow-y: auto; }
+.addressing { display: contents; }
+.addressing:has(#plan:not([hidden])) { display: block; position: relative; flex: 1 0 100%; min-width: 0; }
+/* Keep the name menu next to the input, including during its slide-in animation. */
+.addressing:has(#plan:not([hidden])) #slashMenu { bottom: 8px; }
+.box:has(#plan:not([hidden])) #input { max-height: min(220px, 18dvh); }
+#plan { max-height: clamp(110px, min(44dvh, 100dvh - 370px), 420px); overflow-y: auto; scrollbar-width: thin;
+  font-size: 14px; line-height: 1.5; padding: 4px 5px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+#plan ol { list-style: none; }
 #plan li { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 7px 0; }
 #plan li + li { border-top: 1px solid var(--line); }
 #plan .job { overflow-wrap: anywhere; }
@@ -487,6 +493,11 @@ body.fresh #main { justify-content: center; }
 .fresh .pill .nm { height: 38px; line-height: 38px; font-size: 14px; }
 .fresh .how { position: absolute; right: 8px; bottom: 3px; }
 .fresh .wide .how { bottom: calc(100% + 8px); }
+@media (max-height: 760px) {
+  .fresh:has(#plan:not([hidden])) .hello { display: none; }
+  .fresh #composer:has(#plan:not([hidden])) { padding-bottom: 24px; }
+  .fresh #composer:has(#plan:not([hidden])) .pill .hold { max-width: 10dvh; }
+}
 
 /* attachments */
 #pending { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
