@@ -282,13 +282,13 @@ class RemoteHermes(RemoteService):
         self.assertNotIn("協議不相容", message["error"])
         self.assertIn(repr(str(hidden)), (self.gate / "gate.log").read_text())
 
-    def test_hermes_outside_the_sandbox_is_only_offered_per_item_approval(self):
+    def test_hermes_that_cannot_be_limited_is_only_offered_per_item_approval(self):
         catalog = self.api("agents/refresh?pid=" + self.pid, {})
         self.assertIn("hermes", catalog["operations"]["analysis"])
         body = {"agents": ["claude", "hermes"], "text": "ANALYSIS_TEST",
                 "expected_remote_revision": catalog["group_revision"]}
-        # Hermes was updated after the last status check. The gate itself must refuse.
-        (self.mini.parent / "hermes-shared-gateway").touch()
+        # Hermes changed after the last status check. The gate itself must refuse.
+        (self.mini.parent / "hermes-isolation").write_text("3")
         self.api(self.base + "send", body)
         self.wait_done(self.pid)
         reply = next(m for m in self.api(self.base + "messages")["messages"] if m.get("agent") == "hermes")
@@ -297,8 +297,8 @@ class RemoteHermes(RemoteService):
         for operation, agents in catalog["operations"].items():
             self.assertNotIn("hermes", agents, operation)
         error = self.refused(self.base + "send", dict(body, expected_remote_revision=catalog["group_revision"]))
-        self.assertIn("無法限制它改動哪些檔案", error)
-        self.assertNotIn("重新配對", error)
+        self.assertIn("請更新 Hermes", error)
+        self.assertEqual(catalog["blocked"]["analysis"]["hermes"], error)
         self.send = self.destination()
         self.start_hermes("one")
         self.decide(self.cards()[0], "deny")

@@ -22,12 +22,13 @@ IMAGE = "nousresearch/hermes-agent:latest"
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,90}\Z")
 
 
-UNCONFINED = "這個版本的 Hermes 由自己的 gateway 執行工作，AgentRoom 無法限制它改動哪些檔案。請單獨和它對話，逐項核准。"
+UNCONFINED = hermes_approval_scope.OUTDATED
 
 
 def confined(binary, env):
+    """Whether the sandbox around this command also covers the files Hermes changes."""
     path = shutil.which(binary, path=env.get("PATH"))
-    return bool(path) and hermes_approval_scope.runs_in_process(hermes_approval_scope.interpreter(path, env), env)
+    return bool(path) and hermes_approval_scope.isolation(hermes_approval_scope.interpreter(path, env), env) == "process"
 
 
 def native_gateway(binary, configured=None, env=None):
@@ -47,8 +48,8 @@ def native_gateway(binary, configured=None, env=None):
             return {}
     except (OSError, subprocess.TimeoutExpired):
         return {}
-    return {**configured, "python": runtime[0], "boot": runtime[1],
-            "unconfined": not hermes_approval_scope.runs_in_process(runtime, env)}
+    isolation = hermes_approval_scope.isolation(runtime, env)
+    return {**configured, "python": runtime[0], "boot": runtime[1], "isolation": isolation, "unconfined": not isolation}
 
 
 def docker_output(docker, args, env):
@@ -67,8 +68,9 @@ def discover(settings, env):
         if item.get("python"):
             item["python"] = os.path.expanduser(item["python"])
             ready = os.access(item["python"], os.X_OK) and os.path.isfile(item["python"])
-            item.update(kind="原生", state="ok" if ready else "missing",
-                        unconfined=ready and not hermes_approval_scope.runs_in_process((item["python"], ""), env))
+            isolation = hermes_approval_scope.isolation((item["python"], ""), env) if ready else ""
+            item.update(kind="原生", state="ok" if ready else "missing", isolation=isolation,
+                        unconfined=ready and not isolation)
         elif item.get("container") or (item.get("volume") and item.get("image")):
             item.update(kind="Docker", state="error", hint="請開啟 Docker 並確認容器或資料卷存在")
         else:
@@ -196,10 +198,15 @@ def gateway_request(item, prompt, session, cwd, env, *, worktree=False, readonly
     work = cwd
     home = item.get("home") or ""
     cleanup = []
-    if item.get("unconfined") and (worktree or readonly):
-        raise ValueError(UNCONFINED)
+    files_only = False
     if item.get("python"):
         cmd = [os.path.expanduser(item["python"])]
+        if worktree or readonly:
+            # Hermes may have been updated since the last status check.
+            isolation = hermes_approval_scope.isolation((cmd[0], item.get("boot", "")), env)
+            if not isolation:
+                raise ValueError(UNCONFINED)
+            files_only = isolation == "session"
     else:
         docker = shutil.which(item.get("docker_bin") or "docker", path=env.get("PATH"))
         if not docker:
@@ -244,6 +251,8 @@ def gateway_request(item, prompt, session, cwd, env, *, worktree=False, readonly
             raise ValueError("多人模式無法使用單人核准通道。")
         source = Path(hermes_approval_scope.__file__).read_text(encoding="utf-8")
         cmd = cmd[:-1] + hermes_approval_scope.command((cmd[-1], item.get("boot", "")), source)
+    elif files_only:
+        cmd = hermes_approval_scope.files_only_command((cmd[-1], item.get("boot", "")), write=worktree)
     elif readonly and not item.get("python"):
         if not item.get("readonly_tools"):
             raise ValueError("這個 Hermes 容器未提供唯讀分析工具。")
@@ -254,7 +263,9 @@ def gateway_request(item, prompt, session, cwd, env, *, worktree=False, readonly
             cmd = hermes_worktree.command(cmd, work, home, readonly=readonly)
     request = {"argv": cmd, "cleanup": cleanup, "cwd": work, "project": cwd, "prompt": prompt.replace(cwd, work),
                "session": session, "profile": item.get("profile", ""), "home": os.path.expanduser(home) if item.get("python") else ""}
-    if readonly and not item.get("python"):
+    if files_only:
+        request["files_only"] = True
+    elif readonly and not item.get("python"):
         request["verify_file_tools"] = "analysis"
     elif worktree and item.get("container"):
         request["verify_file_tools"] = "worktree"

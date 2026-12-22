@@ -27,6 +27,7 @@ let AG = {
 let allAgents = AG;
 let agentOrder = ORDER;
 let operations = {};
+let blocked = {};  // why each companion missing from `operations` can't take part
 let groupRevision = null;
 let hostUpdating = false;  // the app is refreshing its helper on the other computer
 let customAgentErrors = [];
@@ -120,6 +121,7 @@ let repoHint = "";
 let directWriter = "";
 let participants = [];
 const eligible = operation => operations[operation] || [];
+const whyNot = a => (paired && blocked[paired === "analysis" ? "analysis" : "worktree"]?.[a]) || "";
 const participantType = a => a.startsWith("hermes:") ? "hermes" : a;
 const hasGroup = mode => new Set(eligible(mode).map(participantType)).size >= 2;
 function initialParticipants(mode) {
@@ -781,6 +783,10 @@ function renderSwitch() {
     b.disabled = !!paired && !eligible(paired === "analysis" ? "analysis" : "worktree").includes(a);
     b.style.setProperty("--c", color(a));
     if (b.dataset.pose !== pose) { b.dataset.pose = pose; b.querySelector(".hold").innerHTML = portrait(a, pose); }
+    // Someone who can't join stays clickable, so a click can say why and what to do about it.
+    const why = b.disabled && whyNot(a);
+    b.setAttribute("aria-disabled", !!why);
+    if (why) { b.disabled = false; b.setAttribute("aria-label", aname(a) + "，" + why); }
   });
   const mode = $("#modeBtn");
   mode.hidden = !!runs.length || ORDER.length < 2;
@@ -807,6 +813,7 @@ function pickFromBench(a, button) {
     return;
   }
   if (!["analysis", "worktree", "nogit"].includes(paired)) return;
+  if (button.getAttribute("aria-disabled") === "true") return openAgentPopover(a, button, true);
   draftApproval = null;
   participants = participants.includes(a) ? participants.filter(k => k !== a) : [...participants.filter(k => participantType(k) !== participantType(a)), a];
   renderComposer(); $("#input").focus();
@@ -1400,11 +1407,12 @@ function renderAgentPopoverContent(a) {
   const run = runOf(a);
   const doing = run ? (awaitingApproval(run) ? "在等你決定" : "正在忙") : s.custom ? "準備好了" : STATE_LABELS[s.state] || "連不上";
 
-  let body = !ok && s.hint ? `<p class="pop-hint">${esc(s.hint)}</p>` : "";
+  const why = ok ? whyNot(a) : s.hint;
+  let body = why ? `<p class="pop-hint">${esc(why)}</p>` : "";
   const act = (a === "hermes" ? hermesHostButton() : "") + agentAction(a, s, hostAgent);
   if (act || !ok) body += `<div class="pop-actions">${act}${ok || s.state === "checking" || s.state === "off" ? "" : '<button type="button" class="btn soft sm" data-pop-check>再檢查一次</button>'}</div>`;
   if (ok && isHermes) {
-    if (a === "hermes" && !hermesFiles) body += `<p class="pop-hint">${esc(hintOf(a))}</p>`;
+    if (a === "hermes" && !hermesFiles && !why) body += `<p class="pop-hint">${esc(hintOf(a))}</p>`;
     const profs = a === "hermes" ? profileOpts() : [];
     if (profs.length > 1) body += pickList("data-pop-profile", profs.map(([id, lab]) => [id, lab]), hermesProfile || profs[0][0], "這個資料夾用哪個身分");
     body += `<div class="fld"><span>模型</span><span class="val${s.model ? " no-i18n" : ""}">${esc(s.model || "由 Hermes 決定")}</span></div>`;
@@ -1416,7 +1424,7 @@ function renderAgentPopoverContent(a) {
     if (s.supports_ultracode) body += pickList("data-pop-ultra", ultraOptions, reasoningOption(s, "ultracode"), "Ultracode");
   }
   if (ok) body += approvalNotice(s.approval, {agent: a});
-  if (s.approval?.mode === "ssh_unavailable" && HOST_SSH && (onHost() || cur?.hermes_ssh_target === HOST_SSH)) {
+  if ((s.approval?.mode === "ssh_unavailable" || why?.includes("重新連線")) && HOST_SSH && (onHost() || cur?.hermes_ssh_target === HOST_SSH)) {
     body += '<button type="button" class="btn soft sm" data-pop-pair>重新連線</button>';
   }
   if (!hostAgent && cur?.host !== "local" && HOST_SSH && a !== "hermes" && s.host && s.host.state !== "ok") {
@@ -2052,6 +2060,7 @@ function showAgentStatus(j) {
   agentStatusRevision++;
   const previousEditors = eligible("worktree").join();
   operations = j.operations;
+  blocked = j.blocked || {};
   groupRevision = j.group_revision || null;
   hostUpdating = !!j.host_updating;
   customAgentErrors = j.custom_agent_errors || [];

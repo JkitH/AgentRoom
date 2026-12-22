@@ -66,7 +66,7 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req, preview):
             elif stage == "output":
                 if kind == "end":
                     require(set(body) == {"code"} and type(body["code"]) is int)
-                    if body["code"]:
+                    if body["code"] and not acc.error:
                         acc.error = f"這位夥伴在另一台電腦上沒有做完（代碼 {body['code']}）。請再試一次。"
                     return
                 require(kind == "output" and set(body) == {"event"} and isinstance(body["event"], dict))
@@ -132,7 +132,7 @@ def authorize(link, req, current, max_prompt):
         return prompt
 
 
-def run(req, argv, env, cwd, max_prompt, workspace, current, model_after, on_launch):
+def run(req, argv, env, cwd, max_prompt, workspace, current, model_after, on_launch, grace=0):
     """Gate. Keep CLI data separate from control frames and reap on disconnect."""
     require(isinstance(req["channel"], str) and re.fullmatch("[0-9a-f]{32}", req["channel"]))
     link = Link(0, 1, req["run_id"], req["channel"])
@@ -180,9 +180,17 @@ def run(req, argv, env, cwd, max_prompt, workspace, current, model_after, on_lau
     finally:
         # A CLI can exit before its descendants release the streaming pipe.
         if not finished:
+            for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+                signal.signal(sig, signal.SIG_IGN)
+            try:
+                if grace:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.wait(timeout=grace)
+            except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
+                pass
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
             proc.wait()
         if proc.stdin:

@@ -19,6 +19,9 @@ import pairing
 from agent_capabilities import GATE_VERSION
 
 # Never consult the developer's installed CLIs, credentials or gate.
+for name in [name for name in os.environ if name.startswith("HERMES_")]:
+    del os.environ[name]  # A shell started by Hermes names the user's real home.
+
 CLI = '''#!/usr/bin/env python3
 import json, os, subprocess, sys, time
 from pathlib import Path
@@ -273,7 +276,7 @@ class ProjectService(unittest.TestCase):
         shutil.copy2(ROOT / "tests" / "acp_peer.py", self.root / "acp_peer.py")
         self.cli.chmod(0o700)
         # Its Hermes runs its own tools, and has no TUI gateway.
-        (self.root / "python").write_text('#!/bin/sh\ncase "$*" in *hermes_cli.gateway_chat*) exit 0;; esac\nexit 1\n')
+        (self.root / "python").write_text('#!/bin/sh\ncase "$*" in *hermes_cli.gateway_chat*) exit 4;; esac\nexit 1\n')
         (self.root / "python").chmod(0o700)
         self.ssh = self.root / "ssh"
         self.ssh.write_text("#!/bin/sh\nexit 42\n")
@@ -926,6 +929,8 @@ else:
         runtime = self.root / "hermes-python"
         runtime.write_text(f"#!{sys.executable}\n" + """import json, os, sys
 from pathlib import Path
+if sys.argv[-1].startswith('import importlib.util as u,sys;'):
+    sys.exit(4)  # It runs its own tools.
 key = Path(os.environ['HERMES_HOME']).name
 def send(obj):
     print(json.dumps(obj), flush=True)
@@ -1407,7 +1412,7 @@ os.execv("/bin/sh", ["/bin/sh", "-c", forced])
         digest = hashlib.sha256()
         for name in pairing.GATE_FILES:
             digest.update(name.encode() + b"\0" + (ROOT / name).read_bytes() + b"\0")
-        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (4, "712681e96af47065"))
+        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (5, "c3f6b2ac968c3f51"))
 
 
 if __name__ == "__main__":

@@ -80,7 +80,7 @@ DMG 版會用內建 Git 處理本機專案。從原始碼安裝或透過 SSH 操
 | [Claude Code](docs/D1-acceptance.zh-TW.md) | 滑鼠移到 Claude 上可選模型與推理強度。核准卡需要雙向 stream JSON 和 stdio 核准回呼。實測版本為 2.1.153。 | `Read`、`Write`、`Edit`、`Bash`。 |
 | [Codex](docs/D2-acceptance.zh-TW.md) | 可選模型與推理強度。Codex App Server 使用 `workspace-write` 沙盒。指定網路連線與額外權限需另外核對。實測版本為 0.177.4。 | 一般指令和檔案變更。 |
 | [Antigravity](docs/D4-acceptance.zh-TW.md) | 即使有桌面版，也需要 Google 的 `agy` CLI。可選 Gemini 模型，單人對話透過 `agy acp --stdio` 使用預設權限模式。實測版本為 1.5.31。 | 可辨識的 `run_command`、`write_file`、`edit_file`。 |
-| [Hermes](docs/D3-acceptance.zh-TW.md) | 原生與 Docker TUI gateway 依各實例的規則詢問。核准前請核對身分和工作目錄。新版 Hermes（包含 1.0）由共用的 gateway 執行工作，AgentRoom 無法限制它改動哪些檔案，因此只能單獨對話，不能參加唯讀分析或獨立改檔。本機舊版 Hermes CLI 會略過逐筆指令核准。 | gateway 支援本輪核准的一般指令。 |
+| [Hermes](docs/D3-acceptance.zh-TW.md) | 原生與 Docker TUI gateway 依各實例的規則詢問。核准前請核對身分和工作目錄。Hermes 1.0 起和其他夥伴一起工作時，可以讀檔、搜尋和改檔，但不能執行指令，副本以外的修改會被 AgentRoom 拒絕。本機舊版 Hermes CLI 會略過逐筆指令核准。 | gateway 支援本輪核准的一般指令。 |
 
 在「設定 → Hermes 的身分」可幫各實例取暱稱。使用既有 Docker 容器時，請掛入專案資料夾。模型需在 Hermes 裡更換，回到 AgentRoom 後按「重新檢查夥伴」。解除綁定會保留檔案與過往對話。
 

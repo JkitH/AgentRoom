@@ -396,6 +396,7 @@ summary::-webkit-details-marker { display: none; }
 .pill.on .ch, .pill.on:hover .ch { transform: scale(1.14); }
 .pill.on .nm { color: var(--ink); font-weight: 650; }
 .pill:disabled { cursor: default; opacity: .45; }
+.pill[aria-disabled=true] { opacity: .45; }
 .bench.notice { min-height: 32px; padding: 0 12px; }
 .bench.notice #switch { position: relative; align-items: center; min-height: 32px; }
 .bench.notice .pill { width: auto; flex: none; font-size: 13.5px; font-weight: 600; }

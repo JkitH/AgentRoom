@@ -15,6 +15,7 @@ import claude_stdio
 import codex_stdio
 try:
     import hermes_approval_scope
+    import hermes_gateway
     import hermes_stdio
 except (ImportError, SyntaxError):
     hermes_stdio = None
@@ -52,10 +53,14 @@ def hermes_command(binary, env, *, probe):
     return None
 
 
-def hermes_confined(binary, env):
-    """Whether a sandbox around the Hermes command also covers the files it changes."""
-    return bool(hermes_stdio) and hermes_approval_scope.runs_in_process(
-        hermes_approval_scope.interpreter(binary, env), env)
+def hermes_isolation(binary, env):
+    return hermes_approval_scope.isolation(hermes_approval_scope.interpreter(binary, env), env) if hermes_stdio else ""
+
+
+def hermes_files_only(binary, env, request, *, write):
+    """One unattended turn in a session that has only file tools. Its input is the prompt."""
+    argv = hermes_approval_scope.files_only_command(hermes_approval_scope.interpreter(binary, env), write=write)
+    return hermes_gateway.command(dict(request, argv=argv, files_only=True))
 
 
 @dataclass

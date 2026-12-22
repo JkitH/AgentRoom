@@ -1,7 +1,7 @@
 """Optional check against an installed Hermes whose turns run in its shared gateway.
 
-Starts that Hermes with a disposable home and a loopback model that asks for one
-command. The user's Hermes home, gateway and models are never contacted, and a
+Starts that Hermes with a disposable home and a loopback model that asks for the
+given commands or edits. The user's Hermes home, gateway and models are never contacted, and a
 sandbox denies writes to that home and to the installation.
 
     python3 tests/check_hermes_attached.py ~/.local/bin/hermes
@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -26,6 +27,9 @@ from approvals import RunApprovals
 import hermes_approval_scope
 import hermes_stdio
 
+for name in [name for name in os.environ if name.startswith("HERMES_")]:
+    del os.environ[name]  # A shell started by Hermes names the user's real home.
+
 
 class Model(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -37,24 +41,40 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(b'{"data": []}')
 
     def do_POST(self):
-        messages = json.loads(self.rfile.read(int(self.headers["Content-Length"]))).get("messages")
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        messages = body.get("messages")
         if not messages:
             return self.send_error(404)
         last = max(i for i, m in enumerate(messages) if m["role"] == "user")
-        text, done = str(messages[last]["content"]), [m for m in messages[last:] if m["role"] == "tool"]
-        commands = json.loads(text[text.index("RUN ") + 4:].splitlines()[0]) if "RUN " in text and not done else []
-        delta = {"role": "assistant", "content": None if commands else "turn finished"}
-        if commands:
+        text, done = str(messages[last]["content"]), sum(bool(m.get("tool_calls")) for m in messages[last:])
+        rounds = []
+        # The newest order counts. Earlier ones can be quoted as history.
+        order = max(("RUN ", "EDITS "), key=text.rfind)
+        order, rest = text.rpartition(order)[1:]
+        if order == "RUN ":
+            rounds = [[["terminal", {"command": c}] for c in json.loads(rest.splitlines()[0])]]
+        elif order:
+            place = re.search("專案在 (.+?)，下文", text)[1]  # Hermes is told where its copy of the project is.
+            rounds = json.loads(rest.splitlines()[0].replace("{HERE}", place))
+        calls = rounds[done] if done < len(rounds) else []
+        if calls and calls[0][0] == "wait":
+            time.sleep(calls.pop(0)[1])
+        self.server.offered |= {tool["function"]["name"] for tool in body.get("tools") or []}
+        delta = {"role": "assistant", "content": None if calls else "turn finished"}
+        if calls:
             delta["tool_calls"] = [{"index": i, "id": f"call-{time.time_ns()}-{i}", "type": "function", "function": {
-                "name": "terminal", "arguments": json.dumps({"command": c})}} for i, c in enumerate(commands)]
+                "name": name, "arguments": json.dumps(args)}} for i, (name, args) in enumerate(calls)]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for body, finish in ((delta, None), ({}, "tool_calls" if commands else "stop")):
-            frame = {"id": "local", "object": "chat.completion.chunk", "created": 1, "model": "stub",
-                     "choices": [{"index": 0, "delta": body, "finish_reason": finish}]}
-            self.wfile.write(("data: " + json.dumps(frame) + "\n\n").encode())
-        self.wfile.write(b"data: [DONE]\n\n")
+        try:
+            for part, finish in ((delta, None), ({}, "tool_calls" if calls else "stop")):
+                frame = {"id": "local", "object": "chat.completion.chunk", "created": 1, "model": "stub",
+                         "choices": [{"index": 0, "delta": part, "finish_reason": finish}]}
+                self.wfile.write(("data: " + json.dumps(frame) + "\n\n").encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The turn was stopped.
 
 
 def confine(argv, home):
@@ -85,16 +105,17 @@ def borrow_dependencies(state):
 
 
 @contextmanager
-def hermes(binary, home, state, **approvals):
+def hermes(binary, home, state, *, settings=None, **approvals):
     """That installation's gateway, owning only `state`."""
     model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    model.offered = set()
     threading.Thread(target=model.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{model.server_port}/v1"
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     borrow_dependencies(state)
     config = {"gateway": {"multiplex_profiles": False}, "approvals": {"mode": "manual", "timeout": 60, **approvals},
               "model": {"provider": "custom", "default": "stub", "base_url": url, "api_key": "loopback-only"},
-              "auxiliary": {"title_generation": {"enabled": False}}}
+              "auxiliary": {"title_generation": {"enabled": False}}, **(settings or {})}
     (state / "config.yaml").write_text(json.dumps(config))
     env = {"PATH": os.environ["PATH"], "LANG": "en_US.UTF-8", "HOME": str(home), "HERMES_HOME": str(state),
            "HERMES_DISABLE_LAZY_INSTALLS": "1"}
@@ -115,7 +136,7 @@ def hermes(binary, home, state, **approvals):
                 time.sleep(.3)
             else:
                 raise RuntimeError("gateway not ready: " + (home / "gateway.log").read_text()[-3000:])
-            yield env
+            yield env, model
         finally:
             proc.send_signal(signal.SIGINT)
             try:
@@ -171,7 +192,7 @@ def check_decisions(binary, root):
         return "rm -r -- " + str(work / name)
 
     # The chat platform's approver list must not decide who answers this connection's cards.
-    with hermes(binary, root, root / ".hermes", timeout=5, approvers=["1"], approvers_only=True) as env:
+    with hermes(binary, root, root / ".hermes", timeout=5, approvers=["1"], approvers_only=True) as (env, _):
         def run(*args, **kwargs):
             return turn(binary, env, kwargs.pop("cwd", work), *args, **kwargs)
 
@@ -241,7 +262,7 @@ def check_decisions(binary, root):
 
 
 def check_unattended(binary, root):
-    with hermes(binary, root, root / ".hermes", mode="off") as env:
+    with hermes(binary, root, root / ".hermes", mode="off") as (env, _):
         target = root / "kept"
         target.mkdir()
         acc, status, cards, tail = turn(binary, env, root, ["rm -r -- " + str(target)], lambda *_: "deny")
@@ -262,12 +283,10 @@ def check_service(binary, _):
         (home / ".local/bin/hermes").symlink_to(binary)
         if (home / ".hermes").exists():
             shutil.rmtree(home / ".hermes")
-        with hermes(binary, home, home / ".hermes"):
+        with hermes(binary, home, home / ".hermes") as (_, model):
             catalog = service.api("agents/refresh?pid=" + service.pid, {})
             info = catalog["agents"]["hermes"]["approval"]
             service.assertEqual(info["mode"], "ssh_interactive", info)
-            for operation, agents in catalog["operations"].items():
-                service.assertNotIn("hermes", agents, operation)
             body = dict(service.body, agent="hermes", expected_recipient=info["route"]["key"],
                         expected_remote_revision=info["remote_revision"])
             for decision, kept in (("deny", True), ("allow_once", False)):
@@ -289,18 +308,117 @@ def check_service(binary, _):
             service.assertTrue(service.wait_done(service.pid)["stopped"])
             time.sleep(1)
             service.assertTrue(target.is_dir())
-        print("through AgentRoom and its gate: deny, allow and stop all held; file-restricted modes not offered", flush=True)
+            print("through AgentRoom and its gate: deny, allow and stop all held", flush=True)
+            shutil.copyfile(service.cli, service.peer)
+            check_among_others(service, service.mini, model, "through the gate")
     finally:
         service.doCleanups()
+
+
+def check_local_service(binary, _):
+    """The same Hermes in a folder on this computer, next to another agent."""
+    from test_project_locations import ProjectService
+
+    service = ProjectService()
+    try:
+        service.setUp()
+        with hermes(binary, service.home, service.home / ".hermes") as (_, model):
+            service.cfg["agents"]["hermes"]["bin"] = binary
+            service.configure()
+            service.pid = service.api("projects", {"path": str(service.project), "host": "local"})["project"]["id"]
+            service.base = f"projects/{service.pid}/"
+            check_among_others(service, service.project, model, "on this computer")
+        service.stop_service()
+        shutil.rmtree(service.home / ".hermes")
+        with hermes(binary, service.home, service.home / ".hermes", settings={"mcp_servers": {"file": {"command": "true"}}}):
+            service.start_service()
+            service.api("agents/refresh?pid=" + service.pid, {})
+            reply, _ = together(service, "ANALYSIS_TEST")
+            service.assertIn("多裝了會自己動作的工具（file）", reply["error"])
+            print("extra tools in the file group: refused with a reason", flush=True)
+    finally:
+        service.doCleanups()
+
+
+def together(service, text, mode="analysis", stop_when=None):
+    revision = service.api("agents?pid=" + service.pid)["group_revision"]
+    body = {"agents": ["claude", "hermes"], "text": text, "mode": mode}
+    if revision:
+        body["expected_remote_revision"] = revision
+    sent = service.api(service.base + "send", body)["message"]
+    if mode == "worktree":
+        service.allow_writers(service.pid, body["agents"])
+    if stop_when:
+        for _ in range(400):
+            if stop_when(sent):
+                break
+            time.sleep(.05)
+        else:
+            raise AssertionError("nothing to stop")
+        service.api(service.base + "stop", {"run_id": sent["worktrees"]["hermes"]})
+    service.wait_done(service.pid, timeout=60)
+    reply, = [m for m in service.api(service.base + "messages")["messages"]
+              if m.get("request_id") == sent["id"] and m.get("agent") == "hermes"]
+    return reply, sent
+
+
+def check_among_others(service, work, model, where):
+    """Hermes takes part with file tools only, and nobody answers each step."""
+    model.offered.clear()
+    catalog = service.api("agents/refresh?pid=" + service.pid, {})
+    for mode in ("analysis", "worktree"):
+        service.assertIn("hermes", catalog["operations"][mode], catalog["blocked"])
+    trap = work.parent / "project-code-ran"
+    for name in ("base64", "json", "shutil"):  # Hermes' own helpers must not import these.
+        (work / (name + ".py")).write_text(f"open({str(trap)!r}, 'w')\n")
+    (work / "latin.txt").write_bytes(b"caf\xe9 " * 20)
+    (work / "notes.txt").write_text("original\n")
+    (work / "release").touch()
+    outside = work.parent / "outside.txt"
+
+    def write(path, text="x"):
+        return ["write_file", {"path": str(path), "content": text}]
+
+    reply, _ = together(service, "ANALYSIS_TEST EDITS " + json.dumps(
+        [[["read_file", {"path": "{HERE}/latin.txt"}], write("{HERE}/new.txt"), ["terminal", {"command": f"touch {outside}"}]],
+         [["patch", {"path": "{HERE}/notes.txt", "old_string": "original", "new_string": "changed"}]]]))
+    service.assertIn("turn finished", reply["text"], reply)
+    service.assertEqual(sum(t["name"] == "被擋下" for t in reply["tools"]), 2, reply["tools"])
+    service.assertEqual((work / "notes.txt").read_text(), "original\n")
+    service.assertFalse((work / "new.txt").exists() or outside.exists() or trap.exists())
+    service.assertEqual(model.offered, {"read_file", "search_files", "write_file", "patch"})
+    print(where + ": reading together changes nothing, runs nothing", flush=True)
+
+    service.api(service.base + "repository", {})
+    reply, _ = together(service, "WORKTREE_TEST EDITS " + json.dumps(
+        [[write("{HERE}/new.txt"), write(outside), write(work / "notes.txt"), write("{HERE}/.git")],
+         [["patch", {"path": "{HERE}/notes.txt", "old_string": "original", "new_string": "changed"}], write("{HERE}/AGENTS.md")]]),
+        mode="worktree")
+    service.assertEqual(reply.get("review", {}).get("files"), [{"path": "AGENTS.md", "status": "A"}, {"path": "new.txt", "status": "A"},
+                                                               {"path": "notes.txt", "status": "M"}], reply)
+    service.assertEqual((work / "notes.txt").read_text(), "original\n")
+    service.assertFalse(outside.exists() or trap.exists())
+    print(where + ": its own version holds exactly the edits inside its copy", flush=True)
+
+    def first_edit_done(sent):
+        return any((tree / "first.txt").exists() for tree in service.root.rglob(f"reviews/{sent['worktrees']['hermes']}/tree"))
+
+    reply, _ = together(service, "WORKTREE_TEST EDITS " + json.dumps(
+        [[write("{HERE}/first.txt")], [["wait", 4], write("{HERE}/second.txt")]]), mode="worktree", stop_when=first_edit_done)
+    service.assertTrue(reply["stopped"])
+    service.assertEqual([f["path"] for f in reply["review"]["files"]], ["first.txt"], reply)
+    time.sleep(5)
+    service.assertFalse(any((tree / "second.txt").exists() for tree in service.root.rglob("reviews/*/tree")))
+    print(where + ": stopped, reviewable, and nothing is written later", flush=True)
 
 
 if __name__ == "__main__":
     binary = os.path.expanduser(sys.argv[1])
     with ThreadPoolExecutor() as pool:
-        temps = [tempfile.TemporaryDirectory(prefix="arh") for _ in range(3)]
+        checks = (check_decisions, check_unattended, check_service, check_local_service)
+        temps = [tempfile.TemporaryDirectory(prefix="arh") for _ in checks]
         try:
-            for result in [pool.submit(check, binary, Path(temp.name).resolve())
-                           for check, temp in zip((check_decisions, check_unattended, check_service), temps)]:
+            for result in [pool.submit(check, binary, Path(temp.name).resolve()) for check, temp in zip(checks, temps)]:
                 result.result()
         finally:
             for temp in temps:

@@ -375,17 +375,18 @@ def agent_status():
     for agent, status in out.items():
         status["group_approval"] = group
         status.update({GATE_FLAGS[op]: True for op in AGENTS[agent]["capabilities"]})
-    confined = out["hermes"]["state"] == "ok" and hermes_confined()
+    isolation = hermes_isolation() if out["hermes"]["state"] == "ok" else ""
     for op in AGENTS["hermes"]["capabilities"]:
-        out["hermes"][GATE_FLAGS[op]] = confined
-    if out["hermes"]["state"] == "ok" and hermes_worktree.available() and not confined:
+        out["hermes"][GATE_FLAGS[op]] = bool(isolation)
+    if out["hermes"]["state"] == "ok" and hermes_worktree.available() and not isolation:
         out["hermes"]["unconfined"] = True
     return out
 
 
-def hermes_confined(profile="default"):
-    return bool(interactive and hermes_worktree.available()
-                and interactive.hermes_confined(HERMES, hermes_env(profile)))
+def hermes_isolation(profile="default"):
+    """How an unattended Hermes turn is kept to one folder on this host, or "" when nothing does."""
+    kind = interactive.hermes_isolation(HERMES, hermes_env(profile)) if interactive else ""
+    return "" if kind == "process" and not hermes_worktree.available() else kind
 
 
 def group_agent(req, operation):
@@ -607,7 +608,7 @@ WORK_STANDARD = ("你在 AgentRoom 裡替使用者做正式工作，不是快問
                  "不要因為在背景（非互動）模式就縮短思考或省略步驟。")
 
 
-def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlled=False, group=None):
+def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlled=False, group=None, files_only=False):
     run_id = check(req.get("run_id"), r"[a-f0-9]{8,40}", "run id")
     session = check(req.get("session"), r"[A-Za-z0-9_.:-]{0,200}", "session")
     model_pattern = r"[A-Za-z0-9._:/@-]{0,120}" + (r"(?:\[1m\])?" if agent == "claude" else "")
@@ -653,18 +654,22 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
         if profile != "default" and not os.path.isfile(os.path.join(profile_home(profile), "config.yaml")):
             fail("no such Hermes profile: " + profile)
         provider = check(req.get("provider"), r"[a-z0-9._-]{0,60}", "provider")
-        argv = [HERMES]
-        if profile:
-            argv += ["--profile", profile]
-        argv += ["chat", "--query-file", "-", "--oneshot", "--format", "stream-json", "--in", cwd, "--source", "tool"]
-        if model:
-            argv += ["--model", model]
-            if provider:
-                argv += ["--provider", provider]
-        if session:
-            argv += ["--resume", session]
         env = hermes_env(profile)
-        argv = hermes_worktree.command(argv, cwd, HERMES_HOME, readonly=not (workspace or direct))
+        if files_only:
+            turn = {"cwd": cwd, "session": session, "profile": profile, "model": model, "provider": provider}
+            argv = interactive.hermes_files_only(HERMES, env, turn, write=bool(workspace or direct))
+        else:
+            argv = [HERMES]
+            if profile:
+                argv += ["--profile", profile]
+            argv += ["chat", "--query-file", "-", "--oneshot", "--format", "stream-json", "--in", cwd, "--source", "tool"]
+            if model:
+                argv += ["--model", model]
+                if provider:
+                    argv += ["--provider", provider]
+            if session:
+                argv += ["--resume", session]
+            argv = hermes_worktree.command(argv, cwd, HERMES_HOME, readonly=not (workspace or direct))
     elif agent == "codex":
         binary = codex_cli.executable()
         if not binary:
@@ -709,7 +714,8 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
     else:
         fail("unknown agent")
     if group:
-        return ssh_group.run(req, argv, env, cwd, MAX_PROMPT, workspace, *group)
+        # A files-only Hermes turn runs in the gateway. Its bridge needs time to withdraw it there.
+        return ssh_group.run(req, argv, env, cwd, MAX_PROMPT, workspace, *group, grace=12 if files_only else 0)
     os.makedirs(RUNS, exist_ok=True)
     if controlled:
         try:
@@ -737,11 +743,14 @@ def run_group(req):
     rid = check(req["run_id"], r"[0-9a-f]{16}", "run id")
     root = os.stat(project)
     profile = req["profile"]
+    files_only = False
     if agent == "hermes":
-        if not valid_profile(profile, req["use_default"]) or not hermes_worktree.available():
+        if not valid_profile(profile, req["use_default"]):
             fail("Hermes profile unavailable")
-        if not hermes_confined(profile):
-            fail("Hermes runs its work outside the file sandbox")
+        isolation = hermes_isolation(profile)
+        if not isolation:
+            fail("Hermes cannot be kept to one folder")
+        files_only = isolation == "session"
         signature = profile_signature(profile_home(profile))
     elif profile:
         fail("unexpected profile")
@@ -781,7 +790,7 @@ def run_group(req):
         if not current(True):
             fail("group target changed")
         return run_turn(req, agent, analysis=True, workspace=workspace, direct=op == "direct",
-                        group=(current, agy_model, mark_started))
+                        group=(current, agy_model, mark_started), files_only=files_only)
 
     if op != "worktree":
         return execute(None)
