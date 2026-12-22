@@ -1,8 +1,11 @@
 """When the other computer cannot be reached, the page itself shows the way out."""
 import unittest
 
-from test_companions_browser import expect, sync_playwright
+from test_companions_browser import sync_playwright
 import test_remote_approvals as remote
+
+if sync_playwright:
+    from playwright.sync_api import expect
 
 
 @unittest.skipUnless(sync_playwright, "Browser tests require Python Playwright and Google Chrome")
