@@ -240,6 +240,7 @@ class CompanionsBrowser(ProjectService):
         pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
         page = self.open()
         expect(page.locator(".hello")).to_be_visible(timeout=30_000)
+        self.api(f"agents/refresh?pid={pid}", {})  # Returns once both are known to be ready.
         self.api(f"projects/{pid}/send", {"agents": ["claude", "hermes"], "mode": "analysis", "text": "ANALYSIS_TEST"})
         live = page.locator(".live").first
         expect(live.locator(".said > .body")).to_contain_text("Claude started", timeout=20_000)

@@ -15,6 +15,7 @@ import claude_stdio
 import codex_stdio
 try:
     import hermes_approval_scope
+    import hermes_gateway
     import hermes_stdio
 except (ImportError, SyntaxError):
     hermes_stdio = None
@@ -36,22 +37,30 @@ def hermes_command(binary, env, *, probe):
     """Only use the host installation's interpreter and the gate's own adapter."""
     if not hermes_stdio or not os.access(binary, os.X_OK):
         return None
-    source = Path(hermes_approval_scope.__file__).read_text(encoding="utf-8")
-    for python in hermes_approval_scope.native_pythons(binary):
-        if not python.is_file() or not os.access(python, os.X_OK):
-            continue
-        argv = [str(python), "-I", "-B", "-c", source]
-        if not probe:
+    runtime = hermes_approval_scope.interpreter(binary, env)
+    if not runtime:
+        return None
+    argv = hermes_approval_scope.command(runtime, Path(hermes_approval_scope.__file__).read_text(encoding="utf-8"))
+    if not probe:
+        return argv + ["--require-approval"]
+    try:
+        result = subprocess.run(argv + ["--probe"], env=env, cwd=env["HOME"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12)
+        if result.returncode == 0 and result.stdout.strip() == b"agentroom-approvals-v1":
             return argv + ["--require-approval"]
-        try:
-            result = subprocess.run(argv + ["--probe"], env=env, cwd=env["HOME"], stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12)
-            if result.returncode == 0 and result.stdout.strip() == b"agentroom-approvals-v1":
-                return argv + ["--require-approval"]
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        break  # launch and probe must resolve the same interpreter
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     return None
+
+
+def hermes_isolation(binary, env):
+    return hermes_approval_scope.isolation(hermes_approval_scope.interpreter(binary, env), env) if hermes_stdio else ""
+
+
+def hermes_files_only(binary, env, request, *, write):
+    """One unattended turn in a session that has only file tools. Its input is the prompt."""
+    argv = hermes_approval_scope.files_only_command(hermes_approval_scope.interpreter(binary, env), write=write)
+    return hermes_gateway.command(dict(request, argv=argv, files_only=True))
 
 
 @dataclass
@@ -185,7 +194,7 @@ class RpcResult:
         self.need_sep = True
 
 
-def run(req, argv, env, cwd, base, max_prompt, *, profile_current=None):
+def run(req, argv, env, cwd, base, max_prompt, *, profile_current=None, log=lambda _: None):
     """Bind the SDK subprocess to this one SSH connection and directory inode."""
     channel = req.get("channel")
     require(isinstance(channel, str) and re.fullmatch("[0-9a-f]{32}", channel))
@@ -228,6 +237,8 @@ def run(req, argv, env, cwd, base, max_prompt, *, profile_current=None):
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     pidfile = Path(base) / "runs" / (req["run_id"] + ".pid")
     result = Result()
+    name = req["agent"] + " run=" + req["run_id"]
+    log("start " + name)
     try:
         pidfile.write_text(str(proc.pid))
         if req["agent"] in ("codex", "gemini"):
@@ -252,11 +263,17 @@ def run(req, argv, env, cwd, base, max_prompt, *, profile_current=None):
         else:
             claude_stdio.run(proc, prompt, inbox, result, forward, 120, inbox.pump, [], None)
         if proc.returncode or result.error or inbox.pending or not current():
-            link.send("error", reason="timeout" if inbox.expired else "interrupted")
+            if inbox.expired:
+                link.send("error", reason="timeout")
+                return 1
+            why = "".join(c if c.isprintable() else " " for c in str(result.error or ""))[:300]
+            log(f"failed {name} exit={proc.returncode} current={current()}")  # The chat gets the reason.
+            link.send("error", reason="interrupted", detail="" if why == "interrupted" else why)
             return 1
         if isinstance(result, RpcResult):
             link.send(result.protocol + "_done", thread=result.session_id, model=result.model, answer=result.handoff_text)
         link.send("end")
+        log("done " + name)
         return 0
     finally:
         if proc.poll() is None:

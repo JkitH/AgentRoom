@@ -134,9 +134,9 @@ const Setup = (function setup() {
     if (!who) return `<p>還沒有夥伴準備好。登入其中一位就能開始。</p><div class="row">${button("login", "回去登入")}${button("enter", "先進去看看", "bare")}</div>`;
     const approval = AG[who]?.approval;
     const auto = chatPolicy?.mode === "auto" && approval?.mode === "interactive";
-    const ssh = approval?.mode === "ssh_interactive" ? "SSH · 遠端逐筆核准"
-      : approval?.mode === "ssh_unavailable" ? "SSH · 無法核准" : "";
-    const target = [approval?.target, approval?.route && "Profile " + approval.route.profile].filter(Boolean).join(" · ");
+    const ssh = approval?.mode === "ssh_interactive" ? "已連上"
+      : approval?.mode === "ssh_unavailable" ? "現在連不上" : "";
+    const target = [approval?.target, approval?.route?.profile].filter(Boolean).join(" · ");
     const notice = ssh ? `${ssh} · <span class="no-i18n">${esc(target)}</span>`
       : auto ? "自動放行已開啟，符合條件的操作會自動允許。" : esc(aname(who)) + " 會直接執行指令，不會先問你。";
     return `<form class="first"><input aria-label="第一句話" placeholder="跟 ${esc(aname(who))} 說…" maxlength="300" autocomplete="off"><button class="go" aria-label="送出並開始" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>` +

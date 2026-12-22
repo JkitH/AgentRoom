@@ -76,6 +76,8 @@ class Acc:
         self.raw = []
         self.fatal = False  # stop the process now (e.g. waiting for a login that will never come)
         self.activity = False
+        self.unsent = False  # the link to the other computer ended before the prompt left this one
+        self.help = None    # which way out the chat offers beside the error: retry, check, pair or folder
         self.model = None   # the model that actually answered, when the CLI says
         self.denied = []    # commands refused because nobody can approve them
 

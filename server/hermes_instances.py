@@ -14,7 +14,7 @@ import sys
 import uuid
 
 import hermes_model
-from hermes_approval_scope import native_pythons
+import hermes_approval_scope
 import hermes_worktree
 
 CONTAINER_SCOPE = Path(__file__).with_name("hermes_container_scope.py")
@@ -22,23 +22,34 @@ IMAGE = "nousresearch/hermes-agent:latest"
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,90}\Z")
 
 
-def native_gateway(binary, configured=None):
-    if not binary:
+UNCONFINED = hermes_approval_scope.OUTDATED
+
+
+def confined(binary, env):
+    """Whether the sandbox around this command also covers the files Hermes changes."""
+    path = shutil.which(binary, path=env.get("PATH"))
+    return bool(path) and hermes_approval_scope.isolation(hermes_approval_scope.interpreter(path, env), env) == "process"
+
+
+def native_gateway(binary, configured=None, env=None):
+    env = env or os.environ
+    configured = configured or {}
+    if configured.get("python"):
+        python = Path(configured["python"]).expanduser()
+        runtime = (str(python), "") if python.is_file() else None
+    else:
+        runtime = hermes_approval_scope.interpreter(binary, env) if binary else None
+    if not runtime:
         return {}
-    candidates = ([Path(configured["python"]).expanduser()] if configured and configured.get("python")
-                  else native_pythons(binary))
-    for python in candidates:
-        if not python.is_file():
-            continue
-        try:
-            check = subprocess.run([str(python), "-I", "-c",
-                                    "import importlib.util,sys;sys.exit(importlib.util.find_spec('tui_gateway.entry') is None)"],
-                                   capture_output=True, timeout=8)
-            if check.returncode == 0:
-                return {**(configured or {}), "python": str(python)}
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    return {}
+    check = "import importlib.util,sys;sys.exit(importlib.util.find_spec('tui_gateway.entry') is None)"
+    try:
+        if subprocess.run(hermes_approval_scope.command(runtime, check), env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=8).returncode:
+            return {}
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    isolation = hermes_approval_scope.isolation(runtime, env)
+    return {**configured, "python": runtime[0], "boot": runtime[1], "isolation": isolation, "unconfined": not isolation}
 
 
 def docker_output(docker, args, env):
@@ -57,7 +68,9 @@ def discover(settings, env):
         if item.get("python"):
             item["python"] = os.path.expanduser(item["python"])
             ready = os.access(item["python"], os.X_OK) and os.path.isfile(item["python"])
-            item.update(kind="原生", state="ok" if ready else "missing")
+            isolation = hermes_approval_scope.isolation((item["python"], ""), env) if ready else ""
+            item.update(kind="原生", state="ok" if ready else "missing", isolation=isolation,
+                        unconfined=ready and not isolation)
         elif item.get("container") or (item.get("volume") and item.get("image")):
             item.update(kind="Docker", state="error", hint="請開啟 Docker 並確認容器或資料卷存在")
         else:
@@ -185,8 +198,15 @@ def gateway_request(item, prompt, session, cwd, env, *, worktree=False, readonly
     work = cwd
     home = item.get("home") or ""
     cleanup = []
+    files_only = False
     if item.get("python"):
         cmd = [os.path.expanduser(item["python"])]
+        if worktree or readonly:
+            # Hermes may have been updated since the last status check.
+            isolation = hermes_approval_scope.isolation((cmd[0], item.get("boot", "")), env)
+            if not isolation:
+                raise ValueError(UNCONFINED)
+            files_only = isolation == "session"
     else:
         docker = shutil.which(item.get("docker_bin") or "docker", path=env.get("PATH"))
         if not docker:
@@ -229,7 +249,10 @@ def gateway_request(item, prompt, session, cwd, env, *, worktree=False, readonly
     if interactive:
         if readonly or worktree:
             raise ValueError("多人模式無法使用單人核准通道。")
-        cmd += ["-I", "-B", "-c", Path(__file__).with_name("hermes_approval_scope.py").read_text(encoding="utf-8")]
+        source = Path(hermes_approval_scope.__file__).read_text(encoding="utf-8")
+        cmd = cmd[:-1] + hermes_approval_scope.command((cmd[-1], item.get("boot", "")), source)
+    elif files_only:
+        cmd = hermes_approval_scope.files_only_command((cmd[-1], item.get("boot", "")), write=worktree)
     elif readonly and not item.get("python"):
         if not item.get("readonly_tools"):
             raise ValueError("這個 Hermes 容器未提供唯讀分析工具。")
@@ -240,7 +263,9 @@ def gateway_request(item, prompt, session, cwd, env, *, worktree=False, readonly
             cmd = hermes_worktree.command(cmd, work, home, readonly=readonly)
     request = {"argv": cmd, "cleanup": cleanup, "cwd": work, "project": cwd, "prompt": prompt.replace(cwd, work),
                "session": session, "profile": item.get("profile", ""), "home": os.path.expanduser(home) if item.get("python") else ""}
-    if readonly and not item.get("python"):
+    if files_only:
+        request["files_only"] = True
+    elif readonly and not item.get("python"):
         request["verify_file_tools"] = "analysis"
     elif worktree and item.get("container"):
         request["verify_file_tools"] = "worktree"

@@ -13,10 +13,34 @@ import claude_stdio
 import codex_stdio
 import hermes_stdio
 import ssh_group
-from ssh_protocol import Link, VERSION, require
+from ssh_protocol import FOLDER_REFUSED, Link, VERSION, require
 
-UNAVAILABLE = "SSH 無法核准，請檢查遠端夥伴的登入狀態並重新配對更新門衛。"
-CHANGED = "SSH 執行目標或核准方式已變更，請核對後再送出。"
+# What the person sees. Say what happened, whether the message left, and what to do next.
+UNAVAILABLE = "另一台電腦上的這位夥伴現在連不上，訊息還沒送出。請按「再檢查一次」。還是不行的話，按「重新連線」。"
+FOLDER = ("另一台電腦不開放這個資料夾，或資料夾已經不在了。你的訊息還沒送出，檔案沒有被改動。"
+          "請換一個資料夾。名稱以「.」開頭的隱藏資料夾，要先在那台電腦上開放才能使用。")
+CHANGED = "連線設定已變更，所以先停下來。請看一下要交給誰、在哪台電腦，再送一次。"
+UNSENT = "和另一台電腦的連線中斷了。你的訊息還沒送出，檔案沒有被改動。請稍後按「再試一次」。"
+OFFLINE = "找不到另一台電腦，它可能在睡眠、關機或沒連上網路。你的訊息還沒送出，檔案沒有被改動。請確認它開著並連上網路，再按「再試一次」。"
+LOGIN = "另一台電腦要你重新登入一次。你的訊息還沒送出，檔案沒有被改動。請按「重新連線」，照畫面登入。"
+IDENTITY = "這次連到的電腦和上次不一樣，為了保護你的檔案，先停下來。你的訊息還沒送出。請先確認那是你的電腦，再按「重新連線」。"
+REPAIRING = "另一台電腦上的 AgentRoom 需要更新，正在自動處理。你的訊息還沒送出，檔案沒有被改動。請等一分鐘，再按「再試一次」。"
+UNKNOWN = "工作到一半，和另一台電腦的連線斷了。你的訊息已經送出，但執行結果未知。請先看看檔案有沒有被改到，再決定要不要按「再試一次」。"
+STOPPED = "這位夥伴做到一半停了下來，執行結果未知。請先看看檔案有沒有被改到，再決定要不要按「再試一次」。"
+WAITED = "等你同意等太久，這次先停下來了。舊請求已逾時，請先看看檔案有沒有被改到，再按「再試一次」。"
+HELP = {UNAVAILABLE: "check", CHANGED: "retry"}  # Also tells the page to show the current connection again.
+
+
+def connection_problem(code, stderr):
+    """Turn a failed OpenSSH command into (what to say, which way out). The caller checks a working one."""
+    text = stderr.lower()
+    if code != 255:
+        return REPAIRING, "retry"
+    if "host key verification failed" in text or "identification has changed" in text:
+        return IDENTITY, "pair"
+    if "permission denied" in text or "too many authentication failures" in text:
+        return LOGIN, "pair"
+    return OFFLINE, "retry"
 
 
 def supported(value):
@@ -143,9 +167,16 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                 return
             if kind == "error" and body == {"reason": "timeout"}:
                 acc.activity = True
-                acc.error = "SSH 核准等待逾時，舊請求已失效。請先核對遠端檔案。"
+                acc.error, acc.help = WAITED, "retry"
                 return
             require(not result)
+            if kind == "error" and body.get("reason") == "interrupted":
+                # The other computer closed the turn itself, and may know why.
+                why = body.get("detail", "")
+                require(set(body) <= {"reason", "detail"} and isinstance(why, str) and len(why) <= 500)
+                acc.activity = True
+                acc.error, acc.help = STOPPED + ("\n" + why if why else ""), "retry"
+                return
             if hermes and kind == "error" and body == {"reason": "hermes_session_missing"}:
                 require(req["session"] and not seen and not acc.activity)
                 acc.error = "Hermes session not found"
@@ -242,8 +273,16 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                 link.send("decision", key=key, decision="allow_once" if decision == "allow_run" else decision)
 
 
+def refused_folder(proc):
+    try:
+        return proc.wait(timeout=2) == FOLDER_REFUSED
+    except subprocess.TimeoutExpired:
+        return False
+
+
 def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *, request, preview=None):
     """Never replay an interrupted operation, including an unacknowledged decision."""
+    link = None
     try:
         link = Link(proc.stdout.fileno(), proc.stdin.fileno(), request["run_id"], request["channel"])
         if "group" in request:
@@ -256,9 +295,15 @@ def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *
         if proc.wait(timeout=5) and not acc.error:
             raise EOFError
     except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, RecursionError, subprocess.TimeoutExpired):
-        if not stopped():
+        if stopped():
+            pass
+        elif link and not link.received and refused_folder(proc):
+            acc.error, acc.help = FOLDER, "folder"
+        elif not (link and link.started):
+            acc.error, acc.help, acc.unsent = UNSENT, "retry", True
+        else:
             acc.activity = True
-            acc.error = "SSH 核准通道中斷或協議不相容，執行結果未知。請先核對遠端檔案，再檢查連線或重新配對。"
+            acc.error, acc.help = UNKNOWN, "retry"
     finally:
         inbox.close("cancelled" if stopped() else "expired")
         for stream in (proc.stdin, proc.stdout, proc.stderr):
