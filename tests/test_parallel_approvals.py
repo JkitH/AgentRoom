@@ -122,7 +122,7 @@ class ParallelApprovals(ProjectService):
         self.wait_done(self.pid)
         replies = {m["agent"]: m for m in self.api(self.base + "messages")["messages"]
                    if m.get("request_id") == msg["id"]}
-        self.assertIn("起始版本已變更", replies["codex"]["error"])
+        self.assertIn("內容換過了", replies["codex"]["error"])
         self.assertEqual(replies["codex"]["approvals"][0]["status"], "expired")
         self.assertFalse((cwd / "codex.txt").exists())
         self.assertEqual(note.read_text(), "manual change")
@@ -139,7 +139,7 @@ class ParallelApprovals(ProjectService):
         self.wait_done(self.pid)
         reply = next(m for m in self.api(self.base + "messages")["messages"] if m.get("run_id") == writer["run_id"])
         self.assertEqual(reply["approvals"][0]["status"], "expired")
-        self.assertIn("獨立 worktree", reply["error"])
+        self.assertIn("各做一版", reply["error"])
         self.assertFalse((self.project / "claude.txt").exists())
 
     def test_legacy_hermes_requires_its_own_handoff_decision(self):
@@ -220,7 +220,7 @@ class ParallelApprovals(ProjectService):
         for agent in ("codex", "claude"):
             self.assertTrue(replies[agent]["cancelled_checkout"])
             self.assertFalse(Path(cards[agent]["cwd"]).exists())
-        self.assertIn("暫存", replies["gemini"]["review_error"])
+        self.assertIn("被動過", replies["gemini"]["review_error"])
         with self.assertRaises(HTTPError) as blocked:
             self.api(self.base + "reviews/" + cards["gemini"]["run_id"])
         self.assertEqual(blocked.exception.code, 409)

@@ -87,10 +87,16 @@ document.addEventListener("pointermove", (e) => {
   });
 });
 
+/* A small ? for what most people don't need to read. The text shows on hover, focus or tap. */
+const explain = (text) => {
+  const t = text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  return `<button type="button" class="explain" data-tip="${t}" aria-label="${t}">?</button>`;
+};
+
 /* Short explanations on hover. Any title= becomes one, so nothing waits for the browser's slow tooltip. */
 (function tips() {
-  let tip, timer;
-  const hide = () => { clearTimeout(timer); tip?.remove(); tip = null; };
+  let tip, timer, tapped, before;
+  const hide = () => { clearTimeout(timer); tip?.remove(); tip = tapped = null; };
   function take(el) {
     if (el?.hasAttribute("title")) {
       const t = I18N.sourceAttribute(el, "title");
@@ -121,6 +127,12 @@ document.addEventListener("pointermove", (e) => {
     timer = setTimeout(() => show(el), 260);
   });
   document.addEventListener("focusin", (e) => { const el = take(near(e)); el?.matches(":focus-visible") ? show(el) : hide(); });
-  document.addEventListener("pointerdown", hide);
+  document.addEventListener("pointerdown", () => { before = tapped; hide(); });
+  document.addEventListener("click", (e) => {
+    const el = e.target.closest?.(".explain");
+    if (!el) return;
+    if (before === el) before = null;  // a second tap puts it away
+    else { show(el); tapped = el; }
+  });
   document.addEventListener("keydown", (e) => e.key === "Escape" && hide());
 })();

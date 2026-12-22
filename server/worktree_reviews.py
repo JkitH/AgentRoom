@@ -9,8 +9,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 from agent_capabilities import supports
 
@@ -26,21 +28,47 @@ class ReviewError(ValueError):
     pass
 
 
-def git(cwd, *args, check=True):
+def git(cwd, *args, check=True, index=None, data=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_TERMINAL_PROMPT="0", GIT_LITERAL_PATHSPECS="1",
                GIT_AUTHOR_NAME="AgentRoom", GIT_AUTHOR_EMAIL="agentroom@localhost",
                GIT_COMMITTER_NAME="AgentRoom", GIT_COMMITTER_EMAIL="agentroom@localhost")
+    if index:
+        env["GIT_INDEX_FILE"] = str(index)
+    stdin = {"stdin": subprocess.DEVNULL} if data is None else {"input": data}
     result = subprocess.run([GIT, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
                              "-c", "submodule.recurse=false", "-C", str(cwd), *args],
-                            env=env, capture_output=True, stdin=subprocess.DEVNULL)
+                            env=env, capture_output=True, **stdin)
     if check and result.returncode:
         raise ReviewError(result.stderr.decode(errors="replace").strip() or "Git 操作失敗")
     return result
 
 
-def value(cwd, *args):
-    return os.fsdecode(git(cwd, *args).stdout).rstrip("\n")
+def value(cwd, *args, index=None):
+    return os.fsdecode(git(cwd, *args, index=index).stdout).rstrip("\n")
+
+
+def contains(root, commit, head):
+    return git(root, "merge-base", "--is-ancestor", commit, head, check=False).returncode == 0
+
+
+def content(root):
+    """What the folder holds right now, committed or not, as a Git tree.
+
+    Works in a copy of the index, so the person's branch, staging and files are not touched.
+    """
+    if git(root, "ls-files", "--unmerged").stdout:
+        raise ReviewError("這個資料夾裡有還沒處理完的衝突，先處理好再試一次。")
+    with tempfile.TemporaryDirectory(prefix="agentroom-") as tmp:
+        index = Path(tmp) / "index"
+        own = Path(value(root, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+        if own.exists():
+            shutil.copyfile(own, index)  # keeps Git's file times, so unchanged files are not read again
+        else:
+            git(root, "read-tree", "HEAD", index=index)
+        # A file nobody may read cannot be part of a version either. Take the rest.
+        git(root, "add", "-A", "--ignore-errors", index=index, check=False)
+        return value(root, "write-tree", index=index)
 
 
 @contextlib.contextmanager
@@ -49,7 +77,7 @@ def lock(path, block=True):
         try:
             fcntl.flock(f, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
         except BlockingIOError:
-            raise ReviewError("工作目錄仍在使用中，請稍後重新整理。") from None
+            raise ReviewError("這一版還在改，等它做完再按一次。") from None
         yield f
 
 
@@ -61,7 +89,7 @@ def save(folder, meta):
 
 def location(store, rid):
     if not isinstance(rid, str) or not re.fullmatch("[0-9a-f]{16}", rid):
-        raise ReviewError("無效的審查編號")
+        raise ReviewError("找不到這一版。")
     return Path(store) / "reviews" / rid
 
 
@@ -69,9 +97,9 @@ def read(folder, project):
     try:
         meta = json.loads((folder / "state.json").read_text("utf-8"))
     except FileNotFoundError:
-        raise ReviewError("找不到這次改檔的審查紀錄。") from None
+        raise ReviewError("找不到這一版，可能已經清掉了。") from None
     if meta["project"] != os.path.realpath(project):
-        raise ReviewError("這次改檔屬於另一個專案。")
+        raise ReviewError("這一版是另一個資料夾的。")
     return meta
 
 
@@ -83,7 +111,7 @@ def public(meta):
 def require_merge_tree(project):
     help_text = git(project, "merge-tree", "-h", check=False)
     if b"--write-tree" not in help_text.stdout + help_text.stderr:
-        raise ReviewError("獨立改檔需要專案所在的電腦安裝 Git 2.38 或更新版本。")
+        raise ReviewError("各做一版需要比較新的 Git（2.38 以上），請更新放這個資料夾的那台電腦。")
 
 
 def repository(project, initialize=False):
@@ -96,7 +124,7 @@ def repository(project, initialize=False):
     head = exists and git(project, "rev-parse", "--verify", "HEAD", check=False).returncode == 0
     if initialize and not head:
         if Path(value(project, "rev-parse", "--show-toplevel")).resolve() != Path(project).resolve():
-            raise ReviewError("請先在 Git 根目錄建立起始提交。")
+            raise ReviewError("這個資料夾的外面還有一層是一起管理的，請改選最外面那個資料夾。")
         git(project, "add", "-A")
         git(project, "commit", "--allow-empty", "-m", "Initial project snapshot")
         head = True
@@ -126,27 +154,33 @@ def checkout_is_clean(tree):
 def prepare(store, project, ids, source=None, *, container_hermes=False):
     if (not isinstance(ids, dict) or not all(supports(agent, "worktree") for agent in ids)
             or (len(ids) != 1 if source else len(ids) < 2) or len(set(ids.values())) != len(ids)):
-        raise ReviewError("請為每位支援獨立改檔的 agent 指定一個工作目錄。")
+        raise ReviewError("選到的夥伴現在不能各做一版。")
     folders = {a: location(store, rid) for a, rid in ids.items()}
     root = git(project, "rev-parse", "--show-toplevel", check=False)
     if root.returncode:
-        raise ReviewError("獨立改檔需要 Git 專案。請先初始化 Git 並提交起始版本。")
+        raise ReviewError("要先把資料夾現在的內容存一份，才能各做一版。")
     root = Path(os.fsdecode(root.stdout).rstrip("\n")).resolve()
     require_merge_tree(root)
     project = Path(project).resolve()
     ref = git(root, "symbolic-ref", "--quiet", "HEAD", check=False)
     if ref.returncode or git(root, "rev-parse", "--verify", "HEAD", check=False).returncode:
-        raise ReviewError("請先在要合併的分支提交起始版本，再使用獨立改檔。")
+        raise ReviewError("要先把資料夾現在的內容存一份，才能各做一版。")
     target = os.fsdecode(ref.stdout).strip().removeprefix("refs/heads/")
-    base = value(root, "rev-parse", "refs/heads/" + target)
-    resolution = None
+    head = base = value(root, "rev-parse", "refs/heads/" + target)
+    resolution = origin = None
     if source:
         origin = read(location(store, source["rid"]), project)
         if origin["status"] != "conflict" or origin["commit"] != source["commit"] or origin["target"] != target:
-            raise ReviewError("衝突狀態或目標分支已變更，請重新審查。")
+            raise ReviewError("檔案剛剛又改過了，請再選一次。")
+    now = content(root)
+    if now != value(root, "rev-parse", head + "^{tree}") or origin and not contains(root, origin["base"], head):
+        # Everyone starts from what the person sees, including changes that are not committed.
+        # Only the copies use this commit. It never joins the person's branch.
+        base = value(root, "commit-tree", now, "-p", origin["base"] if origin else head, "-m", "Folder content at the start")
+    if origin:
         trial = git(root, "merge-tree", "--write-tree", "--name-only", "-z", base, origin["commit"], check=False)
         if trial.returncode not in (0, 1):
-            raise ReviewError(trial.stderr.decode(errors="replace"))
+            raise ReviewError("現在沒辦法把兩邊放在一起，請再試一次。")
         resolution = os.fsdecode(trial.stdout.split(b"\0")[0])
     made = []
     try:
@@ -154,7 +188,7 @@ def prepare(store, project, ids, source=None, *, container_hermes=False):
             folder.mkdir(mode=0o700, parents=True, exist_ok=False)
             rid = ids[agent]
             meta = dict(id=rid, agent=agent, project=str(project), root=str(root),
-                        relative=str(project.relative_to(root)), target=target, base=base,
+                        relative=str(project.relative_to(root)), target=target, base=base, head=head,
                         branch=f"agentroom/{agent}-{rid}", status="writing", cleaned=False)
             if container_hermes and agent == "hermes":
                 meta["checkout"] = str(container_tree_dir(project) / rid)
@@ -188,11 +222,11 @@ def writer(store, project, rid, agent):
     with lock(folder / "writer.lock", block=False) as lease:
         meta = read(folder, project)
         if meta["status"] != "writing" or meta["agent"] != agent:
-            raise ReviewError("這個工作目錄已經結束寫入。")
+            raise ReviewError("這一版已經做完了。")
         tree = checkout(folder, meta)
         cwd = (tree / meta["relative"]).resolve()
         if not cwd.is_relative_to(tree.resolve()) or not cwd.is_dir():
-            raise ReviewError("起始版本中沒有這個專案資料夾。")
+            raise ReviewError("這個資料夾裡沒有可以改的檔案，先放一個再試。")
         yield str(cwd), lease.fileno()
 
 
@@ -203,7 +237,7 @@ def launch_info(store, project, rid):
     tree = checkout(folder, meta)
     cwd = (tree / meta["relative"]).resolve()
     if not cwd.is_relative_to(tree.resolve()) or not cwd.is_dir() or tree.is_symlink():
-        raise ReviewError("無法確認獨立工作目錄。")
+        raise ReviewError("找不到這一版的資料夾，請再試一次。")
     info = dict(cwd=str(cwd), base=meta["base"], target=meta["target"])
     if meta.get("resolves"):
         info.update(source=meta["resolves"], source_commit=meta["source_commit"])
@@ -218,15 +252,15 @@ def check_writer(store, project, rid, base, *, check_target=False):
     if (meta["status"] != "writing" or meta["base"] != base
             or value(tree, "symbolic-ref", "HEAD") != "refs/heads/" + meta["branch"]
             or value(tree, "rev-parse", "HEAD") != base):
-        raise ReviewError("等待核准期間工作目錄的分支或起始版本已變更，已停止執行。")
+        raise ReviewError("等你同意的時候，內容換過了，所以先停下來。請再送一次。")
     if check_target:
         if (value(meta["root"], "symbolic-ref", "HEAD") != "refs/heads/" + meta["target"]
-                or value(meta["root"], "rev-parse", "HEAD") != base):
-            raise ReviewError("等待核准期間合併目標已變更。")
+                or value(meta["root"], "rev-parse", "HEAD") != meta.get("head", base)):
+            raise ReviewError("等你同意的時候，內容換過了，所以先停下來。請再送一次。")
         if meta.get("resolves"):
             origin = read(location(store, meta["resolves"]), project)
             if origin["status"] != "conflict" or origin["commit"] != meta["source_commit"]:
-                raise ReviewError("衝突狀態已變更。")
+                raise ReviewError("檔案剛剛又改過了，請再選一次。")
 
 
 def freeze(folder, meta):
@@ -235,7 +269,7 @@ def freeze(folder, meta):
     with lock(folder / "writer.lock", block=False):
         tree = checkout(folder, meta)
         if not tree.is_dir() or value(tree, "symbolic-ref", "HEAD") != "refs/heads/" + meta["branch"]:
-            raise ReviewError("工作目錄的分支已變更，保留現場供檢查。")
+            raise ReviewError("這一版的資料夾被動過，先幫你留著，沒有放進來。")
         old = value(tree, "rev-parse", "HEAD")
         # read-tree seeds conflict markers in the index. Compare against that
         # initial tree so the writer can edit them without losing user staging.
@@ -246,7 +280,7 @@ def freeze(folder, meta):
             # up as untracked. 'add -A' would silently undo the deletion.
             unstaged = git(tree, "ls-files", "--modified", "--others", "--exclude-standard", "-z").stdout
             if not set(staged.split(b"\0")[:-1]).isdisjoint(unstaged.split(b"\0")[:-1]):
-                raise ReviewError("工作目錄中有檔案暫存後又被修改，請先處理再重新讀取。")
+                raise ReviewError("這一版的資料夾被動過，先幫你留著，沒有放進來。")
         git(tree, "add", "-A", "--", ".")
         content = value(tree, "write-tree")
         if value(tree, "rev-parse", "HEAD^{tree}") == content:
@@ -278,14 +312,13 @@ def cleanup(folder, meta):
         if tree.exists():
             if (value(tree, "rev-parse", "HEAD") != meta["commit"]
                     or value(tree, "symbolic-ref", "HEAD") != ref):
-                raise ReviewError("工作目錄在審查後已變更，已保留。")
+                raise ReviewError("這一版做完後又被改過，先幫你留著。")
             if not checkout_is_clean(tree):
-                raise ReviewError("已保留工作目錄。請先檢查未提交或被 Git 忽略的檔案，"
-                                  f"移走需要保留的檔案後再按「重新清理」。工作目錄：{tree}")
+                raise ReviewError(f"這一版的副本裡還有別的檔案，先幫你留著。不需要的話，刪掉後再按「再清一次副本」。位置：{tree}")
             git(root, "worktree", "remove", str(tree))
         if git(root, "show-ref", "--verify", "--quiet", ref, check=False).returncode == 0:
             if ("branch " + ref) in value(root, "worktree", "list", "--porcelain").splitlines():
-                raise ReviewError("臨時分支仍在另一個工作目錄使用，已保留。")
+                raise ReviewError("這一版的副本還有別的程式在用，先幫你留著。")
             git(root, "update-ref", "-d", ref, meta["commit"])
         meta.update(cleaned=True)
         meta.pop("cleanup_error", None)
@@ -294,35 +327,63 @@ def cleanup(folder, meta):
     save(folder, meta)
 
 
+STUCK = "現在沒辦法放進你的資料夾，請再按一次「用這一版」。"
+
+
+def try_merge(root, ours, theirs):
+    """The merged tree and no conflicts, or None and the clashing files. Touches no index or files."""
+    trial = git(root, "merge-tree", "--write-tree", "--name-only", "-z", ours, theirs, check=False)
+    fields = trial.stdout.split(b"\0")
+    if trial.returncode == 1 and fields[0]:
+        return None, [os.fsdecode(p) for p in fields[1:fields.index(b"", 1)]]
+    if trial.returncode:
+        raise ReviewError(STUCK)
+    return os.fsdecode(fields[0]), []
+
+
 def integrate(folder, meta):
-    root, target, commit = meta["root"], meta["target"], meta["commit"]
+    root, target, base, commit = meta["root"], meta["target"], meta["base"], meta["commit"]
     ref = "refs/heads/" + target
     if value(root, "symbolic-ref", "-q", "HEAD") != ref:
-        raise ReviewError(f"請切回 {target} 再合併。")
+        raise ReviewError(f"這個資料夾換到別的分支了，請先切回 {target}。")
     head = value(root, "rev-parse", "HEAD")
-    if git(root, "merge-base", "--is-ancestor", commit, head, check=False).returncode == 0:
+    if commit == base or contains(root, commit, head):
         return True  # empty result, or a retry after the fast-forward succeeded
     gitdir = Path(value(root, "rev-parse", "--absolute-git-dir"))
     if any((gitdir / name).exists() for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
                                                   "rebase-apply", "rebase-merge", "sequencer")):
-        raise ReviewError("原專案有尚未完成的 Git 操作，請先完成後再合併。")
-    if git(root, "diff", "--cached", "--quiet", check=False).returncode:
-        raise ReviewError("原專案有已暫存的變更，請先處理後再合併。")
-    # merge-tree never touches the destination index or working tree, including on conflicts.
-    trial = git(root, "merge-tree", "--write-tree", "--name-only", "-z", head, commit, check=False)
-    fields = trial.stdout.split(b"\0")
-    if trial.returncode == 1 and fields[0]:
-        conflicts = fields[1:]
-        meta.update(status="conflict", conflicts=[os.fsdecode(p) for p in conflicts[:conflicts.index(b"")]])
+        raise ReviewError("這個資料夾有還沒做完的整理，先完成再按一次「用這一版」。")
+    clashes = []
+    if contains(root, base, head) and git(root, "diff", "--cached", "--quiet", check=False).returncode == 0:
+        merged, clashes = try_merge(root, head, commit)
+        if merged:
+            result = commit if head == base else value(root, "commit-tree", merged, "-p", head, "-p", commit,
+                                                       "-m", f"Merge {meta['agent']} worktree into {target}")
+            if value(root, "symbolic-ref", "HEAD") != ref or value(root, "rev-parse", "HEAD") != head:
+                raise ReviewError("資料夾剛剛改變了，請再按一次「用這一版」。")
+            if git(root, "-c", "merge.autostash=false", "merge", "--ff-only", "--no-overwrite-ignore", result,
+                   check=False).returncode == 0:
+                return True
+    if not clashes:
+        # The folder holds changes that are not committed. Lay the version over them and leave
+        # committing to the person. Their content is compared with what the version started from.
+        now = content(root)
+        mine = value(root, "commit-tree", now, "-p", base, "-m", "Folder content when choosing")
+        merged, clashes = try_merge(root, mine, commit)
+    if clashes:
+        meta.update(status="conflict", conflicts=clashes)
         save(folder, meta)
         return False
-    if trial.returncode:
-        raise ReviewError(trial.stderr.decode(errors="replace") or "試合併需要 Git 2.38 或更新版本。")
-    result = commit if head == meta["base"] else value(root, "commit-tree", os.fsdecode(fields[0]),
-            "-p", head, "-p", commit, "-m", f"Merge {meta['agent']} worktree into {target}")
-    if value(root, "symbolic-ref", "HEAD") != ref or value(root, "rev-parse", "HEAD") != head:
-        raise ReviewError("目標分支剛剛改變，請重新合併。")
-    git(root, "-c", "merge.autostash=false", "merge", "--ff-only", "--no-overwrite-ignore", result)
+    # A new file may share its name with one Git was told to ignore. That one is not ours to replace.
+    new = git(root, "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", now, merged).stdout
+    taken = [name for name in map(os.fsdecode, new.split(b"\0")[:-1]) if os.path.lexists(os.path.join(root, name))]
+    if taken:
+        raise ReviewError("資料夾裡已經有同名的檔案：" + "、".join(taken) + "。先移走或改名，再按一次「用這一版」。")
+    # All or nothing: apply checks every file before it writes the first one.
+    patch = git(root, "diff-tree", "-r", "-p", "--binary", "--full-index", "--no-renames", "--no-ext-diff",
+                "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", now, merged).stdout
+    if patch and git(root, "apply", "--whitespace=nowarn", "--no-ignore-whitespace", data=patch, check=False).returncode:
+        raise ReviewError(STUCK)
     return True
 
 
@@ -336,7 +397,7 @@ def unchanged_since_prepare(meta):
 def review(store, project, rid, action, *, commit=None, path=None, cancel_unstarted=False):
     folder = location(store, rid)
     if not folder.is_dir():
-        raise ReviewError("找不到這次改檔的審查紀錄。")
+        raise ReviewError("找不到這一版，可能已經清掉了。")
     with lock(folder / "review.lock"):
         meta = read(folder, project)
         freeze(folder, meta)
@@ -351,18 +412,18 @@ def review(store, project, rid, action, *, commit=None, path=None, cancel_unstar
                 cleanup(folder, meta)
         if action == "diff":
             if path not in [f["path"] for f in changed(meta)]:
-                raise ReviewError("這個檔案不在本次變更內。")
+                raise ReviewError("這一版沒有改到這個檔案。")
             patch = git(meta["root"], "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
                         "--no-color", meta["base"], meta["commit"], "--", path).stdout
             return {"diff": patch.decode("utf-8", "replace"), "commit": meta["commit"]}
         if action in ("merge", "discard"):
             if commit != meta["commit"]:
-                raise ReviewError("審查版本已變更，請重新檢視差異。")
+                raise ReviewError("這一版剛剛更新過，請再看一次。")
             if action == "merge" and meta.get("unresolved"):
-                raise ReviewError("修正版仍包含衝突標記，請重新處理或放棄。")
+                raise ReviewError("撞到的地方還沒整理好，請再請夥伴整理一次，或先不用這一版。")
             desired = "merged" if action == "merge" else "discarded"
             if meta["status"] in ("merged", "discarded") and meta["status"] != desired:
-                raise ReviewError("這份變更已經處理過。")
+                raise ReviewError("這一版已經選過了。")
             if meta["status"] != desired:
                 if action == "discard":
                     meta["backup"] = "refs/agentroom/backups/" + rid
@@ -381,5 +442,5 @@ def review(store, project, rid, action, *, commit=None, path=None, cancel_unstar
             if not meta["cleaned"]:
                 cleanup(folder, meta)
         elif action != "info":
-            raise ReviewError("不支援的審查操作")
+            raise ReviewError("沒有這個動作")
         return dict(public(meta), files=changed(meta))

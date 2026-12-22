@@ -42,7 +42,7 @@ Use the **One agent** menu above the message box. Each project has one active re
 | --- | --- |
 | **One agent** | Pick an agent or start with `@nickname`. Put several names in one message to give each agent its own job. Switch agents on the next message to continue in the same chat. |
 | **Read only** | Ask two to four built-in agents the same question. Replies stream independently. Stop one reply or refresh the page without losing the others. |
-| **Separate copies** | Give two to four built-in agents the same task. Each works from the same commit in its own Git worktree. Review each diff before merging. |
+| **Separate copies** | Give two to four built-in agents the same task. Each starts from what is in your folder now and edits its own copy. Compare them and pick one. |
 
 You can paste screenshots, attach files, type `/` to use installed skills, or open **Preview** beside the chat.
 
@@ -66,19 +66,20 @@ The chat shows Claude’s assignment, Codex’s result and Claude’s review. Au
 
 ### Review competing changes
 
-The DMG uses its own Git for local reviews. For source installations or SSH projects, the project Mac needs Git 2.38 or later. Uncommitted changes stay in the original folder. Approve each writer separately after checking the task, directory, branch and starting commit. This grants one run under that agent’s tool limits, with no further prompts for individual edits.
+The DMG uses its own Git for local reviews. For source installations or SSH projects, the project Mac needs Git 2.38 or later. Every version starts from the current content of the folder, including uncommitted changes. Each agent asks before it starts. Choosing **Yes, start editing** covers that run, with no further prompts for individual edits.
 
-- Choose **Merge this version** to apply a change or **Back up and discard** to set it aside. The review card includes a recovery command.
+- Choose **Use this version** to put a change in your folder or **Don’t use it, keep a backup** to set it aside. The card includes a recovery command.
+- If the folder has uncommitted changes, the version is laid over them and nothing is committed for you. If both changed the same lines, the folder stays as it was.
 - If a merge conflicts, ask an agent to prepare a fix in a fresh worktree. Approve the new run and review the result before merging.
-- If the folder has no commits, choose **Create initial commit** or designate Claude or Codex as the only writer. **Direct edits change the original files immediately.** The other agents remain read-only.
+- If the folder has no commits, choose **Save and start**, or let only Claude or Codex edit while the others read. **A single editor changes your original files immediately.**
 
 ## Permissions
 
-Each project starts with **Manual approval**. Check the notice beside the send button. In a single-agent chat, a card appears when the CLI asks for permission. Its own rules may already allow an operation. Review the command or proposed changes, then choose **Allow once** or **Deny**. Where offered, **Allow for this run** expires when that run ends. Handoffs and reviews start with fresh permissions.
+Each folder starts with **Ask me first**. The current setting is shown beside the send button. In a single-agent chat, a card appears when the CLI asks for permission. Its own rules may already allow an operation. Review the command or proposed changes, then choose **Allow once** or **Deny**. Where offered, **Allow this run** expires when that run ends. Handoffs and reviews start with fresh permissions.
 
-For a trusted local project, open **Settings → Project permissions**, check the full path, select **Auto-approval**, click **Save settings** and confirm the risk. Starting with the next message, chat records each eligible automatic approval. Extra permissions, Claude MCP tools and group writers still require a decision. SSH projects never inherit this setting.
+For a trusted local folder, click **Asks first** beside the send button, or open **Settings → Ask you first?**, then choose **Don’t ask about everyday things** and confirm. It applies from the next message, and the chat records what was done. Extra permissions, Claude MCP tools and separate copies still ask. Folders on another computer can’t use this setting.
 
-**Commands can modify or delete files outside the project.** The setting survives restarts. Switch back to **Manual approval** and save to prevent new automatic approvals. Stop the current run if necessary. A decision already delivered cannot be recalled.
+**Commands can modify or delete files outside the project.** The setting survives restarts. Switch back to **Ask me first** at any time. Stop the current run if necessary. A decision already delivered cannot be recalled.
 
 <details>
 <summary>Agent settings and which local operations qualify for auto-approval</summary>

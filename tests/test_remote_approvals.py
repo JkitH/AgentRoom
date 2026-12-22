@@ -840,7 +840,7 @@ class RemoteCodex(RemoteService):
         self.peer.with_name("agy").unlink()
         self.refresh()
         self.api(self.base + "send", dict(self.body, text="RELAY_TEST"))
-        self.assertIn("SSH 交接僅支援", self.wait_done(self.pid)["error"])
+        self.assertIn("沒辦法先問你", self.wait_done(self.pid)["error"])
         self.assertEqual(len(self.api(self.base + "messages")["messages"]), 2)
 
     def test_codex_disappears_during_delegation(self):

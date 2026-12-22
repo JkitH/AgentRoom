@@ -87,7 +87,7 @@ DEFAULT_CONFIG = {
     "extra_hosts": [],            # e.g. a Tailscale name, for the iPhone app later
     "debug_raw": False,
     # what the app calls the two machines (shown everywhere in the page; renamable in the app)
-    "names": {"laptop": "筆電", "host": "主機"},
+    "names": {"laptop": "這台 Mac", "host": "另一台電腦"},
 }
 
 EXTRA_PATH = [str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"]
@@ -1477,7 +1477,7 @@ def find_project(pid: str):
     return None
 
 
-POLICY_CHANGED = "專案權限已變更，請確認提示後再送出。"
+POLICY_CHANGED = "「要不要先問你」剛剛改過，看一下旁邊的提示再送出。"
 
 
 def policy_local(project):
@@ -1816,7 +1816,7 @@ class Turn:
         if self.host and agent in SSH_APPROVAL_AGENTS and agent != "hermes":
             self.ssh_capability = ssh_capability(agent, project, self.remote)
         if agent == "hermes" and not instance and not self.remote and not self.host:
-            self.identity = {"instance_name": "Hermes · 原生"}
+            self.identity = {"instance_name": "Hermes"}
         self.profile = hermes_profile(project, self.cfg) if agent == "hermes" and not instance else ""
         self.gateway = None
         if agent == "hermes" and not self.remote and not self.host:
@@ -1953,11 +1953,11 @@ class Turn:
             # The user may have moved the folder or switched revisions while the
             # card was open. Do not transfer the decision to a different target.
             if not os.path.samestat(directory, os.stat(self.cwd)):
-                raise wt.ReviewError("等待核准期間工作目錄已變更，請重新送出。")
+                raise wt.ReviewError("等你同意的時候，內容換過了，所以先停下來。請再送一次。")
             if self.worktree:
                 wt.check_writer(DATA, self.project["path"], self.run_id, self.checkout["base"])
             elif self.direct_write and wt.repository(self.cwd)["committed"]:
-                raise wt.ReviewError("等待核准期間專案已建立 Git 提交，請改用獨立 worktree。")
+                raise wt.ReviewError("等你同意的時候，這個資料夾存過一份了。請改成「各做一版」再送一次。")
         with LOCK:
             if self.stopped or inbox.closed:
                 return False
@@ -2289,7 +2289,7 @@ class Turn:
                 return acc, session, stderr_tail
             if not self.launch_granted:
                 if not self.stopped:
-                    acc.final = "已拒絕本輪執行。"
+                    acc.final = "你按了「拒絕」，所以這次沒有動手。"
                 return acc, session, stderr_tail
         log(f"turn {self.pid} {self.agent} resume={bool(session)} prompt_chars={len(prompt)}"
             + (f" profile={self.profile}" if self.profile else ""))
@@ -2626,7 +2626,7 @@ class Turn:
                 # Mixed projects can cross the SSH boundary. No grant crosses it.
                 if ((self.host and not following.controlled)
                         or (following.controlled and not following.approval()["enabled"])):
-                    msg["error"], following = "SSH 交接僅支援已啟用遠端核准的夥伴。", None
+                    msg["error"], following = "這位夥伴在另一台電腦上沒辦法先問你，所以沒有交給它。", None
                 elif ((following.controlled and not following.ssh_current())
                         or (self.controlled and not self.ssh_current())
                         or (self.controlled and following.controlled and
@@ -2867,7 +2867,7 @@ def step_turn(project, steps, index, cfg, files=None, results=()):
     if turn.controlled and gate_updating():
         return None, "正在更新遠端電腦，完成後再送出。"
     if (turn.nickname_key or turn.agent) != step["expected_recipient"]:
-        return None, "收件對象已變更，請重新選擇 agent 或修改 @點名。"
+        return None, "收件的夥伴變了，請重新選一位，或改開頭的 @名字。"
     if not custom:
         name = AGENTS[turn.agent]["name"]
         if not cfg["agents"][turn.agent].get("enabled", True):
@@ -2877,7 +2877,7 @@ def step_turn(project, steps, index, cfg, files=None, results=()):
             return None, f"{name} 尚未就緒。" + (status.get("hint") or "請先登入或安裝。")
     if step["readonly"]:
         if custom:
-            return None, "自己加的夥伴不能限制為只看，請改成可改檔。"
+            return None, "自己加的夥伴沒辦法限制成只看，請改成「可以改檔案」。"
         route = turn.ssh_capability.get("route") if turn.controlled else None
         err = operation_error(cfg, project, turn.key, "analysis", route and route["profile"])
         if err:
@@ -2891,7 +2891,7 @@ def step_turn(project, steps, index, cfg, files=None, results=()):
     if step["expected_remote_revision"] != (turn.approval()["remote_revision"] if turn.controlled else None):
         return None, ssh_approvals.CHANGED
     if step["expected_approval"] != ("readonly" if step["readonly"] else turn.approval()["mode"]):
-        return None, "核准方式已變更，請確認提示後再送出。"
+        return None, "這位夥伴問你的方式變了，看一下旁邊的提示再送出。"
     return turn, None
 
 
@@ -3036,7 +3036,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             # A nickname can be reassigned even when both instances have the same
             # approval mode. Client expectations can only reject the resolved turn.
             if expected_recipient is not None and expected_recipient != (turn.nickname_key or turn.agent):
-                return None, "收件對象已變更，請重新選擇 agent 或修改開頭的 @點名。"
+                return None, "收件的夥伴變了，請重新選一位，或改開頭的 @名字。"
             if turn.controlled:
                 if not turn.approval()["enabled"]:
                     return None, ssh_approvals.UNAVAILABLE
@@ -3046,7 +3046,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             elif expected_remote_revision is not None:
                 return None, ssh_approvals.CHANGED
             if expected_approval is not None and expected_approval != turn.approval()["mode"]:
-                return None, "核准方式已變更，請確認提示後再送出。"
+                return None, "這位夥伴問你的方式變了，看一下旁邊的提示再送出。"
             turns = [turn]
 
         first = turns[0]
@@ -3708,7 +3708,7 @@ class Handler(BaseHTTPRequestHandler):
                         before_launch = turn.approval()["mode"] in LAUNCH_APPROVALS
                         if (turn.stopped or not turn.approvals or turn.approvals.closed
                                 or (not before_launch and (not turn.proc or turn.proc.poll() is not None))):
-                            raise DecisionError("本輪核准已失效")
+                            raise DecisionError("這件事已經過期，不用再按。")
                         if turn.controlled and not turn.ssh_current():
                             turn.stop()
                             raise DecisionError(ssh_approvals.CHANGED)
@@ -3752,7 +3752,7 @@ class Handler(BaseHTTPRequestHandler):
             if rest == ["send"] and method == "POST":
                 b = self.body_json()
                 if any(k in b for k in ("approval_policy", "policy", "auto_revision", "auto_approve")):
-                    return self.send_json({"error": "請從專案權限設定變更核准策略。"}, 400)
+                    return self.send_json({"error": "請到設定的「要不要先問你」更改。"}, 400)
                 if "command" in b or "args" in b:
                     return self.send_json({"error": "請在設定中儲存指令和參數，聊天室只能選取 Agent ID。"}, 400)
                 agent = b.get("agent")
@@ -3958,12 +3958,12 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST":
             body = self.body_json()
             if not can_edit:
-                return self.send_json({"error": "請從本機的 AgentRoom 管理專案權限。"}, 403)
+                return self.send_json({"error": "這個設定要在打開 AgentRoom 的那台 Mac 上改。"}, 403)
             mode = body.get("mode")
             if (set(body) - {"mode", "expected_revision", "confirmed"} or mode not in ("manual", "auto")
                     or not isinstance(body.get("expected_revision"), str)
                     or (mode == "auto" and body.get("confirmed") is not True)):
-                return self.send_json({"error": "請確認專案、權限模式及自動放行風險。"}, 400)
+                return self.send_json({"error": "請再選一次要不要先問你。"}, 400)
         with LOCK:
             rows = projects()
             project = next((p for p in rows if p["id"] == pid), None)
@@ -3971,17 +3971,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "沒有這個專案"}, 404)
             if method == "POST":
                 if not policy_local(project):
-                    return self.send_json({"error": "SSH 專案不適用本機自動放行。"}, 403)
+                    return self.send_json({"error": "這個資料夾在另一台電腦上，不能改成不用問。"}, 403)
                 old = project_policy(project)
                 if body["expected_revision"] != old["revision"]:
-                    return self.send_json({"error": "專案權限已變更，請重新檢查設定。"}, 409)
+                    return self.send_json({"error": "這個設定剛剛在別的地方改過，請再選一次。"}, 409)
                 if mode != old["mode"]:
                     policy = {"mode": mode, "revision": uuid.uuid4().hex}
                     project["approval_policy"] = policy
                     try:
                         save_projects(rows)
                     except OSError:
-                        return self.send_json({"error": "無法儲存專案權限，請檢查磁碟空間和寫入權限。"}, 500)
+                        return self.send_json({"error": "沒辦法存下這個設定，請看一下磁碟還有沒有空間。"}, 500)
                     publish(pid, {"type": "policy_changed", "policy": policy})
         return self.send_json(policy_details(project, can_edit))
 
@@ -4312,7 +4312,7 @@ def recover_interrupted_approvals():
                                 a["status"] = "unknown" if a.get("remote_target") and a["status"] == "responding" else "expired"
                         receipt.pop("owner", None)  # legacy PID-only receipt
                         append_message(pid, {**receipt, "id": "m_" + rid, "ts": now_ms(),
-                                             "role": "agent", "text": "", "error": "服務在本輪結束前中斷，待核准請求已失效。"})
+                                             "role": "agent", "text": "", "error": "AgentRoom 中途關掉了，這次沒有做完。請再送一次。"})
                     path.unlink()
             except (BlockingIOError, FileNotFoundError):
                 continue  # active owner, or another service already recovered it

@@ -25,9 +25,8 @@ const customManager = (function manager() {
     if (dialog.open) updateTestButton();
     const section = $("#sp-custom");
     if (!section) return;
-    section.innerHTML = `<div class="cli-section-head"><h2>自己加的夥伴</h2>
-      <button id="cliAdd" class="sp-btn primary-soft" ${data ? "" : "disabled"}>加一位</button></div>
-      <p class="sp-lead">這台 Mac 上能用指令叫出來的 AI，都可以請進來單獨對話。</p>`;
+    section.innerHTML = `<div class="cli-section-head"><h2>自己加的夥伴${explain("這台 Mac 上能用指令叫出來的 AI，都可以請進來單獨對話。")}</h2>
+      <button id="cliAdd" class="sp-btn primary-soft" ${data ? "" : "disabled"}>加一位</button></div>`;
     if (!data) {
       section.insertAdjacentHTML("beforeend", `<div class="sp-card">${esc(loadError || "讀取設定中…")}</div>`);
       return;

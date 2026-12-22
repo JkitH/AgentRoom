@@ -276,9 +276,9 @@ def gemini_parse(ev: dict, acc: Acc):
             status = str(body.get("status") or "SUCCESS").upper()
             resp = body.get("response")
             if not resp and body.get("denied_actions"):
-                cmds = "、".join(f"「{c}」" for c in acc.denied[:3]) or "需要核准的動作"
-                acc.error = (f"Antigravity 想執行 {cmds}，但這不在放行範圍內（背景模式沒辦法問你），"
-                             "所以它這一輪停在這裡。可以請它改用不需要執行指令的方式，或換 Claude / Hermes 處理。")
+                cmds = "、".join(f"「{c}」" for c in acc.denied[:3]) or "需要先問你的動作"
+                acc.error = (f"Antigravity 想執行 {cmds}，但它現在沒辦法先問你，所以停在這裡。"
+                             "可以請它換個不用執行指令的做法，或改請 Claude、Hermes 處理。")
             elif status != "SUCCESS":
                 err = body.get("error")
                 acc.error = (err.get("message") if isinstance(err, dict) else err) or resp or f"Antigravity 結束狀態 {status}"
