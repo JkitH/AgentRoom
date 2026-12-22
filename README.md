@@ -43,7 +43,7 @@ Use the **One agent** menu above the message box. Each project has one active re
 | **One agent** | Pick an agent or start with `@nickname`. Mention multiple agents to preview a one-off assignment and confirm before sending. Switch agents on the next message to continue in the same chat. |
 | **Read only** | Ask two to four built-in agents the same question. Replies stream independently. Stop one reply or refresh the page without losing the others. |
 | **Teamwork** | Choose 2 to 8 built-in agents that support read-only work. Assign jobs yourself or authorize one or more PMs to negotiate a plan. Open **Meeting log** in the same chat to review it. |
-| **Separate copies** | Give two to four built-in agents the same task. Each works from the same commit in its own Git worktree. Review each diff before merging. |
+| **Separate copies** | Give two to four built-in agents the same task. Each starts from what is in your folder now and edits its own copy. Compare them and pick one. |
 
 You can paste screenshots, attach files, type `/` to use installed skills, or open **Preview** beside the chat.
 
@@ -53,7 +53,7 @@ Write `@` and a name before each job. Type `@` to choose from the menu.
 
 > Checkout keeps failing on phones. @hermes collect the reports @antigravity design a simpler flow @claude update the code
 
-Before you send, AgentRoom lists each agent’s job and lets you choose **Read only** or **Can edit** for each built-in agent. In the group modes, everyone starts as **Read only**. The text before the first name goes to everyone.
+Mentions keep your chosen mode. Confirm a one-off assignment to send it, or cancel to keep your draft. The preview lists each agent’s job and lets you choose **Read only** or **Can edit** for each built-in agent. In the group modes, everyone starts as **Read only**. The text before the first name goes to everyone.
 
 Agents work in order and each one gets the previous result. If one fails, returns nothing or is stopped, the remaining jobs don’t start. Your approval settings still apply. If a name doesn’t match an agent, pick one or keep it as text before sending. To send the same question to everyone, put all the names first, such as `@claude @antigravity review this plan`.
 
@@ -73,19 +73,20 @@ Legacy API clients must explicitly set `allow_handoff: true` on each single-agen
 
 ### Review competing changes
 
-The DMG uses its own Git for local reviews. For source installations or SSH projects, the project Mac needs Git 2.38 or later. Uncommitted changes stay in the original folder. Approve each writer separately after checking the task, directory, branch and starting commit. This grants one run under that agent’s tool limits, with no further prompts for individual edits.
+The DMG uses its own Git for local reviews. For source installations or SSH projects, the project Mac needs Git 2.38 or later. Every version starts from the current content of the folder, including uncommitted changes. Each agent asks before it starts. Choosing **Yes, start editing** covers that run, with no further prompts for individual edits.
 
-- Choose **Merge this version** to apply a change or **Back up and discard** to set it aside. The review card includes a recovery command.
+- Choose **Use this version** to put a change in your folder or **Don’t use it, keep a backup** to set it aside. The card includes a recovery command.
+- When you select **Use this version**, AgentRoom checks for uncommitted changes, including new files created while you waited. If it finds any, it applies the edits without staging or committing anything. If both changed the same lines, the folder stays as it was.
 - If a merge conflicts, ask an agent to prepare a fix in a fresh worktree. Approve the new run and review the result before merging.
-- If the folder has no commits, choose **Create initial commit** or designate Claude or Codex as the only writer. **Direct edits change the original files immediately.** The other agents remain read-only.
+- If the folder has no commits, choose **Save and start**, or let only Claude or Codex edit while the others read. **A single editor changes your original files immediately.**
 
 ## Permissions
 
-Each project starts with **Manual approval**. Check the notice beside the send button. In a single-agent chat, a card appears when the CLI asks for permission. Its own rules may already allow an operation. Review the command or proposed changes, then choose **Allow once** or **Deny**. Where offered, **Allow for this run** expires when that run ends. Handoffs and reviews start with fresh permissions.
+Each folder starts with **Ask me first**. The current setting is shown beside the send button. In a single-agent chat, a card appears when the CLI asks for permission. Its own rules may already allow an operation. Review the command or proposed changes, then choose **Allow once** or **Deny**. Where offered, **Allow this run** expires when that run ends. Handoffs and reviews start with fresh permissions.
 
-For a trusted local project, open **Settings → Project permissions**, check the full path, select **Auto-approval**, click **Save settings** and confirm the risk. Starting with the next message, chat records each eligible automatic approval. Extra permissions, Claude MCP tools and group writers still require a decision. SSH projects never inherit this setting.
+For a trusted local folder, click **Asks first** beside the send button, or open **Settings → Ask you first?**, then choose **Don’t ask about everyday things** and confirm. It applies from the next message, and the chat records what was done. Extra permissions, Claude MCP tools, and separate copies still ask. Teamwork continues to show each permission request. Folders on another computer can’t use this setting.
 
-**Commands can modify or delete files outside the project.** The setting survives restarts. Switch back to **Manual approval** and save to prevent new automatic approvals. Stop the current run if necessary. A decision already delivered cannot be recalled.
+**Commands can modify or delete files outside the project.** The setting survives restarts. Switch back to **Ask me first** at any time. Stop the current run if necessary. A decision already delivered cannot be recalled.
 
 <details>
 <summary>Agent settings and which local operations qualify for auto-approval</summary>

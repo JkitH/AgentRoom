@@ -376,6 +376,45 @@ class MeetingService(ProjectService):
         self.assertFalse(self.snapshot()["messages"])
 
     @BROWSER
+    def test_folder_shortcut_does_not_grant_team_edit_access(self):
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport=dict(width=390, height=844), is_mobile=True)
+            page.goto(self.url + "/?lang=zh-TW")
+            loc = page.locator
+            expect(loc("#pname")).to_have_text("demo", timeout=30000)
+            loc('#switch [data-a="claude"]').click()
+            loc("#approvalHint .ask").click()
+            loc('#askMenu [data-ask="auto"]').click()
+            loc("#policyConfirm [value=enable]").click()
+            expect(loc("#approvalHint .ask")).to_contain_text("一般的事不問你")
+            loc("#modeBtn").click()
+            loc(".team-toggle").click()
+            for row in loc(".tmember").all():
+                row.locator("[name=joined]").set_checked(row.get_attribute("data-id") in ("claude", "codex"))
+            expect(loc(".tmember [name=write]:checked")).to_have_count(0)
+            loc("[data-action=save]").click()
+            expect(loc("#approvalHint")).to_contain_text("大家只看不改")
+            expect(loc("#approvalHint .ask")).to_have_count(0)
+            loc("#teamBar [data-edit]").click()
+            claude = loc(".tmember[data-id=claude]")
+            claude.locator("[name=write]").check()
+            claude.locator("[name=job]").fill("SSH_APPROVAL_CHAIN")
+            loc("[data-action=save]").click()
+            expect(loc("#approvalHint")).to_contain_text("直接改原檔")
+            expect(loc("#modeBtn")).to_have_text("團隊協作")
+            loc("#input").fill("ANALYSIS_TEST")
+            loc("#sendBtn").click()
+            card = loc(".approval")
+            expect(card).to_be_visible(timeout=20000)
+            expect(loc("#approvalHint .ask")).to_have_count(0)
+            self.assertEqual(self.api(self.base+"approval-policy")["mode"], "auto")
+            card.locator('[data-decision="allow_once"]').click()
+            expect(loc(".tcard [data-status=done]")).to_be_visible(timeout=20000)
+            self.assertEqual(self.snapshot()["messages"][-1]["approvals"][0]["status"], "allowed")
+            browser.close()
+
+    @BROWSER
     def test_chat_journal(self):
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="chrome")

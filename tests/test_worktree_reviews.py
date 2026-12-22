@@ -100,10 +100,160 @@ class Worktrees(unittest.TestCase):
         (self.repo / "shared.txt").write_text("local change")
         with self.assertRaises(wt.ReviewError):
             self.review("claude", "merge", commit="different")
-        with self.assertRaises(wt.ReviewError):
-            self.review("claude", "merge", commit=review["commit"])
-        self.assertEqual((self.repo / "shared.txt").read_text(), "local change")
         self.assertEqual(self.review("claude")["status"], "ready")
+        # The same line changed twice. That is a clash someone can sort out, not an error message from Git.
+        self.assertEqual(self.review("claude", "merge", commit=review["commit"])["conflicts"], ["shared.txt"])
+        self.assertEqual((self.repo / "shared.txt").read_text(), "local change")
+
+    def start_again(self, **ids):
+        """A second round in the same folder, after the person kept working in it."""
+        for agent in self.ids:
+            self.decide(agent, "discard")
+        self.ids = ids
+        wt.prepare(self.store, self.repo, ids)
+
+    def person_state(self):
+        return self.git("rev-parse", "HEAD"), self.git("symbolic-ref", "HEAD"), self.git("diff", "--cached")
+
+    def test_versions_start_from_what_the_person_sees(self):
+        page, new = self.repo / "shared.txt", self.repo / "新的一頁.txt"
+        page.write_text("top\nmiddle\nbottom\n")
+        wt.git(self.repo, "add", "shared.txt")
+        page.write_text("top\nmiddle\nbottom\nlatest\n")
+        new.write_text("not in any version yet\n")
+        (self.repo / "tool.sh").write_text("run\n")
+        (self.repo / "tool.sh").chmod(0o755)
+        before = self.person_state(), self.git("status", "--porcelain")
+        self.start_again(claude="c" * 16, codex="d" * 16)
+        self.assertEqual((self.person_state(), self.git("status", "--porcelain")), before)
+        for agent in self.ids:
+            with wt.writer(self.store, self.repo, self.ids[agent], agent) as (cwd, _):
+                self.assertEqual((Path(cwd) / "shared.txt").read_text(), "top\nmiddle\nbottom\nlatest\n")
+                self.assertEqual((Path(cwd) / new.name).read_text(), "not in any version yet\n")
+                self.assertTrue((Path(cwd) / "tool.sh").stat().st_mode & 0o100)
+        self.write("claude", "shared.txt", "TOP\nmiddle\nbottom\nlatest\n")
+        with wt.writer(self.store, self.repo, self.ids["codex"], "codex") as (cwd, _):
+            (Path(cwd) / "shared.txt").write_text("top\nmiddle\nbottom\nLATEST\n")
+            (Path(cwd) / new.name).unlink()
+            (Path(cwd) / "photo.bin").write_bytes(bytes(range(256)) * 9)
+        # Only the version's own changes are shown, not what the person had already done.
+        self.assertEqual(self.review("claude")["files"], [{"status": "M", "path": "shared.txt"}])
+        self.assertEqual(self.decide("claude", "merge")["status"], "merged")
+        self.assertEqual(page.read_text(), "TOP\nmiddle\nbottom\nlatest\n")
+        # Choosing a second one combines them, on top of anything typed in between.
+        (self.repo / "note.txt").write_text("typed later")
+        self.assertEqual(self.decide("codex", "merge")["status"], "merged")
+        self.assertEqual(page.read_text(), "TOP\nmiddle\nbottom\nLATEST\n")
+        self.assertFalse(new.exists())
+        self.assertEqual((self.repo / "photo.bin").read_bytes(), bytes(range(256)) * 9)
+        self.assertEqual((self.repo / "note.txt").read_text(), "typed later")
+        # Nothing was committed or staged for the person, and no copy of their folder joined the history.
+        self.assertEqual(self.person_state(), before[0])
+        self.assertEqual(self.git("log", "--format=%s"), "Initial project snapshot")
+        self.assert_cleaned()
+
+    def test_one_edit_before_everyone_makes_a_version(self):
+        # The everyday order that used to stop at "Your local changes would be overwritten by merge".
+        (self.repo / "shared.txt").write_text("original\nadded by one agent\n")
+        self.start_again(claude="c" * 16, codex="d" * 16)
+        self.write("claude", "shared.txt", "better\nadded by one agent\n")
+        self.assertEqual(self.decide("claude", "merge")["status"], "merged")
+        self.assertEqual((self.repo / "shared.txt").read_text(), "better\nadded by one agent\n")
+        self.assertEqual(self.decide("claude", "merge")["status"], "merged")  # a second click changes nothing
+        self.assertEqual((self.repo / "shared.txt").read_text(), "better\nadded by one agent\n")
+
+    def test_unstaged_edits_after_a_clean_start_keep_the_branch_unchanged(self):
+        note = self.repo / "notes.txt"
+        note.write_text("first draft\n")
+        self.git("add", "notes.txt")
+        self.git("commit", "-m", "add notes")
+        self.start_again(claude="c" * 16, codex="d" * 16)
+        self.write("claude", "shared.txt", "chosen\n")
+        note.write_text("edited while waiting\n")
+        before = self.person_state()
+        self.assertEqual(self.decide("claude", "merge")["status"], "merged")
+        self.assertEqual(self.person_state(), before)
+        self.assertEqual(note.read_text(), "edited while waiting\n")
+        self.assertEqual((self.repo / "shared.txt").read_text(), "chosen\n")
+
+    def test_new_file_after_a_clean_start_keeps_the_branch_unchanged(self):
+        self.write("claude", "shared.txt", "chosen\n")
+        note = self.repo / "notes.txt"
+        note.write_text("new while waiting\n")
+        before = self.person_state()
+        self.assertEqual(self.decide("claude", "merge")["status"], "merged")
+        self.assertEqual(self.person_state(), before)
+        self.assertEqual(note.read_text(), "new while waiting\n")
+        self.assertEqual((self.repo / "shared.txt").read_text(), "chosen\n")
+
+    def test_edits_made_while_choosing_survive(self):
+        (self.repo / "shared.txt").write_text("one\n2\n3\n4\n5\n6\nseven\n")
+        self.start_again(claude="c" * 16, codex="d" * 16)
+        self.write("claude", "shared.txt", "ONE\n2\n3\n4\n5\n6\nseven\n")
+        (self.repo / "shared.txt").write_text("one\n2\n3\n4\n5\n6\nSEVEN\n")
+        self.assertEqual(self.decide("claude", "merge")["status"], "merged")
+        self.assertEqual((self.repo / "shared.txt").read_text(), "ONE\n2\n3\n4\n5\n6\nSEVEN\n")
+        # And a version chosen after the person committed everything themselves.
+        self.write("codex", "shared.txt", "one\n2\n3\nFOUR\n5\n6\nseven\n")
+        wt.git(self.repo, "commit", "-am", "saved by hand")
+        self.assertEqual(self.decide("codex", "merge")["status"], "merged")
+        self.assertEqual((self.repo / "shared.txt").read_text(), "ONE\n2\n3\nFOUR\n5\n6\nSEVEN\n")
+        self.assertEqual(self.git("log", "--format=%s"), "saved by hand\nInitial project snapshot")
+
+    def test_a_clash_with_unsaved_work_can_be_sorted_out(self):
+        page = self.repo / "shared.txt"
+        page.write_text("started\n")
+        self.start_again(claude="c" * 16, codex="d" * 16)
+        self.write("claude", "shared.txt", "theirs\n")
+        page.write_text("mine\n")
+        clash = self.decide("claude", "merge")
+        self.assertEqual((clash["status"], clash["conflicts"]), ("conflict", ["shared.txt"]))
+        self.assertEqual(page.read_text(), "mine\n")
+        before, rid = self.person_state(), "e" * 16
+        wt.prepare(self.store, self.repo, {"codex": rid}, {"rid": self.ids["claude"], "commit": clash["commit"]})
+        with wt.writer(self.store, self.repo, rid, "codex") as (cwd, _):
+            text = (Path(cwd) / "shared.txt").read_text()
+            self.assertTrue(all(part in text for part in ("<<<<<<<", "mine", "theirs")), text)
+            (Path(cwd) / "shared.txt").write_text("mine and theirs\n")
+        fixed = wt.review(self.store, self.repo, rid, "info")
+        self.assertEqual(wt.review(self.store, self.repo, rid, "merge", commit=fixed["commit"])["status"], "merged")
+        self.assertEqual(page.read_text(), "mine and theirs\n")
+        self.assertEqual(self.person_state(), before)
+
+    def test_never_replaces_an_ignored_file_or_reads_an_unreadable_one(self):
+        with (self.repo / ".git" / "info" / "exclude").open("a") as rules:
+            rules.write("\nsecret.txt\n")
+        (self.repo / "secret.txt").write_text("keep me")
+        locked = self.repo / "locked.txt"
+        locked.write_text("not readable")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o600)
+        (self.repo / "shared.txt").write_text("edited\n")
+        self.start_again(claude="c" * 16, codex="d" * 16)
+        with wt.writer(self.store, self.repo, self.ids["claude"], "claude") as (cwd, _):
+            self.assertFalse((Path(cwd) / "secret.txt").exists())
+            (Path(cwd) / "shared.txt").write_text("proposed\n")
+            (Path(cwd) / "secret.txt").write_text("from a version")
+            wt.git(cwd, "add", "-f", "secret.txt")
+        with self.assertRaisesRegex(wt.ReviewError, "同名的檔案：secret.txt"):
+            self.decide("claude", "merge")
+        self.assertEqual((self.repo / "secret.txt").read_text(), "keep me")
+        self.assertEqual((self.repo / "shared.txt").read_text(), "edited\n")
+        (self.repo / "secret.txt").rename(self.store / "moved.txt")
+        self.assertEqual(self.decide("claude", "merge")["status"], "merged")
+        self.assertEqual((self.repo / "shared.txt").read_text(), "proposed\n")
+
+    def test_an_unfinished_merge_stops_before_any_copy_is_made(self):
+        for name, text in (("side", "side\n"), (None, "main\n")):
+            wt.git(self.repo, "switch", *(["-c", name] if name else ["-"]))
+            (self.repo / "shared.txt").write_text(text)
+            wt.git(self.repo, "commit", "-am", text)
+        wt.git(self.repo, "merge", "side", check=False)
+        for agent in self.ids:
+            self.decide(agent, "discard")
+        with self.assertRaisesRegex(wt.ReviewError, "還沒處理完的衝突"):
+            wt.prepare(self.store, self.repo, {"claude": "c" * 16, "codex": "d" * 16})
+        self.assertFalse((self.store / "reviews" / ("c" * 16)).exists())
 
     def test_cancel_unstarted_keeps_partially_staged_edits_across_refresh(self):
         self.check_partial_staging(cancel_unstarted=True)
@@ -118,7 +268,7 @@ class Worktrees(unittest.TestCase):
             wt.git(cwd, "add", "shared.txt")
             path.write_text("original\n")
         for cancelling in (cancel_unstarted, False):
-            with self.assertRaisesRegex(wt.ReviewError, "暫存"):
+            with self.assertRaisesRegex(wt.ReviewError, "被動過"):
                 self.review("codex", cancel_unstarted=cancelling)
             self.assertEqual(path.read_text(), "original\n")
             self.assertEqual(wt.value(cwd, "show", ":shared.txt"), "staged edit")
@@ -128,7 +278,7 @@ class Worktrees(unittest.TestCase):
     def test_staged_deletion_with_recreated_path_survives_cleanup(self):
         with wt.writer(self.store, self.repo, self.ids["codex"], "codex") as (cwd, _):
             wt.git(cwd, "update-index", "--force-remove", "--", "shared.txt")
-        with self.assertRaisesRegex(wt.ReviewError, "暫存"):
+        with self.assertRaisesRegex(wt.ReviewError, "被動過"):
             self.review("codex", cancel_unstarted=True)
         self.assertEqual(wt.value(cwd, "ls-files", "shared.txt"), "")
         self.assertEqual((Path(cwd) / "shared.txt").read_text(), "original\n")
@@ -163,7 +313,7 @@ class Worktrees(unittest.TestCase):
                     result = self.decide(agent, action)
                     self.assertEqual(result["status"], "merged" if action == "merge" else "discarded")
                     self.assertFalse(result["cleaned"])
-                    self.assertIn("忽略", result["cleanup_error"])
+                    self.assertIn("還有別的檔案", result["cleanup_error"])
                     self.assertEqual(note.read_text(), "manual note")
                     ref = result.get("backup", "HEAD")
                     self.assertEqual(self.git("ls-tree", ref, "local-notes"), "")

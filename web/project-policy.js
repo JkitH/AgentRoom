@@ -1,18 +1,76 @@
 "use strict";
 
-// The editor can inspect a different project without changing the conversation.
-// Keep its draft and revision separate from the currently displayed chat.
+// Whether companions ask before they act. Settings can look at a different folder than the chat,
+// so what it shows is kept apart from the conversation.
 const policyManager = (() => {
-  const dialog = document.getElementById("policyConfirm");
-  let pid, data, draft, error, saving, generation = 0;
+  const dialog = document.getElementById("policyConfirm"), menu = document.getElementById("askMenu");
+  const CHOICES = [
+    ["manual", "先問我（建議）", "想改檔案或執行動作時，先跳出卡片問你。"],
+    ["auto", "一般的事不用問我", "直接做，做了什麼會記在對話裡。"],
+  ];
+  let pid, data, error, saving, generation = 0;
   let policyStream = null;
-  const path = () => `/projects/${pid}/approval-policy`;
+  const path = (id) => `/projects/${id}/approval-policy`;
 
+  /* Not asking needs one more yes. Returns nothing when the person changed their mind. */
+  async function change(project, now, mode) {
+    if (mode === "auto" && !await confirmed(project)) return;
+    const result = await api(path(project.id), {method: "POST", body: {mode, expected_revision: now.revision, confirmed: mode === "auto"}});
+    if (project.id === cur?.id) {
+      // They chose this themselves, so a half-written message needs no second look.
+      if (draftApproval?.revision === now.revision) draftApproval.revision = result.revision;
+      if (chatPolicy.revision === now.revision) chatPolicy = result;
+      renderComposer();
+    }
+    toast(mode === "auto" ? "改好了，從下一則訊息開始不用問你" : "改好了，之後會先問你");
+    return result;
+  }
+  function confirmed(project) {
+    dialog.querySelector("strong").textContent = project.name;
+    dialog.querySelector("code").textContent = project.path;
+    dialog.returnValue = "";
+    dialog.showModal();
+    return new Promise((done) => (dialog.onclose = () => done(dialog.returnValue === "enable")));
+  }
+
+  /* ---- the switch beside the message box */
+  const opener = () => $("#approvalHint .ask");
+  function closeMenu(refocus) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    opener()?.setAttribute("aria-expanded", "false");
+    if (refocus) opener()?.focus();
+  }
+  function toggleMenu() {
+    if (!menu.hidden) return closeMenu();
+    menu.innerHTML = CHOICES.map(([mode, name, about]) => `<button type="button" role="menuitemradio" data-ask="${mode}" aria-checked="${mode === chatPolicy.mode}">` +
+      `${CHK_SVG}<b>${name}</b><small>${about}</small></button>`).join("");
+    menu.hidden = false;
+    opener().setAttribute("aria-expanded", "true");
+    floatBy(menu, opener(), true);
+    menu.querySelector("[aria-checked=true]").focus({focusVisible: false});
+  }
+  menu.onclick = async (e) => {
+    const mode = e.target.closest("[data-ask]")?.dataset.ask, project = cur;
+    if (!mode) return;
+    closeMenu(true);
+    if (mode === chatPolicy.mode) return;
+    try { await change(project, chatPolicy, mode); } catch (err) { toast(err.message); }
+  };
+  menu.onkeydown = (e) => {
+    const items = [...menu.querySelectorAll("button")], other = items[1 - items.indexOf(document.activeElement)];
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); other?.focus(); }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
+  };
+  document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#askMenu, #approvalHint .ask")) closeMenu(); });
+  window.addEventListener("resize", () => closeMenu());
+
+  /* ---- the settings page */
   function close() {
     policyStream?.close();
     policyStream = null;
     generation++;
-    pid = data = draft = null;
+    pid = data = null;
     saving = false;
     error = "";
     if (dialog.open) dialog.close();
@@ -24,7 +82,7 @@ const policyManager = (() => {
     // The chat already listens to its own project. Only watch a second
     // project while editing it, without subscribing to its conversation.
     if (id && id !== cur?.id) {
-      const stream = new EventSource(`/api${path()}/events?t=${encodeURIComponent(TOKEN)}`);
+      const stream = new EventSource(`/api${path(id)}/events?t=${encodeURIComponent(TOKEN)}`);
       policyStream = stream;
       stream.onmessage = event => {
         if (stream === policyStream) sync(id, JSON.parse(event.data).policy);
@@ -38,163 +96,81 @@ const policyManager = (() => {
     if (!pid || saving) return;
     const request = ++generation;
     try {
-      const result = await api(path());
+      const result = await api(path(pid));
       if (request !== generation) return;
-      if (result.revision !== data?.revision) {
-        if (data && draft !== data.mode) toast("專案權限已變更，請重新檢查設定。");
-        if (dialog.open) dialog.close();
-        draft = result.mode;
-      }
       data = result;
       error = "";
     } catch (e) {
       if (request !== generation) return;
-      if (dialog.open) dialog.close();
       data = null;
       error = e.message;
     }
     render();
   }
 
+  // Someone changed it elsewhere. An open question was about the old setting.
   function sync(id, policy) {
-    if (id !== pid || !policy || saving || data?.revision === policy.revision) return;
-    if (dialog.open) dialog.close();
-    refresh();
+    if (id === cur?.id) closeMenu();
+    if ((id === pid || id === cur?.id) && dialog.open && policy) dialog.close();
+    if (id === pid && policy && !saving && data?.revision !== policy.revision) refresh();
   }
 
-  async function save() {
-    if (!data?.editable || saving || draft === data.mode) return;
-    const request = ++generation;
+  async function choose(mode) {
+    if (!data?.editable || saving || mode === data.mode) return;
+    const request = ++generation, project = projects.find((p) => p.id === pid);
     saving = true;
-    error = "";
-    render();
     try {
-      const result = await api(path(), {method: "POST", body: {
-        mode: draft, expected_revision: data.revision, confirmed: draft === "auto"
-      }});
+      const result = await change(project, data, mode);
       if (request !== generation) return;
-      if (pid === cur?.id && chatPolicy?.revision === data.revision) {
-        chatPolicy = result;
-        renderComposer();
-      }
-      data = result;
-      draft = result.mode;
-      toast("已儲存專案權限");
+      if (result) data = result;
     } catch (e) {
       if (request !== generation) return;
-      error = e.message;
-      if (e.status === 409) {
-        saving = false;
-        toast(error);
-        return refresh();
-      }
+      toast(e.message);
+      if (e.status === 409) { saving = false; return refresh(); }
     }
-    if (request !== generation) return;
     saving = false;
     render();
   }
 
-  function agentName(row) {
-    return row.agent === "claude" ? "Claude Code" : row.name;
-  }
-
-  function agentRow(row) {
-    const status = {ok:"可用", login:"未登入", missing:"未安裝", cli_missing:"缺少 CLI",
-      checking:"檢查中", off:"已停用", error:"連線失敗", unknown:"尚未檢查"};
-    const type = row.id.startsWith("hermes:") ? row.kind :
-      row.agent === "hermes" && !row.mode.startsWith("ssh") ? "原生" : "";
-    const identity = type ? ` · ${esc(type)}${row.id.includes(":") ? " · " + esc(row.id) : ""}` : "";
-    let description;
-    if (row.mode === "custom_cli") description = "無聊天室核准。依自訂 CLI 設定執行，可能直接改檔。";
-    else if (row.mode === "legacy_hermes") description = "舊版 Hermes 略過指令核准，交接前仍需確認。";
-    else if (row.mode === "ssh_interactive") description = "需要你同意時會先問你，其他操作會直接執行，可能改到檔案。";
-    else if (row.mode === "ssh_unavailable") description = "現在連不上另一台電腦上的這位夥伴。請檢查連線後再試。";
-    else if (row.mode === "ssh") description = "遠端執行，依 SSH 主機設定處理。";
-    else if (!row.operations.length) description = "目前無法自動放行，請檢查 Agent 狀態。";
-    else {
-      const ops = row.operations.map(op => op === "hermes" ? "一般指令" : approvalOps[op]).join("、");
-      const exceptions = {
-        claude:"MCP、派工工具及其他工具仍會詢問。",
-        codex:"額外權限、指定網路連線與變更後的差異仍需確認。",
-        gemini:"無法辨識或只支援單次授權的操作仍需確認。",
-        hermes:"依每次請求判斷，僅支援單次授權或受限的操作仍需確認。"
-      };
-      description = "支援自動放行的操作包括" + ops + "。" + exceptions[row.agent];
-    }
-    return `<li><div><b class="no-i18n">${esc(agentName(row))}</b>${identity}
-      <span class="policy-state">${status[row.state] || "暫時無法使用"}</span></div>
-      <p class="sp-desc">${row.protocol ? esc(row.protocol) + " · " : ""}${esc(description)}</p></li>`;
-  }
+  // What each companion still asks about when the everyday things don't need a yes.
+  const STILL_ASKS = {claude: "使用外部工具，或把工作交給別的幫手", codex: "連上網路，或想多要權限", gemini: "看不出要做什麼的動作", hermes: "比較危險的指令"};
+  const NEVER_ASKS = ["custom_cli", "legacy_hermes", "ssh"];
 
   function render() {
     const section = $("#sp-policy");
     if (!section || $("#settingsPage").hidden) return;
-    const project = projects.find(p => p.id === pid);
-    const title = "<h2>專案權限</h2>";
+    const title = `<h2>要不要先問你${explain("選「不用問我」，會從下一則訊息開始。改回「先問我」後，正在做的那一步不會自己停，要按對話裡的「停止」。")}</h2>`;
     if (!projects.length) {
-      section.innerHTML = title + '<p class="sp-desc">加入專案後，即可設定核准方式。</p>';
+      section.innerHTML = title + '<p class="sp-desc">先加入一個資料夾，就能在這裡設定。</p>';
       return;
     }
-    const disabled = saving ? " disabled" : "";
-    const options = projects.map(p => `<option class="no-i18n" value="${esc(p.id)}"${pid === p.id ? " selected" : ""}>${esc(p.name)} · ${esc(p.path)}</option>`).join("");
-    let controls = "";
-    if (!data) {
-      if (!error) controls = '<p role="status" class="sp-desc">讀取設定中…</p>';
-    } else if (!data.editable) {
-      controls = `<p class="sp-desc">${data.local ? "請從本機的 AgentRoom 管理專案權限。" : "SSH 專案不適用本機自動放行。各夥伴支援的核准方式列在下方。"}</p>`;
-    } else {
-      const option = (value, label, hint) => `<label class="policy-option">
-        <input type="radio" name="policyMode" value="${value}"${draft === value ? " checked" : ""}${disabled}>
-        <span><b>${label}</b><span class="sp-desc">${hint}</span></span></label>`;
-      controls = `<fieldset><legend>核准策略</legend><div class="policy-options">
-        ${option("manual", "人工核准（預設）", "CLI 要求核准時，由你決定是否允許。")}
-        ${option("auto", "自動放行", "自動允許下方支援的操作，並在對話留下紀錄。")}
-        </div></fieldset>
-        <p class="sp-desc">自動放行從下一則新需求開始。關閉後停止新增自動授權，已送達的授權無法追回。可在聊天室停止工作。</p>
-        <div class="sp-inline policy-actions">
-          <button type="button" id="policyCancel" class="sp-btn">取消</button>
-          <button type="button" id="policySave" class="sp-btn primary-soft">儲存設定</button>
-        </div>`;
+    const twins = (p) => projects.some((x) => x !== p && x.name === p.name);
+    const options = projects.map(p => `<option class="no-i18n" value="${esc(p.id)}"${pid === p.id ? " selected" : ""}>${esc(p.name)}${twins(p) ? ` · ${esc(tilde(p.path))}` : ""}</option>`).join("");
+    let body = "";
+    if (!data) body = error ? "" : '<p role="status" class="sp-desc">讀取設定中…</p>';
+    else if (!data.editable) body = `<p class="sp-desc">${data.local ? "這個設定要在打開 AgentRoom 的那台 Mac 上改。" : "這個資料夾在另一台電腦上，不能改成不用問。"}</p>`;
+    else {
+      body = `<div class="policy-options" role="radiogroup" aria-label="要不要先問你">` + CHOICES.map(([mode, name, about]) => `<label class="policy-option">
+        <input type="radio" name="policyMode" value="${mode}"${data.mode === mode ? " checked" : ""}${saving ? " disabled" : ""}>
+        <span><b>${name}</b><span class="sp-desc">${about}</span></span></label>`).join("") + "</div>";
+      const still = data.agents.filter((row) => row.operations.length);
+      body += `<details class="policy-more"><summary>哪些事還是會先問我</summary><ul>
+        <li>大家各做一版的時候</li>
+        <li>團隊協作時，成員提出的每一項請求</li>${still.map((row) => `<li><span class="no-i18n">${esc(row.name)}</span>：${STILL_ASKS[row.agent] || "少見的動作"}</li>`).join("")}</ul></details>`;
     }
+    const never = data?.agents.filter((row) => NEVER_ASKS.includes(row.mode)) || [];
+    if (never.length) body += `<p class="policy-never"><span class="no-i18n">${never.map((row) => esc(row.name)).join("、")}</span> 不會先問你，可能直接改檔案。</p>`;
     section.innerHTML = title + `<div class="sp-card">
-      <label for="policyProject">選擇專案</label>
-      <select id="policyProject" class="sp-select"${disabled}>${options}</select>
-      ${project ? `<div class="policy-location">${project.host === "host" ? "SSH" : "本機"} · <code>${esc(project.path)}</code></div>` : ""}
-      ${data && data.local ? `<div class="policy-current">目前設定 · <b>${data.mode === "auto" ? "自動放行" : "人工核准"}</b></div>` : ""}
-      ${controls}
+      <label for="policyProject">哪個資料夾</label>
+      <select id="policyProject" class="sp-select">${options}</select>
+      ${body}
       ${error ? `<div class="sp-warn" role="alert">${esc(error)} <button type="button" id="policyRetry" class="sp-btn">重新讀取</button></div>` : ""}
-      </div>` + (data ? `<div class="sp-card"><b>各 Agent 的核准範圍</b>
-      <p class="sp-desc">僅處理 CLI 提出的核准請求。多人改檔前仍分別詢問，合併由你決定。</p>
-      <ul class="policy-agents">${data.agents.map(agentRow).join("")}</ul></div>` : "");
+      </div>`;
     $("#policyProject").onchange = e => open(e.target.value);
     if (error) $("#policyRetry").onclick = refresh;
-    const button = $("#policySave");
-    if (!button) return;
-    function update() {
-      button.disabled = $("#policyCancel").disabled = saving || draft === data.mode || !project;
-    }
-    update();
     for (const radio of section.querySelectorAll("input")) {
-      radio.onchange = () => { draft = radio.value; update(); };
+      radio.onchange = async () => { await choose(radio.value); $(`#sp-policy input[value="${data?.mode}"]`)?.focus({focusVisible: false}); };
     }
-    $("#policyCancel").onclick = () => { draft = data.mode; render(); };
-    button.onclick = () => {
-      if (draft === "manual") return save();
-      dialog.querySelector("strong").textContent = project.name;
-      dialog.querySelector("code").textContent = project.path;
-      const agents = data.agents.filter(row => row.operations.length);
-      const recipients = $("#policyRecipients");
-      recipients.textContent = agents.map(row => row.id.startsWith("hermes:")
-        ? `${agentName(row)} (${row.id})` : agentName(row)).join("、");
-      recipients.parentElement.hidden = !agents.length;
-      $("#policyUnavailable").hidden = !!agents.length;
-      const revision = data.revision;
-      dialog.returnValue = "";
-      dialog.onclose = () => {
-        if (data?.revision === revision && dialog.returnValue === "enable") save();
-      };
-      dialog.showModal();
-    };
   }
-  return {open, close, refresh, sync, render};
+  return {open, close, refresh, sync, render, toggleMenu, closeMenu};
 })();

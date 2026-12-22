@@ -267,7 +267,7 @@ if "WAIT" in prompt:
         with self.assertRaises(urllib.error.HTTPError) as rejected:
             self.api(route + "send", body)
         self.assertEqual(rejected.exception.code, 409)
-        self.assertIn("核准方式已變更", json.load(rejected.exception)["error"])
+        self.assertIn("問你的方式變了", json.load(rejected.exception)["error"])
         self.assertEqual(self.api(route + "messages")["messages"], [])
         self.api(route + "send", dict(body, expected_approval="legacy_hermes"))
         self.assertEqual(self.wait_done(pid)["text"], "1")

@@ -4,6 +4,7 @@ Install the optional Python 'playwright' package in a test environment and Googl
 Chrome to include these cases in python3 -B -m unittest discover -s tests -v.
 """
 from pathlib import Path
+import re
 import sys
 import unittest
 from urllib.parse import parse_qs, urlsplit
@@ -133,10 +134,11 @@ class CustomManagementBrowser(ProjectService):
         text = page.locator("#input")
         expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
         page.locator('[data-a="claude"]').click()
-        expect(hint).to_contain_text("需要你同意时会先问你")
+        expect(hint.locator("strong, .ask")).to_have_text("会先问你")
         text.fill("@阿紫 check")
         expect(hint).to_contain_text("不会先问你")
-        expect(hint).to_contain_text("Hermes")
+        expect(hint).to_contain_text("阿紫")
+        expect(hint.locator(".explain")).to_have_attribute("data-tip", re.compile("Hermes"))
         text.fill("@claude @gemini compare")
         expect(hint).to_be_hidden()
         text.fill("@hermes keep this literal")
@@ -150,7 +152,7 @@ class CustomManagementBrowser(ProjectService):
         page.locator('[data-a="hermes"]').click()
         expect(hint).to_contain_text("不会先问你")
         page.locator('[data-a="codex"]').click()
-        expect(hint).to_contain_text("需要你同意时会先问你")
+        expect(hint.locator("strong, .ask")).to_have_text("会先问你")
 
     def test_approval_change_preserves_draft_before_legacy_execution(self):
         pid = setup_hermes(self)
@@ -159,7 +161,7 @@ class CustomManagementBrowser(ProjectService):
         expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
         page.locator('[data-a="hermes"]').click()
         hint = page.locator("#approvalHint")
-        expect(hint).to_contain_text("需要你同意時會先問你")
+        expect(hint.locator("strong, .ask")).to_have_text("會先問你")
         draft = page.locator("#input")
         draft.fill("HERMES_ENV_TEST")
         # The local gateway disappears before the client refreshes its catalog.
@@ -172,7 +174,7 @@ class CustomManagementBrowser(ProjectService):
         expect(draft).to_have_value("HERMES_ENV_TEST")
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
         draft.fill("@小紫 check")
-        expect(hint).to_contain_text("需要你同意時會先問你")
+        expect(hint.locator("strong, .ask")).to_have_text("會先問你")
         draft.fill("HERMES_ENV_TEST")
         expect(hint).to_contain_text("不會先問你")
         with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
@@ -192,10 +194,10 @@ class CustomManagementBrowser(ProjectService):
         hint, draft = page.locator("#approvalHint"), page.locator("#input")
         expect(hint).to_contain_text("不會先問你")
         draft.fill("@小紫 HERMES_ENV_TEST")
-        expect(hint).to_contain_text("需要你同意時會先問你")
+        expect(hint.locator("strong, .ask")).to_have_text("會先問你")
         self.api("agents/hermes/nickname", {"key": "instance:box", "nickname": "小藍"})
         page.evaluate('window.dispatchEvent(new Event("focus"))')
-        expect(hint).to_contain_text("收件對象已變更", timeout=20_000)
+        expect(hint).to_contain_text("收件的夥伴變了", timeout=20_000)
         draft.press("Enter")
         expect(draft).to_have_value("@小紫 HERMES_ENV_TEST")
         # Editing the body or trying again must not send the literal @name to legacy Hermes.
@@ -205,7 +207,7 @@ class CustomManagementBrowser(ProjectService):
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
         (self.project / "d3-mode").write_text("restricted")
         draft.fill("@小藍 HERMES_ENV_TEST")
-        expect(hint).to_contain_text("需要你同意時會先問你")
+        expect(hint.locator("strong, .ask")).to_have_text("會先問你")
         with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
             draft.press("Enter")
         self.assertEqual(sent.value.status, 200)
@@ -254,7 +256,7 @@ class CustomManagementBrowser(ProjectService):
         expect(page.locator("#approvalHint")).to_be_hidden()
         self.api("agents/hermes/nickname", {"key": key, "nickname": "小藍"})
         page.evaluate('window.dispatchEvent(new Event("focus"))')
-        expect(page.locator("#approvalHint")).to_contain_text("收件對象已變更", timeout=20_000)
+        expect(page.locator("#approvalHint")).to_contain_text("收件的夥伴變了", timeout=20_000)
         draft.press("Enter")
         expect(draft).to_have_value("@claude @小紫 check")
         draft.fill("@claude @小紫 check again")
@@ -302,7 +304,7 @@ class CustomManagementBrowser(ProjectService):
         restore.click()
         expect(draft).to_have_value("@小紫 original message")
         expect(page.locator("#pending .pend span")).to_have_text(["first.txt"])
-        expect(page.locator("#approvalHint")).to_contain_text("收件對象已變更")
+        expect(page.locator("#approvalHint")).to_contain_text("收件的夥伴變了")
         expect(restore).to_be_hidden()
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
 
@@ -345,7 +347,7 @@ class CustomManagementBrowser(ProjectService):
         expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
         page.locator('[data-a="hermes"]').click()
         hint, draft = page.locator("#approvalHint"), page.locator("#input")
-        expect(hint).to_contain_text("需要你同意時會先問你")
+        expect(hint.locator("strong, .ask")).to_have_text("會先問你")
         draft.fill("HERMES_ENV_TEST")
         del self.cfg["agents"]["hermes"]["native_gateway"]
         self.configure()
@@ -356,7 +358,7 @@ class CustomManagementBrowser(ProjectService):
         page.keyboard.down("Enter")
         page.keyboard.down("Enter")
         page.keyboard.up("Enter")
-        expect(page.locator("#toast")).to_contain_text("核准方式已變更")
+        expect(page.locator("#toast")).to_contain_text("問你的方式變了")
         expect(draft).to_have_value("HERMES_ENV_TEST")
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
         with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:

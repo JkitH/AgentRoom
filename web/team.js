@@ -70,7 +70,7 @@ const Teams = (() => {
       const canWrite = recipientApproval(k,key)?.interactive;
       return `<article class="tmember" data-id="${esc(k)}" data-key="${esc(key)}" style="--c:${color(k)}">
         <label class="tm-person"><input type="checkbox" name="joined"${check(selected)}>${face(k)}<b class="no-i18n">${esc(aname(k))}</b></label>
-        <div class="tm-flags">${[["pm","指揮",saved?.pm],["work","實作",saved?.work ?? true],["write","可改檔",write]].map(([f,l,on]) =>
+        <div class="tm-flags">${[["pm","指揮",saved?.pm],["work","實作",saved?.work ?? true],["write","可以改檔案",write]].map(([f,l,on]) =>
           `<label><input name="${f}" type="checkbox"${check(on)}${f==="write" && !canWrite ? " data-unavailable" : ""}>${l}</label>`).join("")}</div>
         <div class="tm-detail">
           <textarea rows="1" name="job" maxlength="2000" placeholder="你指定的工作（選填）" aria-label="${esc(aname(k))} 的工作">${esc(job)}</textarea>
@@ -81,7 +81,7 @@ const Teams = (() => {
           </div>
         </div></article>`;
     }).join("");
-    display("團隊設定", `<p class="tintro">勾選成員。沒有 PM 時依你的分工執行，未指定分工時由實作成員各自回答。可改檔僅限本次，直接作用於原專案。</p>
+    display("團隊設定", `<p class="tintro">沒有 PM 時，團隊會照你的分工做。沒分工就由每位實作成員各自回答。勾選「可以改檔案」只限這次任務，會直接改原檔。</p>
       ${unresolved.length ? `<label class="tunresolved"><input name="ignore" type="checkbox" required>
         <span>以下點名找不到可用成員，當成一般文字</span>
         <b class="no-i18n">${unresolved.map(x=>esc(raw.slice(x.at,x.end)||"@"+(x.word||""))).join("、")}</b></label>` : ""}
@@ -178,7 +178,7 @@ const Teams = (() => {
     return `<ol class="tjobs">${list.map(j=>`<li><b class="no-i18n">${name(t,j.actor)}</b>
       <span class="no-i18n">${esc(j.text)}${j.after?.length ?
         `<small>${I18N.t("等待完成")} · ${j.after.map(k=>name(t,k)).join("、")}</small>` : ""}</span>
-      <small>${t.members[j.actor]?.write && j.kind==="work"?"可改檔":"只看"}</small></li>`).join("")}</ol>`;
+      <small>${t.members[j.actor]?.write && j.kind==="work"?"可以改檔案":"只看"}</small></li>`).join("")}</ol>`;
   }
 
   function event(t,e) {
@@ -349,6 +349,7 @@ const Teams = (() => {
   return {set, current, update, edit, submit, show, available:()=>choices().length>=2,
     resetDraft(){draft=null;},
     members:()=>Object.keys(current()?.members || draft?.members || defaults.members || {}),
+    hasWriter:()=>Object.values(current()?.members || draft?.members || {}).some(m=>m.write),
     manager:k=>!!(current()?.members || draft?.members || defaults.members || {})[k]?.pm,
     card:id=>{const t=tasks.find(x=>x.id===id);return t?summary(t):"";}};
 })();
