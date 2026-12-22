@@ -1,0 +1,426 @@
+"""One message, several jobs: parsing, order, access and the real room on both computers."""
+import json
+import shutil
+import time
+import unittest
+import urllib.error
+
+from test_custom_agents import cli
+from test_project_locations import ROOT, ProjectService
+from test_remote_approvals import RemoteService
+
+try:
+    from playwright.sync_api import expect, sync_playwright
+except ModuleNotFoundError as exc:
+    if exc.name != "playwright":
+        raise
+    sync_playwright = None
+
+BROWSER = unittest.skipUnless(sync_playwright, "Browser tests require Python Playwright and Google Chrome")
+APPROVAL = {"claude": "interactive", "codex": "interactive", "gemini": "interactive", "hermes": "legacy_handoff"}
+
+
+def step(agent, text, readonly=False, **override):
+    return {"agent": agent, "text": text, "readonly": readonly,
+            "expected_recipient": "native" if agent == "hermes" else agent,
+            "expected_approval": "readonly" if readonly else APPROVAL.get(agent, "custom_cli"), **override}
+
+
+class Assigned(ProjectService):
+    def setUp(self):
+        super().setUp()
+        self.pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        self.base = f"projects/{self.pid}/"
+        self.api("agents/refresh?pid=" + self.pid, {})
+
+    def assign(self, *steps, text="@… all of it", context="", **body):
+        return self.api(self.base + "send", dict(text=text, context=context, steps=list(steps), **body))["message"]
+
+    def refused(self, *steps, code=409, **body):
+        with self.assertRaises(urllib.error.HTTPError) as exc:
+            self.assign(*steps, **body)
+        self.assertEqual(exc.exception.code, code)
+        self.assertEqual(self.api(self.base + "messages")["messages"], [])
+        return json.load(exc.exception)["error"]
+
+    def replies(self, msg):
+        self.wait_done(self.pid)
+        return [m for m in self.api(self.base + "messages")["messages"] if m.get("request_id") == msg["id"]]
+
+    def prompts(self, name="plain"):
+        """A custom companion that repeats what it was given."""
+        self.cfg["custom_agents"] = [cli(name, "text", "-c", "import sys; print(sys.stdin.read())")]
+        self.configure()
+
+    def test_steps_run_in_order_and_pass_results_on(self):
+        self.prompts()
+        (self.project / "release").touch()
+        msg = self.assign(step("claude", "SINGLE_EDIT_TEST find the path"), step("codex", "ANALYSIS_TEST look at it", True),
+                          step("plain", "put it together"), context="Background facts",
+                          text="Background facts @claude SINGLE_EDIT_TEST find the path @codex …")
+        self.assertEqual([s["name"] for s in msg["steps"]], ["Claude", "Codex", "Python plain"])
+        self.assertTrue(msg["text"].startswith("Background facts @claude"))
+        replies = self.replies(msg)
+        self.assertEqual([m["agent"] for m in replies], ["claude", "codex", "plain"])
+        self.assertEqual([m["step"]["index"] for m in replies], [0, 1, 2])
+        self.assertEqual([m["step"]["readonly"] for m in replies], [False, True, False])
+        self.assertFalse([m for m in replies if m.get("error") or m.get("limit_reached")], replies)
+        self.assertTrue((self.project / "single.txt").exists())
+        prompt = replies[-1]["text"]
+        for part in ("Background facts", "1. Claude：SINGLE_EDIT_TEST find the path", "【Claude 的結果】\n" + str(self.project),
+                     "【Codex 的結果】\nCodex started and finished", "【你的工作】\nput it together", "負責第 3 段"):
+            self.assertIn(part, prompt)
+
+    def test_the_same_companion_can_return_and_replies_never_dispatch(self):
+        self.prompts()
+        # RELAY_TEST makes the fixture answer "@Antigravity 請繼續", which would normally hand the work over.
+        msg = self.assign(step("claude", "RELAY_TEST"), step("codex", "check"), step("claude", "RELAY_TEST again"))
+        replies = self.replies(msg)
+        self.assertEqual([m["agent"] for m in replies], ["claude", "codex", "claude"])
+        self.assertTrue(replies[0]["text"].startswith("@Antigravity"))
+        self.assertFalse([m for m in replies if m.get("error") or m.get("limit_reached")], replies)
+
+    def test_failure_and_stop_leave_the_rest_undone(self):
+        self.cfg["custom_agents"] = [cli("broken", "text", "-c", "import sys; print('partial'); sys.exit(3)")]
+        self.configure()
+        msg = self.assign(step("broken", "try"), step("claude", "SINGLE_EDIT_TEST"))
+        reply, = self.replies(msg)
+        self.assertIn("3", reply["error"])
+        self.assertFalse((self.project / "single.txt").exists())
+        msg = self.assign(step("codex", "WAIT_FOR_STOP"), step("claude", "SINGLE_EDIT_TEST"))
+        time.sleep(.5)
+        self.api(self.base + "stop", {"request_id": msg["id"]})
+        reply, = self.replies(msg)
+        self.assertTrue(reply["stopped"])
+        self.assertFalse((self.project / "single.txt").exists())
+
+    def test_older_hermes_asks_before_taking_over(self):
+        msg = self.assign(step("claude", "find it"), step("hermes", "HANDOFF_LEGACY_TEST"), step("codex", "finish"))
+        for decision in ("deny", "allow_run"):
+            for _ in range(200):
+                cards = [a for r in self.api(self.base + "messages")["runs"] for a in r["approvals"] if a["status"] == "pending"]
+                if cards:
+                    break
+                time.sleep(.05)
+            card, = cards
+            self.assertEqual((card["operation_type"], card["phase"], card["handoff_from"]), ("legacy_handoff", "assigned", "Claude"))
+            self.assertFalse((self.project / "legacy-started").exists())
+            self.api(self.base + f"runs/{card['run_id']}/approvals/{card['approval_id']}", {"decision": decision})
+            replies = self.replies(msg)
+            if decision == "deny":
+                self.assertEqual([m["agent"] for m in replies], ["claude", "hermes"])
+                msg = self.assign(step("claude", "find it"), step("hermes", "HANDOFF_LEGACY_TEST"), step("codex", "finish"))
+        self.assertEqual([m["agent"] for m in replies], ["claude", "hermes", "codex"])
+
+    def test_nothing_starts_unless_every_step_matches_what_was_shown(self):
+        self.prompts()
+        fine = step("claude", "SINGLE_EDIT_TEST")
+        for bad in ([fine], [fine] * 9, [fine, step("codex", "  ")], [fine, step("codex", "x", "yes")], [fine, "codex"], "x",
+                    [fine, dict(step("codex", "x"), agent=None)], [fine, dict(step("codex", "x"), mention=["a"])]):
+            self.assertIn("分派", self.refused(*bad, code=400))
+        self.refused(fine, step("codex", "x"), code=400, agents=["claude", "codex"])
+        self.assertIn("不認識", self.refused(fine, step("nobody", "x")))
+        self.assertIn("收件對象", self.refused(fine, step("codex", "x", expected_recipient="claude")))
+        self.assertIn("核准方式", self.refused(fine, step("codex", "x", expected_approval="readonly")))
+        self.assertIn("核准方式", self.refused(fine, step("codex", "x", True, expected_approval="interactive")))
+        self.assertIn("SSH", self.refused(fine, step("codex", "x", expected_remote_revision="a" * 64)))
+        self.assertIn("暱稱", self.refused(fine, step("hermes", "x", mention="沒有這位")))
+        self.assertIn("只看", self.refused(fine, step("plain", "x", True)))
+        self.cfg["agents"]["codex"]["enabled"] = False
+        self.configure()
+        self.assertIn("關閉", self.refused(fine, step("codex", "x")))
+        self.assertFalse((self.project / "single.txt").exists())
+
+    def test_a_change_during_the_first_step_stops_before_the_next(self):
+        self.cfg["agents"]["hermes"]["nicknames"] = {"native": "小紫"}
+        self.cfg["custom_agents"] = [cli("slow", "text", "-c", "import pathlib, time\nwhile not pathlib.Path('go').exists(): time.sleep(.05)\nprint('done')")]
+        self.configure()
+        msg = self.assign(step("slow", "wait"), step("hermes", "HANDOFF_LEGACY_TEST", mention="小紫"))
+        self.assertEqual(msg["steps"][1]["name"], "小紫")
+        self.api("agents/hermes/nickname", {"key": "native", "nickname": "小藍"})
+        (self.project / "go").touch()
+        reply, = self.replies(msg)
+        self.assertIn("小紫 沒有接手", reply["error"])
+        self.assertFalse((self.project / "legacy-started").exists())
+
+
+class RemoteAssigned(RemoteService):
+    def setUp(self):
+        super().setUp()
+        shutil.copyfile(self.cli, self.peer)
+        catalog = self.api("agents?pid=" + self.pid)
+        self.group = catalog["group_revision"]
+        self.catalog = catalog["agents"]
+
+    def step(self, agent, text, readonly=False):
+        revision = self.group if readonly else self.catalog[agent]["approval"]["remote_revision"]
+        return step(agent, text, readonly, expected_approval="readonly" if readonly else "ssh_interactive",
+                    expected_remote_revision=revision)
+
+    def assign(self, *steps):
+        return self.api(self.base + "send", {"text": "all", "steps": list(steps)})["message"]
+
+    def test_reader_then_writer_ask_on_the_paired_computer(self):
+        (self.mini / "release").touch()
+        msg = self.assign(self.step("codex", "ANALYSIS_TEST look", True), self.step("claude", "SSH_APPROVAL_CHAIN put it together"),
+                          self.step("codex", "ANALYSIS_TEST check", True))
+        card, = self.cards()
+        self.assertEqual((card["agent"], card["remote_target"], card["phase"]), ("claude", self.target, "assigned"))
+        before = [m for m in self.api(self.base + "messages")["messages"] if m.get("request_id") == msg["id"]]
+        self.assertEqual([m["text"] for m in before], ["Codex started and finished"])
+        self.decide(card, "allow_once")
+        self.wait_done(self.pid)
+        replies = [m for m in self.api(self.base + "messages")["messages"] if m.get("request_id") == msg["id"]]
+        self.assertEqual([(m["agent"], m["step"]["readonly"]) for m in replies], [("codex", True), ("claude", False), ("codex", True)])
+        self.assertFalse([m for m in replies if m.get("error")], replies)
+        self.assertEqual(replies[1]["text"], str(self.mini))
+
+    def test_stale_pairing_is_refused_before_and_between_steps(self):
+        reader, writer = self.step("codex", "ANALYSIS_TEST look", True), self.step("claude", "SSH_APPROVAL_CHAIN")
+        for bad in (dict(writer, expected_remote_revision=None), dict(reader, expected_remote_revision="old")):
+            self.refused(self.base + "send", {"text": "all", "steps": [reader, bad]})
+        self.assertEqual(self.api(self.base + "messages")["messages"], [])
+        msg = self.assign(reader, writer)
+        for _ in range(200):
+            if any("started" in r["text"] for r in self.api(self.base + "messages")["runs"]):
+                break
+            time.sleep(.05)
+        self.cfg = json.loads((self.data / "config.json").read_text())
+        self.cfg["agents"]["claude"]["enabled"] = False
+        self.configure()
+        (self.mini / "release").touch()
+        self.wait_done(self.pid)
+        reply, = [m for m in self.api(self.base + "messages")["messages"] if m.get("request_id") == msg["id"]]
+        self.assertIn("Claude 沒有接手", reply["error"])
+
+
+@BROWSER
+class Parsing(unittest.TestCase):
+    """web/assign.js on its own. Names: claude, Claude, codex, hermes, gemini, Antigravity, 小紫, My Bot (custom)."""
+    @classmethod
+    def setUpClass(cls):
+        cls.pw = sync_playwright().start()
+        cls.addClassCleanup(cls.pw.stop)
+        browser = cls.pw.chromium.launch(channel="chrome")
+        cls.addClassCleanup(browser.close)
+        cls.page = browser.new_page()
+        cls.page.add_script_tag(content=(ROOT / "web" / "assign.js").read_text() + """
+            const names = [..."claude,Claude,codex,hermes,gemini,Antigravity,小紫".split(",").map(name => ({name})), {name: "My Bot", custom: true}];
+            window.split = (text, plain) => {
+              const r = Assign.split(text, names, new Set(plain));
+              return r && [r.context, r.steps.map(s => [s.name.name, s.text]), r.unknown.map(u => u.word)];
+            };
+            window.found = text => Assign.scan(text, names).map(x => x.name ? x.name.name : "?" + x.word);""")
+
+    def split(self, text, *plain):
+        return self.page.evaluate("([t, p]) => split(t, p)", [text, list(plain)])
+
+    def test_the_request_that_started_this(self):
+        text = "hermes 上有許多代理，他們都綁著各自的記憶obsidian\n請 @hermes 提供資料路徑 @antigravity 設計神經線路圖介面 @"
+        context, steps, unknown = self.split(text + "整合程式到面板")
+        self.assertEqual(context, "hermes 上有許多代理，他們都綁著各自的記憶obsidian")
+        self.assertEqual(steps[0], ["hermes", "提供資料路徑"])
+        self.assertEqual(unknown, ["整合程式到面板"])
+        self.assertEqual(self.split(text + "claude 整合程式到面板")[1:],
+                         [[["hermes", "提供資料路徑"], ["Antigravity", "設計神經線路圖介面"], ["claude", "整合程式到面板"]], []])
+
+    def test_spacing_case_and_repeats(self):
+        for text, steps in {
+            "請@HERMES提供路徑，再請@Antigravity設計，最後 @小紫整合": [["hermes", "提供路徑"], ["Antigravity", "設計"], ["小紫", "整合"]],
+            "＠claude：看 ＠codex，寫": [["claude", "看"], ["codex", "寫"]],
+            "@claude look, then @codex write, and @claude check.": [["claude", "look"], ["codex", "write"], ["claude", "check."]],
+            "@claude 和 @codex 一起看 @hermes 寫": [["claude", "一起看"], ["codex", "一起看"], ["hermes", "寫"]],
+            "看一下 @claude @hermes": [["claude", "看一下"], ["hermes", "看一下"]],
+            "@my bot do it @claude check": [["My Bot", "do it"], ["claude", "check"]],
+            "@claude 看 @codex": [["claude", "看"], ["codex", ""]],
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.split(text)[1], steps)
+
+    def test_messages_that_are_not_split(self):
+        for text in ("", "hello", "@claude 做這個", "請 @claude 做這個", "@claude @codex 一起看", "@claude, @codex：一起看"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.split(text))
+
+    def test_an_at_sign_that_is_not_a_name(self):
+        for text, found in {
+            "mail a@claude.com or git@codex:x": [], "`@claude` ```\n@codex\n``` @hermes": ["hermes"], "```\n@claude": [],
+            "https://x.com/@claude \\@codex": [], "@types/node @claude's": [], "@claude.md": [],
+            "@claude-code": ["?claude-code"], "@claudette": ["?claudette"], "@ @media": ["?", "?media"],
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.page.evaluate("found", text), found)
+        self.assertEqual(self.split("@claude 改 @media 規則 @codex 看")[2], ["media"])
+        self.assertEqual(self.split("@claude 改 @media 規則 @codex 看", "media")[1:],
+                         [[["claude", "改 @media 規則"], ["codex", "看"]], []])
+
+
+@BROWSER
+class AssignBrowser(ProjectService):
+    def setUp(self):
+        super().setUp()
+        self.cfg["agents"]["hermes"]["nicknames"] = {"native": "小紫"}
+        self.cfg["custom_agents"] = [cli("plain", "text", "-c", "import sys; print(sys.stdin.read())")]
+        self.configure()
+        (self.project / "release").touch()
+        self.pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        self.api("agents/refresh?pid=" + self.pid, {})
+        self.pw = sync_playwright().start()
+        self.addCleanup(self.pw.stop)
+        browser = self.pw.chromium.launch(channel="chrome")
+        self.addCleanup(browser.close)
+        self.page = browser.new_page(viewport={"width": 1180, "height": 800})
+        self.errors = []
+        self.page.on("pageerror", lambda e: self.errors.append(str(e)))
+        self.open()
+
+    def open(self, lang="zh-TW"):
+        self.page.goto(self.url + "/?lang=" + lang)
+        expect(self.page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        self.page.locator('[data-a="claude"]').click()
+        self.draft = self.page.locator("#input")
+        self.plan = self.page.locator("#plan")
+        self.go = self.page.locator("#sendBtn")
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def look_together(self):
+        self.page.locator("#modeBtn").click()
+        self.page.locator(".pair-toggle").click()
+
+    def test_plan_is_shown_before_sending_and_read_only_by_default_in_group_mode(self):
+        page, plan = self.page, self.plan
+        self.look_together()
+        self.draft.fill("ANALYSIS_TEST 大家的背景\n請 @小紫 提供資料路徑 @antigravity 設計介面 @整合程式到面板")
+        rows = plan.locator("li")
+        expect(rows).to_have_count(2)
+        expect(plan.locator(".shared")).to_contain_text("ANALYSIS_TEST 大家的背景")
+        expect(rows.nth(0)).to_contain_text("提供資料路徑")
+        expect(plan.locator("[aria-pressed=true]")).to_have_text(["只看", "只看"])
+        expect(plan.locator(".lost")).to_contain_text("@整合程式到面板")
+        expect(self.go).to_be_disabled()
+        self.draft.press("Enter")
+        expect(page.locator("#toast")).to_contain_text("對不到夥伴")
+        self.assertEqual(self.api(f"projects/{self.pid}/messages")["messages"], [])
+        plan.get_by_role("button", name="交給 Claude").click()
+        expect(rows).to_have_count(3)
+        expect(rows.nth(2)).to_contain_text("整合程式到面板")
+        expect(plan.locator(".lost")).to_have_count(0)
+        rows.nth(2).get_by_role("button", name="可改檔").click()
+        expect(rows.nth(2)).to_contain_text("需要你同意時會先問你")
+        expect(rows.nth(2).get_by_role("button", name="可改檔")).to_be_focused()
+        with page.expect_response(f"{self.url}/api/projects/{self.pid}/send") as sent:
+            self.go.click()
+        self.assertEqual(sent.value.status, 200)
+        body = sent.value.request.post_data_json
+        self.assertEqual([(s["agent"], s.get("mention"), s["readonly"]) for s in body["steps"]],
+                         [("hermes", "小紫", True), ("gemini", None, True), ("claude", None, False)])
+        self.wait_done(self.pid)
+        expect(page.locator(".m.agent .part")).to_have_count(3, timeout=10_000)
+        expect(page.locator(".part").nth(2)).to_contain_text("第 3 段，共 3 段")
+        expect(page.locator(".m.user .to")).to_have_text("依序分派：小紫 → Antigravity → Claude")
+        expect(page.locator(".skipped, .err-box")).to_have_count(0)
+        expect(plan).to_be_hidden()
+
+    def test_name_menu_with_keyboard_and_on_a_phone(self):
+        page, menu = self.page, self.page.locator("#slashMenu")
+        self.draft.press_sequentially("請@")
+        expect(menu.locator("[role=option]")).to_have_count(5)
+        self.draft.press_sequentially("an")
+        expect(menu.locator("[role=option] b")).to_have_text(["@Antigravity"])
+        self.draft.press("Enter")
+        expect(self.draft).to_have_value("請@Antigravity ")
+        self.draft.press_sequentially("畫圖 @herm")
+        expect(menu.locator("[role=option] b")).to_have_text(["@小紫"])
+        self.draft.press("Tab")
+        expect(self.draft).to_have_value("請@Antigravity 畫圖 @小紫 ")
+        self.draft.press_sequentially("寫檔 @")
+        self.draft.press("ArrowDown")
+        expect(menu.locator("[aria-selected=true]")).to_contain_text("@小紫")
+        self.draft.press("Escape")
+        expect(menu).to_be_hidden()
+        page.set_viewport_size({"width": 390, "height": 844})
+        self.draft.fill("")
+        self.draft.press_sequentially("@co")
+        menu.locator("[role=option]").click()
+        expect(self.draft).to_have_value("@Codex ")
+        self.draft.press_sequentially("先看 ")
+        page.locator('[data-a="gemini"]').click()  # a plan needs two names, so this still just picks one
+        self.draft.press_sequentially("@claude 再寫 ")
+        expect(self.plan.locator("li")).to_have_count(2)
+        page.locator('[data-a="gemini"]').click()
+        expect(self.draft).to_have_value("@Codex 先看 @claude 再寫 @Antigravity ")
+        expect(self.plan).to_contain_text("還沒寫要做什麼")
+        expect(self.go).to_be_disabled()
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        self.assertGreaterEqual(self.plan.locator(".access button").first.bounding_box()["height"], 44)
+
+    def test_ordinary_messages_keep_working_and_a_plan_can_be_refused(self):
+        self.draft.fill("@codex hello")
+        expect(self.plan).to_be_hidden()
+        self.draft.fill("@claude @gemini compare")
+        expect(self.plan).to_be_hidden()
+        self.draft.fill("寄到 me@codex.com，看 `@codex @hermes`")
+        expect(self.plan).to_be_hidden()
+        self.draft.fill("請 @codex 看這裡")
+        expect(self.plan).to_contain_text("這句話會交給 Codex。")
+        self.draft.fill("@沒有這位 看這裡")
+        expect(self.plan).to_contain_text("沒有夥伴叫「沒有這位」，整句會交給 Claude。")
+        text = "比較 @codex 說的 @hermes 說的"
+        self.draft.fill(text)
+        expect(self.plan.locator("li")).to_have_count(2)
+        self.plan.get_by_role("button", name="不要分派").click()
+        expect(self.plan).to_be_hidden()
+        with self.page.expect_response(f"{self.url}/api/projects/{self.pid}/send") as sent:
+            self.draft.press("Enter")
+        self.assertEqual((sent.value.request.post_data_json["agent"], sent.value.request.post_data_json["text"]), ("claude", text))
+        self.wait_done(self.pid)
+        self.draft.fill("@plain one @claude two")
+        expect(self.plan.locator("li").first).to_contain_text("不會先問你")
+        self.plan.locator("li").first.get_by_role("button", name="只看").click()
+        expect(self.plan).to_contain_text("自己加的夥伴不能限制為只看")
+
+    def test_renamed_companion_never_changes_who_gets_a_step(self):
+        for text in ("@claude 看 @小紫 寫", "請 @小紫 寫"):
+            with self.subTest(text=text):
+                self.draft.fill(text)
+                expect(self.plan).to_be_visible()
+                self.api("agents/hermes/nickname", {"key": "native", "nickname": "小藍"})
+                self.page.evaluate('window.dispatchEvent(new Event("focus"))')
+                hint = self.page.locator("#approvalHint")
+                expect(hint).to_contain_text("收件對象已變更", timeout=20_000)
+                for draft in (text, text + "，快"):
+                    self.draft.fill(draft)
+                    self.draft.press("Enter")
+                    expect(self.draft).to_have_value(draft)
+                self.assertEqual(self.api(f"projects/{self.pid}/messages")["messages"], [])
+                self.draft.fill(text.replace("小紫", "小藍"))
+                expect(hint).not_to_contain_text("收件對象已變更")
+                self.draft.fill("")
+                self.api("agents/hermes/nickname", {"key": "native", "nickname": "小紫"})
+                self.page.evaluate('window.dispatchEvent(new Event("focus"))')
+                expect(self.page.locator('[data-a="hermes"]')).to_contain_text("小紫", timeout=20_000)
+
+    def test_steps_that_never_started_are_named(self):
+        self.draft.fill("@codex WAIT_FOR_STOP @claude 寫")
+        self.draft.press("Enter")
+        expect(self.go).to_have_attribute("title", "停止這次分派", timeout=10_000)
+        self.go.click()
+        expect(self.page.locator(".skipped")).to_have_text("沒有執行：Claude（寫）", timeout=20_000)
+        self.page.reload()
+        expect(self.page.locator(".skipped")).to_have_text("沒有執行：Claude（寫）", timeout=20_000)
+
+    def test_english(self):
+        self.open("en")
+        self.look_together()
+        self.draft.fill("@小紫 找路徑 @codex write it @nobody x")
+        expect(self.plan).to_contain_text("They work in order.")
+        expect(self.plan.locator("[aria-pressed=true]")).to_have_text(["Read only", "Read only"])
+        labels = self.plan.evaluate("""el => { const c = el.cloneNode(true);
+            c.querySelectorAll(".no-i18n").forEach(n => n.remove()); return c.textContent; }""")
+        self.assertNotRegex(labels, "[\u3400-\u9fff]")
+
+
+if __name__ == "__main__":
+    unittest.main()

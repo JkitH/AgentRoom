@@ -72,7 +72,7 @@ $$("[data-face]").forEach(draw);
 
 /* hop on hover, eyes follow the pointer */
 document.addEventListener("pointerover", (e) => {
-  const t = e.pointerType !== "touch" && e.target.closest?.(".mate, .pal, .peek .face, .seat .face, .logo, .mini, #apFace");
+  const t = e.pointerType !== "touch" && e.target.closest?.(".mate, .pal, .peek .face, .seat .face, .task .face, .logo, .mini, #apFace");
   if (t && !t.contains(e.relatedTarget)) cheer(t.matches(".face, .mini") ? t : t.querySelector(".face") || t);
 });
 let gaze = 0;
@@ -98,6 +98,7 @@ const WORDS = {
     ask: { claude: "請 Codex 修好壞掉的測試，修完幫我看 diff。", hermes: "整理這週的 issue，挑出最急的三個。",
       gemini: "看一下首頁在手機上哪裡跑版。", codex: "跑一次測試，把失敗的那個修好。" },
     working: "回覆中…", done: "回覆好了", picked: "換成",
+    task: { wait: "等前一位做完", run: "進行中…", done: "做完了", pass: "做完了，結果交給下一位" },
     look: { claude: "問題在 session 過期時沒有處理。", codex: "測試沒有固定時間，午夜前後才會壞。", gemini: "我會先檢查 middleware 的順序。", hermes: "上週也壞過一次，原因一樣。" },
     lookNote: "每則回覆各自串流、各有停止鍵，重新整理也接得回來。",
     makeNote: "每位在自己的 Git worktree，從同一個 commit 開始。看完差異選一版合併，其他的收進可復原的備份。",
@@ -108,6 +109,7 @@ const WORDS = {
     ask: { claude: "Ask Codex to fix the failing test, then review the diff.", hermes: "Sort this week's issues and pick the three most urgent.",
       gemini: "Find where the home page breaks on mobile.", codex: "Run the tests and fix the one that fails." },
     working: "Replying…", done: "Reply ready", picked: "Now talking to",
+    task: { wait: "Waiting for the one before", run: "Working…", done: "Done", pass: "Done. Result handed on" },
     look: { claude: "Expired sessions aren't handled.", codex: "The test doesn't pin the clock, so it fails near midnight.", gemini: "I'd check the middleware order first.", hermes: "This broke last week for the same reason." },
     lookNote: "Each reply streams on its own, has its own Stop button, and reconnects after a refresh.",
     makeNote: "Each starts in its own Git worktree at the same commit. Review the changes, merge one, and set the rest aside with a recoverable backup.",
@@ -131,7 +133,7 @@ function setLang(l, hop) {
   $("#lang").textContent = W().lang;
   $("#lang").setAttribute("aria-label", W().langLabel);
   $("#readme").href = "https://github.com/JkitH/AgentRoom/blob/main/" + W().readme;
-  typeAsk(); roomText(); verdictText();
+  typeAsk(); taskText(); roomText(); verdictText();
   try { localStorage.setItem("agentroom-lang", l); } catch {}
   if (hop) $$(".mate .face, .peek .face").forEach((f, i) => setTimeout(() => cheer(f), i * 60));
   window.ScrollTrigger?.refresh();
@@ -184,6 +186,32 @@ $(".motes").innerHTML = Array.from({ length: 22 }, (_, i) => {
   const k = Object.values(FACES)[i % 10].color, s = 4 + (i * 7) % 7;
   return `<i style="left:${(i * 37) % 100}%;top:${(i * 53) % 90 + 4}%;--s:${s}px;--k:${k};--t:${6 + i % 5}s;--w:${-i * .7}s;--dx:${(i % 2 ? 1 : -1) * (8 + i % 12)}px"></i>`;
 }).join("");
+
+/* ------------------------------------------------------------ assign: set the access, press send, they go in order */
+const tasks = $$(".task");
+function taskText() {
+  for (const t of tasks) $("small", t).textContent = W().task[t.dataset.now] || "";
+}
+function taskNow(at) {
+  tasks.forEach((t, i) => {
+    t.dataset.now = i < at ? (i < tasks.length - 1 ? "pass" : "done") : i === at ? "run" : "wait";
+    const f = $(".face", t);
+    if (i === at) mood(f, "busy"); else if (i === at - 1) moodFor(f, "happy", 1500); else if (i > at) mood(f, "ok");
+  });
+  taskText();
+}
+$$(".access button").forEach((b) => b.addEventListener("click", () =>
+  $$("button", b.parentNode).forEach((x) => x.setAttribute("aria-pressed", x === b))));
+$("#assignSend").addEventListener("click", (e) => {
+  const send = e.currentTarget, locked = [send, ...$$(".access button")];
+  locked.forEach((b) => { b.disabled = true; });
+  let at = 0; taskNow(0);
+  const t = setInterval(() => {
+    taskNow(++at);
+    if (at < tasks.length) return;
+    clearInterval(t); locked.forEach((b) => { b.disabled = false; });
+  }, 1900);
+});
 
 /* ------------------------------------------------------------ modes */
 let mode = "look", roomTimer = [];
@@ -291,6 +319,8 @@ if (window.gsap && window.ScrollTrigger) {
     $$(".sec .big .mask > span").forEach((el) => gsap.from(el, { yPercent: 110, duration: .9, ease: "power3.out", scrollTrigger: { trigger: el, start: "top 88%", once: true } }));
     $$(".sec .kick, .sec .lead").forEach((el) => gsap.from(el, { y: 20, opacity: 0, duration: .8, ease: "power3.out", scrollTrigger: { trigger: el, start: "top 90%", once: true } }));
 
+    /* assign: the plan fills in, one job at a time */
+    gsap.from(".task", { x: -28, opacity: 0, duration: .7, stagger: .14, ease: "power3.out", scrollTrigger: { trigger: "#tasks", start: "top 80%", once: true } });
     /* modes: the four walk in, then start talking */
     gsap.from(".seat", { y: 60, opacity: 0, duration: .8, ease: "back.out(1.4)", stagger: .08,
       scrollTrigger: { trigger: "#room", start: "top 80%", once: true, onEnter: () => setTimeout(() => roomText(true), 500) } });

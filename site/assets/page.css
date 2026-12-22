@@ -134,6 +134,28 @@ section { position: relative; }
 .baton.back { background: var(--codex); box-shadow: 0 14px 30px -10px color-mix(in srgb, var(--codex) 70%, transparent); }
 .baton.back .m { opacity: .7; }
 
+/* ------------------------------------------------ assign */
+.tasks { margin-top: 36px; border-radius: 24px; background: var(--paper); box-shadow: inset 0 0 0 1.5px var(--line-2), 0 30px 70px -24px rgba(0,0,0,.7); }
+.tasks .shared { padding: 20px 26px 4px; color: var(--ink-3); font-size: 15px; }
+:lang(en) .tasks .shared span + span { margin-left: .3em; }
+.tasks ol { padding: 0 26px; }
+.task { display: grid; grid-template-columns: 68px minmax(0, 1fr) auto; gap: 18px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.task .job { font-size: clamp(16px, 1.5vw, 19px); line-height: 1.5; }
+.task .job b { margin-right: .35em; font-family: var(--round); font-weight: 800; color: var(--k); }
+.task small { display: block; min-height: 1.6em; font-size: 14px; color: var(--ink-3); }
+@media (min-width: 521px) { .task small:empty { min-height: 0; } }
+.access { display: flex; padding: 3px; border-radius: 999px; background: var(--deep); }
+.access button { min-height: 44px; padding: 0 16px; border-radius: 999px; font: 700 14.5px/1 var(--round); color: var(--ink-3); transition: background .25s, color .25s; }
+.access button:hover { color: var(--ink); }
+.access button[aria-pressed="true"] { background: var(--ink); color: var(--wall); }
+.tasks .line { display: flex; align-items: flex-end; gap: 18px; padding: 20px 20px 20px 26px; }
+.tasks .line p { flex: 1; min-width: 0; font-size: clamp(16px, 1.5vw, 19px); text-wrap: pretty; }
+.at { white-space: nowrap; font-weight: 700; }
+.at.hermes { color: var(--hermes); } .at.gemini { color: var(--gemini); } .at.claude { color: var(--claude); }
+.tasks .send { flex: none; }
+.tasks .send:disabled { opacity: .4; cursor: default; transform: none; }
+.assign .facts { margin-top: 34px; grid-template-columns: repeat(3, 1fr); gap: 20px clamp(24px, 4vw, 56px); }
+
 /* ------------------------------------------------ modes */
 .modes .wrap { text-align: center; }
 .modes .lead { margin-inline: auto; }
@@ -257,7 +279,7 @@ footer .r { margin-left: auto; display: flex; gap: 20px; }
   .baton { font-size: 12.5px; padding: 8px 10px; }
   .cast { grid-template-columns: repeat(5, minmax(0, 1fr)); row-gap: 8px; }
   .pal span { font-size: 11px; letter-spacing: -.01em; }
-  .places { grid-template-columns: 1fr; gap: 18px; }
+  .places, .assign .facts { grid-template-columns: 1fr; gap: 18px; }
   .trail { grid-template-columns: 1fr; gap: 30px; }
   .trail::before { left: 22px; right: auto; top: 0; bottom: 0; width: 2px; height: auto; transform-origin: 50% 0; transform: scaleY(var(--draw, 1)); }
   .trail li { padding-left: 66px; }
@@ -274,6 +296,11 @@ footer .r { margin-left: auto; display: flex; gap: 20px; }
   .tabs { gap: 0; padding: 10px 8px 0; }
   .tab { padding: 0 9px; font-size: 13px; gap: 6px; }
   .type { padding: 12px 16px 4px; }
+  .tasks .shared { padding: 18px 18px 4px; }
+  .tasks ol { padding: 0 18px; }
+  .task { grid-template-columns: 52px minmax(0, 1fr); gap: 4px 14px; }
+  .task .access { grid-column: 2; justify-self: start; }
+  .tasks .line { padding: 16px 14px 16px 18px; gap: 12px; }
   .room-row { grid-template-columns: repeat(2, 1fr); row-gap: 18px; }
   .tree { display: none; }
   .seat .say { min-height: 96px; }

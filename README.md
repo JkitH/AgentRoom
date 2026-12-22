@@ -40,11 +40,21 @@ Use the **One agent** menu above the message box. Each project has one active re
 
 | Mode | What happens |
 | --- | --- |
-| **One agent** | Pick an agent or start with `@nickname`. Switch agents on the next message to continue in the same chat. |
+| **One agent** | Pick an agent or start with `@nickname`. Put several names in one message to give each agent its own job. Switch agents on the next message to continue in the same chat. |
 | **Read only** | Ask two to four built-in agents the same question. Replies stream independently. Stop one reply or refresh the page without losing the others. |
 | **Separate copies** | Give two to four built-in agents the same task. Each works from the same commit in its own Git worktree. Review each diff before merging. |
 
 You can paste screenshots, attach files, type `/` to use installed skills, or open **Preview** beside the chat.
+
+### Give several agents a job in one message
+
+Write `@` and a name before each job. Type `@` to choose from the menu.
+
+> Checkout keeps failing on phones. @hermes collect the reports @antigravity design a simpler flow @claude update the code
+
+Before you send, AgentRoom lists each agent’s job and lets you choose **Read only** or **Can edit** for each built-in agent. In the group modes, everyone starts as **Read only**. The text before the first name goes to everyone.
+
+Agents work in order and each one gets the previous result. If one fails, returns nothing or is stopped, the remaining jobs don’t start. Your approval settings still apply. If a name doesn’t match an agent, pick one or keep it as text before sending. To send the same question to everyone, put all the names first, such as `@claude @antigravity review this plan`.
 
 ### Ask Claude to delegate to Codex
 

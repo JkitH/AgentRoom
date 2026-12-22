@@ -21,6 +21,7 @@
     <a class="logo" href="#top" aria-label="AgentRoom"><span class="face" data-face="claude" data-state="ok"></span>AgentRoom</a>
     <nav class="links" aria-label="Sections">
       <a href="#relay" data-en="Relay">接力</a>
+      <a href="#assign" data-en="Assign">分派</a>
       <a href="#modes" data-en="Together">一起做</a>
       <a href="#approve" data-en="Approvals">核准</a>
       <a href="#start" data-en="Get started">開始</a>
@@ -93,6 +94,56 @@
         <div class="bub rev" id="bRev"><small>Claude</small><span data-en="The fix targets the cause of the failure. Good to merge.">這個修正對準了失敗的原因，可以合併。</span></div>
       </div>
     </div>
+  </div>
+</section>
+
+<!-- ============================================ assign: one message, a job for each -->
+<section class="assign sec" id="assign" aria-labelledby="as-h">
+  <div class="wrap">
+    <p class="kick" data-en="Assign">分派</p>
+    <h2 class="big" id="as-h" style="margin-top:12px"><span class="mask"><span data-en="One message. A job for each.">一句話，分給好幾位</span></span></h2>
+    <p class="lead" data-en="Put @ and a name before each job. You see who does what before you send.">在每件事前面寫上 @ 和名字。送出前，誰做什麼一眼看完。</p>
+    <div class="tasks" id="tasks">
+      <p class="shared"><span data-en="Shared with everyone:">大家都會看到：</span><span data-en="People keep getting stuck at checkout.">最近很多人卡在結帳頁。</span></p>
+      <ol>
+        <li class="task" data-agent="hermes" style="--k:var(--hermes)">
+          <span class="face" data-face="hermes"></span>
+          <p class="job"><b>Hermes</b> <span data-en="collect the reports">整理大家回報的問題</span><small aria-live="polite"></small></p>
+          <div class="access" role="group" aria-label="Hermes">
+            <button type="button" data-w="look" aria-pressed="true" data-en="Read only">只看</button>
+            <button type="button" data-w="edit" aria-pressed="false" data-en="Can edit">可改檔</button>
+          </div>
+        </li>
+        <li class="task" data-agent="gemini" style="--k:var(--gemini)">
+          <span class="face" data-face="gemini"></span>
+          <p class="job"><b>Antigravity</b> <span data-en="design a simpler flow">設計更簡單的流程</span><small aria-live="polite"></small></p>
+          <div class="access" role="group" aria-label="Antigravity">
+            <button type="button" data-w="look" aria-pressed="true" data-en="Read only">只看</button>
+            <button type="button" data-w="edit" aria-pressed="false" data-en="Can edit">可改檔</button>
+          </div>
+        </li>
+        <li class="task" data-agent="claude" style="--k:var(--claude)">
+          <span class="face" data-face="claude"></span>
+          <p class="job"><b>Claude</b> <span data-en="update the code">把程式改好</span><small aria-live="polite"></small></p>
+          <div class="access" role="group" aria-label="Claude">
+            <button type="button" data-w="look" aria-pressed="false" data-en="Read only">只看</button>
+            <button type="button" data-w="edit" aria-pressed="true" data-en="Can edit">可改檔</button>
+          </div>
+        </li>
+      </ol>
+      <div class="line">
+        <p data-en="People keep getting stuck at checkout. <b class='at hermes'>@hermes</b> collect the reports <b class='at gemini'>@antigravity</b> design a simpler flow <b class='at claude'>@claude</b> update the code">最近很多人卡在結帳頁。<b class="at hermes">@hermes</b> 整理大家回報的問題 <b class="at gemini">@antigravity</b> 設計更簡單的流程 <b class="at claude">@claude</b> 把程式改好</p>
+        <button class="send" type="button" id="assignSend" aria-label="送出示範" data-en-label="Send the demo"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5"/></svg></button>
+      </div>
+    </div>
+    <ul class="facts">
+      <li style="--k:var(--hermes)" data-en="<b>In order.</b> Each agent gets the result before it. If one fails or you press stop, the rest don't start.">
+        <b>依序進行。</b>做完的結果會交給下一位。有一位出錯，或你按停止，後面的就不會開始。</li>
+      <li style="--k:var(--gemini)" data-en="<b>You set the access.</b> Choose Read only or Can edit for each built-in agent. Your approval settings still apply.">
+        <b>權限由你選。</b>每位內建夥伴都能設成只看或可改檔，原本的核准設定照樣有效。</li>
+      <li style="--k:var(--claude)" data-en="<b>No wrong guesses.</b> If a name doesn't match anyone, the message waits until you pick someone or keep it as text.">
+        <b>不會亂猜。</b>名字對不上任何夥伴時，會先問你要交給誰，還是當成一般文字。</li>
+    </ul>
   </div>
 </section>
 
