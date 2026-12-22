@@ -272,6 +272,9 @@ class ProjectService(unittest.TestCase):
         shutil.copy2(ROOT / "tests" / "codex_peer.py", self.root / "codex_peer.py")
         shutil.copy2(ROOT / "tests" / "acp_peer.py", self.root / "acp_peer.py")
         self.cli.chmod(0o700)
+        # Its Hermes runs its own tools, and has no TUI gateway.
+        (self.root / "python").write_text('#!/bin/sh\ncase "$*" in *hermes_cli.gateway_chat*) exit 0;; esac\nexit 1\n')
+        (self.root / "python").chmod(0o700)
         self.ssh = self.root / "ssh"
         self.ssh.write_text("#!/bin/sh\nexit 42\n")
         self.ssh.chmod(0o700)
@@ -1404,7 +1407,7 @@ os.execv("/bin/sh", ["/bin/sh", "-c", forced])
         digest = hashlib.sha256()
         for name in pairing.GATE_FILES:
             digest.update(name.encode() + b"\0" + (ROOT / name).read_bytes() + b"\0")
-        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (1, "61fc16cc4d6e33ba"))
+        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (2, "5693e9e1d86d8327"))
 
 
 if __name__ == "__main__":

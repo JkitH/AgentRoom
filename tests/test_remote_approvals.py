@@ -164,6 +164,28 @@ class RemoteHermes(RemoteService):
         self.mode.write_text(mode)
         self.api(self.base + "send", self.send)
 
+    def test_hermes_outside_the_sandbox_is_only_offered_per_item_approval(self):
+        catalog = self.api("agents/refresh?pid=" + self.pid, {})
+        self.assertIn("hermes", catalog["operations"]["analysis"])
+        body = {"agents": ["claude", "hermes"], "text": "ANALYSIS_TEST",
+                "expected_remote_revision": catalog["group_revision"]}
+        # Hermes was updated after the last status check. The gate itself must refuse.
+        (self.mini.parent / "hermes-shared-gateway").touch()
+        self.api(self.base + "send", body)
+        self.wait_done(self.pid)
+        reply = next(m for m in self.api(self.base + "messages")["messages"] if m.get("agent") == "hermes")
+        self.assertTrue(reply.get("error"), reply)
+        catalog = self.api("agents/refresh?pid=" + self.pid, {})
+        for operation, agents in catalog["operations"].items():
+            self.assertNotIn("hermes", agents, operation)
+        error = self.refused(self.base + "send", dict(body, expected_remote_revision=catalog["group_revision"]))
+        self.assertIn("無法限制它改動哪些檔案", error)
+        self.assertNotIn("重新配對", error)
+        self.send = self.destination()
+        self.start_hermes("one")
+        self.decide(self.cards()[0], "deny")
+        self.wait_done(self.pid)
+
     def test_run_grant_respects_gateway_choices_and_resume(self):
         self.start_hermes("scope")
         card, = self.cards()

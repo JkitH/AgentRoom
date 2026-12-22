@@ -36,22 +36,26 @@ def hermes_command(binary, env, *, probe):
     """Only use the host installation's interpreter and the gate's own adapter."""
     if not hermes_stdio or not os.access(binary, os.X_OK):
         return None
-    source = Path(hermes_approval_scope.__file__).read_text(encoding="utf-8")
-    for python in hermes_approval_scope.native_pythons(binary):
-        if not python.is_file() or not os.access(python, os.X_OK):
-            continue
-        argv = [str(python), "-I", "-B", "-c", source]
-        if not probe:
+    runtime = hermes_approval_scope.interpreter(binary, env)
+    if not runtime:
+        return None
+    argv = hermes_approval_scope.command(runtime, Path(hermes_approval_scope.__file__).read_text(encoding="utf-8"))
+    if not probe:
+        return argv + ["--require-approval"]
+    try:
+        result = subprocess.run(argv + ["--probe"], env=env, cwd=env["HOME"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12)
+        if result.returncode == 0 and result.stdout.strip() == b"agentroom-approvals-v1":
             return argv + ["--require-approval"]
-        try:
-            result = subprocess.run(argv + ["--probe"], env=env, cwd=env["HOME"], stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12)
-            if result.returncode == 0 and result.stdout.strip() == b"agentroom-approvals-v1":
-                return argv + ["--require-approval"]
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        break  # launch and probe must resolve the same interpreter
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     return None
+
+
+def hermes_confined(binary, env):
+    """Whether a sandbox around the Hermes command also covers the files it changes."""
+    return bool(hermes_stdio) and hermes_approval_scope.runs_in_process(
+        hermes_approval_scope.interpreter(binary, env), env)
 
 
 @dataclass

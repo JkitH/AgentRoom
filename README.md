@@ -80,7 +80,7 @@ A request must offer both **Allow once** and **Allow for this run** to qualify. 
 | [Claude Code](docs/D1-acceptance.zh-TW.md) | Hover over Claude to choose a model and reasoning effort. Approval cards use bidirectional stream JSON and the stdio callback. Tested with 2.1.153. | `Read`, `Write`, `Edit` and `Bash`. |
 | [Codex](docs/D2-acceptance.zh-TW.md) | Choose a model and reasoning effort. Codex App Server uses a `workspace-write` sandbox. Review network destinations and additional permissions separately. Tested with 0.177.4. | Ordinary commands and file changes. |
 | [Antigravity](docs/D4-acceptance.zh-TW.md) | Install Google’s `agy` CLI even if you have the desktop app. Select a Gemini model. Single-agent turns use `agy acp --stdio` in default mode. Tested with 1.5.31. | Recognized `run_command`, `write_file` and `edit_file` requests. |
-| [Hermes](docs/D3-acceptance.zh-TW.md) | Native and Docker TUI gateways use each instance’s rules. Check the profile and working directory. The legacy local CLI skips per-command approvals. | Gateway commands that support approval for the run. |
+| [Hermes](docs/D3-acceptance.zh-TW.md) | Native and Docker TUI gateways use each instance’s rules. Check the profile and working directory. Newer versions that run turns in their own shared gateway, including 1.0, work in one-agent chats only, because AgentRoom cannot restrict which files that gateway changes. The legacy local CLI skips per-command approvals. | Gateway commands that support approval for the run. |
 
 Give Hermes instances nicknames in **Settings → Hermes profiles**. Mount the project directory in an existing Docker container. Change the model in Hermes, then click **Check agents again**. Unlinking an instance preserves its files and conversations.
 

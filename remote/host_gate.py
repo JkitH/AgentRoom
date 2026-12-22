@@ -368,9 +368,17 @@ def agent_status():
     for agent, status in out.items():
         status["group_approval"] = group
         status.update({GATE_FLAGS[op]: True for op in AGENTS[agent]["capabilities"]})
+    confined = out["hermes"]["state"] == "ok" and hermes_confined()
     for op in AGENTS["hermes"]["capabilities"]:
-        out["hermes"][GATE_FLAGS[op]] = hermes_worktree.available()
+        out["hermes"][GATE_FLAGS[op]] = confined
+    if out["hermes"]["state"] == "ok" and hermes_worktree.available() and not confined:
+        out["hermes"]["unconfined"] = True
     return out
+
+
+def hermes_confined(profile="default"):
+    return bool(interactive and hermes_worktree.available()
+                and interactive.hermes_confined(HERMES, hermes_env(profile)))
 
 
 def group_agent(req, operation):
@@ -724,6 +732,8 @@ def run_group(req):
     if agent == "hermes":
         if not valid_profile(profile, req["use_default"]) or not hermes_worktree.available():
             fail("Hermes profile unavailable")
+        if not hermes_confined(profile):
+            fail("Hermes runs its work outside the file sandbox")
         signature = profile_signature(profile_home(profile))
     elif profile:
         fail("unexpected profile")

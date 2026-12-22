@@ -616,6 +616,8 @@ def operation_error(cfg, project, key, operation, profile=None):
             if host or not item or "instance:" + ident in unbound_hermes(cfg):
                 return "這個 Hermes 實例未綁定在目前的專案機器。"
             status = item
+            if item.get("unconfined"):
+                return hermes_instances.UNCONFINED
             if item.get("python") and not hermes_worktree.available():
                 return "這台機器未提供原生 Hermes 的檔案寫入隔離。"
             if item.get("python") and operation == "analysis" and project.get("path"):
@@ -643,6 +645,8 @@ def operation_error(cfg, project, key, operation, profile=None):
                 return "這個 Hermes 尚未綁定在目前專案。"
     if status.get("state") != "ok":
         return f"{name} 在專案所在的機器上尚未就緒。" + (status.get("hint") or "請重新檢查 agent 狀態。")
+    if agent == "hermes" and status.get("unconfined"):
+        return hermes_instances.UNCONFINED
     if host and (status.get(GATE_FLAGS[operation]) is not True or not status.get("group_approval")):
         return f"遠端門衛未回報 {name} 的{OPERATION_NAMES[operation]}能力，請重新配對更新門衛。"
     return None
@@ -1064,6 +1068,8 @@ def host_status(force: bool = False) -> dict:
             out[a]["group_approval"] = v["group_approval"]
         if a == "claude":
             out[a]["can_delegate"] = v.get("can_delegate") is True
+        if a == "hermes" and v.get("unconfined") is True:
+            out[a]["unconfined"] = True
         if a in SSH_APPROVAL_AGENTS and ssh_approvals.supported(v.get("ssh_approval")):
             out[a]["ssh_approval"] = v["ssh_approval"]
             if a == "hermes" and isinstance(v.get("scratch_root"), str) and os.path.isabs(v["scratch_root"]):
@@ -2187,6 +2193,10 @@ class Turn:
                 argv, stdin_text = ADAPTERS[self.agent][0](ac, prompt, session, self.cwd)
                 if self.agent == "hermes":
                     if self.parallel:
+                        if not hermes_instances.confined(argv[0], env):
+                            acc = Acc(self.emit_text, self.emit_tool)
+                            acc.error = hermes_instances.UNCONFINED
+                            return acc, session, []
                         argv = hermes_worktree.command(argv, self.cwd, readonly=readonly)
                     else:
                         env["HERMES_YOLO_MODE"] = "1"  # Local, single-turn legacy Hermes CLI.
@@ -3018,9 +3028,9 @@ def check_agents(include_remote=True):
             if "native" in unbound_hermes(cfg):
                 res[a] = {"state": "off", "hint": "已解除綁定"}
                 continue
-            NATIVE_GATEWAY = hermes_instances.native_gateway(path, ac.get("native_gateway"))
+            NATIVE_GATEWAY = hermes_instances.native_gateway(path, ac.get("native_gateway"), env)
             if NATIVE_GATEWAY:
-                res[a] = {"state": "ok"}
+                res[a] = {"state": "ok", "unconfined": NATIVE_GATEWAY["unconfined"]}
                 continue
             if ac.get("native_gateway"):
                 res[a] = {"state": "error", "hint": "無法載入原生 Hermes，請確認安裝路徑和資料夾存取權。"}
@@ -3031,6 +3041,8 @@ def check_agents(include_remote=True):
         try:
             out = subprocess.run([path, "--version"], env=env, capture_output=True, text=True, timeout=20)
             res[a] = {"state": "ok"} if out.returncode == 0 else {"state": "error", "hint": out.stderr[-200:]}
+            if a == "hermes" and out.returncode == 0:
+                res[a]["unconfined"] = not hermes_instances.confined(path, env)
         except subprocess.TimeoutExpired:
             res[a] = {"state": "error", "hint": "檢查逾時"}
         except Exception as e:

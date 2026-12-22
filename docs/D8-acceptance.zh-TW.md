@@ -83,6 +83,20 @@ Chrome 以 390 × 844 繁中介面從 Claude 輸入框點名另一個 Profile，
 python3 -B tests/check_hermes_gateway.py --gate-hermes /path/to/hermes
 ```
 
+### Hermes 1.0（2026-12-22）
+
+Hermes 1.0 改由每個身分共用的常駐 gateway 執行工作，不再允許另開一個 TUI gateway。門衛因此改為連上執行中的 gateway，以 Hermes 給的核准編號逐項回覆，並只接收和取消自己送出的那一輪。`approvals.mode` 為 `off`、對話已開啟 yolo、身分或資料夾不符時，在送出訊息前就停止。
+
+唯讀分析和獨立改檔靠沙箱限制 Hermes 指令，但工作在 gateway 裡執行，沙箱管不到。實測唯讀模式仍可寫入檔案，所以這類版本不再提供唯讀分析、獨立改檔和直接改檔，無法判斷的版本也一樣。
+
+以下指令用已安裝的 Hermes、拋棄式家目錄和本機假模型，核對拒絕、允許、同時兩項、逾時、停止、斷線、續接，以及經由 AgentRoom 服務和門衛的完整流程。僅支援 macOS，約需 30 秒。
+
+```sh
+python3 -B tests/check_hermes_attached.py /path/to/hermes
+```
+
+尚未驗證：容器內的 Hermes 1.0、外部主機的實際 SSH 連線、真實模型的完整對話。gateway 若以 `HERMES_YOLO_MODE` 啟動，AgentRoom 無法得知。
+
 ## D8.5 多人工作流程
 
 接續 [#17](https://github.com/JkitH/AgentRoom/pull/17)。既有主機需重新配對，安裝含 `ssh_group.py` 的 v2 門衛。多人核准綁定本輪、遠端帳號、配對、專案和個別工作目錄。門衛與本機都確認決策後才傳送寫入任務。每位寫入者只有「拒絕」和「允許本輪」兩種決策，保留各自的工具限制。唯讀參與者可先執行。

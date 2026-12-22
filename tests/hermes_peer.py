@@ -11,6 +11,9 @@ def send(msg):
 
 
 args = sys.argv[1:]
+if args[-1].startswith("import importlib.util as u,sys;"):
+    # By default this peer stands for a Hermes that runs its own tools.
+    sys.exit(3 if (Path.home() / "hermes-shared-gateway").exists() else 0)
 docker = Path(sys.argv[0]).name == "docker-peer"
 if docker:
     if args[0] == "ps":
