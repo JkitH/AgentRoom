@@ -164,6 +164,31 @@ class RemoteHermes(RemoteService):
         self.mode.write_text(mode)
         self.api(self.base + "send", self.send)
 
+    def test_refused_folder_is_named_and_the_owner_can_allow_it(self):
+        home = self.mini.parent
+        hidden = home / ".example/project"
+        hidden.mkdir(parents=True)
+        allowed = self.gate / "allowed-folders"
+        allowed.write_text("~/.example/project\n")
+        self.mode = hidden / self.mode.name
+        self.pid = self.api("projects", {"host": "host", "path": str(hidden)})["project"]["id"]
+        self.base = f"projects/{self.pid}/"
+        self.send = self.destination()
+        self.start_hermes("one")
+        self.decide(self.cards()[0], "deny")
+        self.wait_done(self.pid)
+        # An update keeps the owner's choice.
+        subprocess.run([str(locations.ROOT / "remote/setup_host.sh"), (self.home / ".ssh/agentroom_host.pub").read_text().strip()],
+                       env=dict(os.environ, HOME=str(home), LAPTOP_IP="100.64.0.2"), check=True, capture_output=True)
+        self.assertEqual(allowed.read_text(), "~/.example/project\n")
+        self.send = self.destination(refresh=True)
+        allowed.unlink()
+        self.start_hermes("one")
+        message = self.wait_done(self.pid)
+        self.assertIn("不允許使用這個專案資料夾", message["error"])
+        self.assertNotIn("協議不相容", message["error"])
+        self.assertIn(repr(str(hidden)), (self.gate / "gate.log").read_text())
+
     def test_hermes_outside_the_sandbox_is_only_offered_per_item_approval(self):
         catalog = self.api("agents/refresh?pid=" + self.pid, {})
         self.assertIn("hermes", catalog["operations"]["analysis"])

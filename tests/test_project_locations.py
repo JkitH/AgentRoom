@@ -1407,7 +1407,7 @@ os.execv("/bin/sh", ["/bin/sh", "-c", forced])
         digest = hashlib.sha256()
         for name in pairing.GATE_FILES:
             digest.update(name.encode() + b"\0" + (ROOT / name).read_bytes() + b"\0")
-        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (2, "5693e9e1d86d8327"))
+        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (3, "6ca2b098c99f01c8"))
 
 
 if __name__ == "__main__":

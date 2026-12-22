@@ -13,9 +13,11 @@ import claude_stdio
 import codex_stdio
 import hermes_stdio
 import ssh_group
-from ssh_protocol import Link, VERSION, require
+from ssh_protocol import FOLDER_REFUSED, Link, VERSION, require
 
 UNAVAILABLE = "SSH 無法核准，請檢查遠端夥伴的登入狀態並重新配對更新門衛。"
+FOLDER = ("遠端主機不允許使用這個專案資料夾，或資料夾已不存在。這一輪沒有執行。"
+          "若是名稱以「.」開頭的資料夾，請在那台主機的 ~/.agentroom-remote/allowed-folders 加入它的路徑。")
 CHANGED = "SSH 執行目標或核准方式已變更，請核對後再送出。"
 
 
@@ -242,8 +244,16 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req):
                 link.send("decision", key=key, decision="allow_once" if decision == "allow_run" else decision)
 
 
+def refused_folder(proc):
+    try:
+        return proc.wait(timeout=2) == FOLDER_REFUSED
+    except subprocess.TimeoutExpired:
+        return False
+
+
 def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *, request, preview=None):
     """Never replay an interrupted operation, including an unacknowledged decision."""
+    link = None
     try:
         link = Link(proc.stdout.fileno(), proc.stdin.fileno(), request["run_id"], request["channel"])
         if "group" in request:
@@ -256,7 +266,11 @@ def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *
         if proc.wait(timeout=5) and not acc.error:
             raise EOFError
     except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, RecursionError, subprocess.TimeoutExpired):
-        if not stopped():
+        if stopped():
+            pass
+        elif link and not link.received and refused_folder(proc):
+            acc.error = FOLDER
+        else:
             acc.activity = True
             acc.error = "SSH 核准通道中斷或協議不相容，執行結果未知。請先核對遠端檔案，再檢查連線或重新配對。"
     finally:

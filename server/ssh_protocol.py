@@ -9,6 +9,7 @@ MAX_FRAME = 16 * 1024 * 1024
 PING_SECONDS = 5
 LEASE_SECONDS = 45
 DECISION_SECONDS = 15 * 60
+FOLDER_REFUSED = 4  # The gate's exit code when it refuses the project folder, before it sends anything.
 
 
 class ProtocolError(ValueError):

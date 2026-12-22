@@ -105,6 +105,13 @@ def fail(msg, code=2):
     sys.exit(code)
 
 
+def refuse_folder(path):
+    """Before a turn starts. The exit code tells AgentRoom that nothing ran."""
+    from ssh_protocol import FOLDER_REFUSED
+    log("folder: " + repr(path)[:300])
+    fail("folder not allowed", FOLDER_REFUSED)
+
+
 def decode(arg):
     try:
         return json.loads(base64.urlsafe_b64decode(arg.encode()).decode("utf-8"))
@@ -620,7 +627,7 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
     else:
         cwd = workspace[0] if workspace else project_dir(cwd)
         if not cwd:
-            fail("folder not allowed")
+            refuse_folder(req.get("cwd"))
     env = None
     profile_current = None
     if agent == "hermes" and controlled:
@@ -725,7 +732,7 @@ def run_group(req):
     agent = group_agent(req, op)
     project = project_dir(req.get("cwd"))
     if not project or project != req["cwd"]:
-        fail("folder not allowed")
+        refuse_folder(req.get("cwd"))
     rid = check(req["run_id"], r"[0-9a-f]{16}", "run id")
     root = os.stat(project)
     profile = req["profile"]

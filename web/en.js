@@ -171,6 +171,7 @@ const englishUI = (() => {
     "這個 Hermes 身分設定為不詢問就執行（approvals.mode: off），無法逐項核准。": "This Hermes profile runs actions without asking (approvals.mode: off), so you cannot approve them one by one.",
     "這段 Hermes 對話已開啟自動核准（yolo），無法逐項核准。": "This Hermes chat approves actions automatically (yolo), so you cannot approve them one by one.",
     "這段 Hermes 對話正在別處執行，請等它結束再試。": "This Hermes chat is running elsewhere. Wait for it to finish, then try again.",
+    "遠端主機不允許使用這個專案資料夾，或資料夾已不存在。這一輪沒有執行。若是名稱以「.」開頭的資料夾，請在那台主機的 ~/.agentroom-remote/allowed-folders 加入它的路徑。": "The remote Mac does not allow this project folder, or it no longer exists. Nothing was run. If the folder name starts with a period, add its path to ~/.agentroom-remote/allowed-folders on that Mac.",
     "SSH · 無法核准。請檢查遠端夥伴的登入狀態並重新配對更新門衛。": "SSH · Approval unavailable. Check the remote agent’s sign-in status and pair again to update the gateway.",
     "遠端執行，依 SSH 主機設定處理。": "Runs remotely according to the SSH host settings.",
     "目前無法自動放行，請檢查 Agent 狀態。": "Auto-approval is unavailable. Check the agent’s status.",
