@@ -61,7 +61,7 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req, preview):
                         return
                     inbox.delivered(aid)
                 if decision == "deny":
-                    acc.final, acc.completed = "已拒絕本輪執行。", True
+                    acc.final, acc.completed = "你按了「拒絕」，所以這次沒有動手。", True
                     return
             elif stage == "output":
                 if kind == "end":

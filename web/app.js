@@ -59,7 +59,7 @@ function selectAgentStatuses() {
   }
   if (hermesEnabled && localHermes.length && !onHost()) {
     AG = { ...AG };
-    if (native || (!HOST_SSH && !cur?.hermes_ssh_target)) AG.hermes = { ...AG.hermes, name: "Hermes · 原生" };
+    if (native || (!HOST_SSH && !cur?.hermes_ssh_target)) AG.hermes = { ...AG.hermes, name: "Hermes" };
     const keys = [];
     for (const item of localHermes) {
       const key = "hermes:" + item.id;
@@ -112,7 +112,7 @@ function wearFaces(faces) {
 }
 let projects = [];
 let chatPolicy = null;
-const policyChanged = "專案權限已變更，請確認提示後再送出。";
+const policyChanged = "「要不要先問你」剛剛改過，看一下旁邊的提示再送出。";
 let cur = null;        // current project
 let msgs = [];
 let runs = [];         // each live reply has a stable run_id
@@ -139,7 +139,8 @@ function validGroup(mode, agents, writer) {
 let es = null;
 let hermesFiles = true;  // false: Hermes runs on the host and this folder isn't synced there
 let hermesProfile = "";  // the Hermes profile (agent with its own memories) this project uses; "" = the host's default
-let HN = "主機", LN = "筆電";  // what the user calls the host and the laptop (renamable)
+let HN = "另一台電腦", LN = "這台 Mac";  // what the user calls the host and the laptop (renamable)
+const at = (name) => `在${name}上`.replace(/^在(?=[!-~])/, "在 ").replace(/(?<=[!-~])上$/, " 上");  // 在另一台電腦上, 在 Mac mini 上
 let HOST_SSH = "";           // ssh target of the host ("" = no host connection set up)
 const onHost = () => !!(cur && cur.host === "host");
 const hostOffline = (p) => p?.host === "host" && (!HOST_SSH || (p.ssh_target && p.ssh_target !== HOST_SSH));
@@ -260,7 +261,7 @@ function md(src) {
 /* ------------------------------------------------------------ rendering */
 const color = (a) => (AG[a] || {}).color || FACES[faceOf(a)]?.color || "#8E97A8";
 const aname = (a) => (AG[a] || {}).name || a;
-const speaker = (m) => m.instance_name || aname(m.agent);
+const speaker = (m) => m.instance_name?.replace(/ · 原生$/, "") || aname(m.agent);  // older messages carry the longer name
 // a local Hermes instance is its own participant, with its own character
 const speakerId = (m) => (m.instance && faceOf("hermes:" + m.instance) ? "hermes:" + m.instance : m.agent);
 const anyName = (a, name) => (AG[a]?.custom || AG[a]?.nickname || AG[a]?.instance ? `<span class="no-i18n">${esc(name)}</span>` : esc(name));
@@ -305,133 +306,217 @@ function filesHTML(files) {
 
 const handoffPhase = {nickname_call: "已點名交接", nickname_work: "接手工作", nickname_review: "檢查交接結果", delegate: "已委派給 Codex", execute: "執行 Claude 的委派", review: "驗收 Codex 的結果", assigned: "分派的工作"};
 
-const approvalOps = {hermes: "Hermes 操作", bash: "執行指令", write: "寫入檔案", edit: "修改檔案", read: "讀取檔案", file_change: "修改檔案", permissions: "額外權限", network: "網路存取", mcp: "呼叫 MCP 工具", tool: "執行工具"};
-const approvalChoices = {allow_once: "允許一次", allow_run: "這次都允許", allow_permissions: "允許本輪使用此權限", deny: "拒絕"};
+const approvalOps = {hermes: "Hermes 操作", bash: "執行指令", write: "寫入檔案", edit: "修改檔案", read: "讀取檔案", file_change: "修改檔案", permissions: "更多權限", network: "連上網路", mcp: "使用外部工具", tool: "使用工具"};
+const approvalChoices = {allow_once: "允許一次", allow_run: "這次都允許", allow_permissions: "這次先給它", deny: "拒絕"};
 const approvalAsks = {hermes: "想執行一個操作", bash: "想執行一個指令", write: "想寫入檔案", edit: "想修改檔案", read: "想讀取檔案", file_change: "想修改檔案",
   permissions: "想多要一些權限", network: "想連上網路", mcp: "想使用外部工具", tool: "想使用一個工具",
   worktree: "想開始改自己的那一版", direct: "想直接修改這個資料夾", legacy_handoff: "想接手，而且會直接執行指令"};
+const fileAsks = {write: "想寫入", edit: "想改", read: "想讀取", add: "想新增", update: "想改", delete: "想刪掉"};
 const mayChangeFiles = ["hermes", "bash", "mcp", "tool"];
 const launchScopes = {
-  worktree: {title: "獨立改檔", allow: "允許本輪改檔", hint: "它會在自己的副本裡改，不會動到你的檔案。這次不會再逐一問你，做完後由你決定要不要採用。"},
-  direct: {title: "直接改原專案", allow: "允許直接改檔", hint: "它會直接改你的檔案，這次不會再逐一問你。其他夥伴只能看。"},
-  legacy_handoff: {title: "舊版 Hermes 交接", allow: "允許本輪執行", hint: "這個版本的 Hermes 會略過指令核准，可能直接改檔案或執行指令。拒絕的話，這次接力會停在這裡。"}
+  worktree: {title: "各做一版", allow: "可以，開始改", hint: "它會改自己的那一份，不會動到你的檔案。", more: "這次不會再一件一件問你。做完後，由你決定要不要用。"},
+  direct: {title: "直接改你的檔案", allow: "可以，開始改", hint: "它會直接改你的檔案，這次不會再一件一件問你。", more: "其他夥伴只能看，不能改。"},
+  legacy_handoff: {title: "讓 Hermes 接手", allow: "可以，讓它接手", hint: "這個版本的 Hermes 會直接改檔案或執行指令，不會再問你。", more: "拒絕的話，這次接力會停在這裡。"}
 };
 
-function approvalHTML(a) {
+/* a path the way people know it: inside the folder, only the part after the folder */
+function pathIn(path, ...folders) {
+  const root = folders.filter(Boolean).map((f) => f.replace(/\/*$/, "/")).find((f) => path.startsWith(f));
+  return root ? path.slice(root.length) : tilde(path);
+}
+/* text to look at before deciding. Long text starts short and says that there is more */
+function shown(html, text, cls = "") {
+  const lines = text.split("\n").length;
+  const pre = `<pre class="${cls}">${html}</pre>`;
+  return lines > 8 || text.length > 420 || html.includes('<span class="far">')
+    ? `<div class="clip">${pre}<button type="button" data-unclip data-lines="${lines}">${unclipText(lines)}</button></div>` : pre;
+}
+const unclipText = (lines) => "看全部" + (lines > 1 ? `（${lines} 行）` : "");
+/* what it says now and what it will say. The changed part is marked, and far away text waits behind 看全部 */
+function beforeAfter(old, next) {
+  let a = 0, z = 0;
+  while (a < old.length && a < next.length && old[a] === next[a]) a++;
+  if (/[\uD800-\uDBFF]/.test(old[a - 1] || "")) a--;  // never cut an emoji in half
+  while (z < old.length - a && z < next.length - a && old[old.length - 1 - z] === next[next.length - 1 - z]) z++;
+  if (/[\uDC00-\uDFFF]/.test(old[old.length - z] || "")) z--;
+  const far = (t) => t && `<span class="far">${esc(t)}</span><i class="cut">⋯\n</i>`;
+  const side = (label, t, cls) => {
+    if (!t) return "";
+    const head = t.slice(0, a).split("\n"), tail = t.slice(t.length - z).split("\n");
+    const above = head.splice(0, head.length - 3).map((l) => l + "\n").join(""), below = tail.splice(3).map((l) => "\n" + l).join("");
+    const middle = esc(t.slice(a, t.length - z));
+    const html = far(above) + esc(head.join("\n")) + (middle && old ? `<mark>${middle}</mark>` : middle) +
+      esc(tail.join("\n")) + (below && `<span class="far">${esc(below)}</span><i class="cut">\n⋯</i>`);
+    return `<div class="was-now ${cls}"><small>${label}</small>${shown(html, t)}</div>`;
+  };
+  return side(next ? "原本" : "會刪掉", old, "was") + side(old ? "改成" : "內容", next, "now");
+}
+const diffHTML = (lines) => lines.map((line) => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n");
+
+// A new card lands where the last one was. Its buttons wait a moment, so a second click can't answer something nobody has read.
+const HOLD = 1000;
+const heldUntil = new Map();
+function holdCard(id) {
+  heldUntil.set(id, Date.now() + HOLD);
+  setTimeout(() => {
+    if (Date.now() < heldUntil.get(id) || sending.has(id)) return;
+    document.querySelectorAll(`.approval[data-approval="${CSS.escape(id)}"] [data-decision]`).forEach((b) => (b.disabled = false));
+  }, HOLD + 20);
+}
+const sending = new Set();  // cards whose answer is on its way
+/* the other cards move up when one is answered */
+function holdOthers() {
+  document.querySelectorAll(".approval").forEach((card) => {
+    holdCard(card.dataset.approval);
+    card.querySelectorAll("[data-decision]").forEach((b) => (b.disabled = true));
+  });
+}
+
+function approvalLog(a, op, launch) {
+  const labels = {responding: "正在告訴它你的決定…", denied: "✕ 已拒絕", cancelled: "－ 已取消", expired: "－ 已經過期，不用再按", unknown: "不確定它有沒有收到你的決定"};
+  const automatic = a.status === "allowed" && a.decision_source === "project_policy";
+  const result = automatic ? "✓ 照你的設定，沒有先問" : a.status === "allowed" ? (a.decision === "allow_run" && !launch ? "✓ 你同意了，這次都允許" : "✓ 你同意了") : labels[a.status];
+  const file = ["read", "write", "edit", "file_change"].includes(a.operation_type);
+  const what = file ? pathIn(a.target || "", a.cwd, a.project_root) : a.operation_type === "network" ? a.target?.split(" · ")[1] : "";
+  const target = what && `<code>${esc(what)}</code>`;
+  const outcome = {completed: "做完了", failed: "沒做成", declined: "沒有執行"}[a.tool_outcome];
+  const place = a.remote_target && !onHost() ? onPlace(a.remote_target) : "";
+  return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">` +
+    [`<span>${result}</span>`, `<span>${op}</span>${target && " " + target}`, place, outcome && `<span>${outcome}</span>`].filter(Boolean).join(" · ") + `</div>`;
+}
+
+function approvalHTML(a, run) {
   const launch = launchScopes[a.operation_type];
-  const op = launch?.title || approvalOps[a.operation_type] || "執行工具";
-  const hermes = a.agent === "hermes";
-  const who = hermes ? [a.instance_name, a.instance_name?.endsWith(" · " + a.instance_kind) ? "" : a.instance_kind,
-    a.agent_instance === "hermes" ? "" : a.agent_instance, a.profile && "Profile " + a.profile].filter(Boolean).join(" · ")
-    : a.agent === "claude" ? "Claude Code" : aname(a.agent);
+  const op = launch?.title || approvalOps[a.operation_type] || approvalOps.tool;
   if (a.status !== "pending") {
-    const labels = {responding: "正在轉達你的決定", denied: "✕ 已拒絕", cancelled: "－ 已取消", expired: "－ 已失效", unknown: "決策送達狀態未知"};
-    const allowed = {allow_once: "✓ 已允許一次", allow_run: "✓ 已允許本次執行", allow_permissions: "✓ 已允許本輪權限"};
-    const automatic = a.status === "allowed" && a.decision_source === "project_policy";
-    const result = automatic ? "✓ 依專案設定自動允許" : a.status === "allowed" ? allowed[a.decision] : labels[a.status];
-    const target = automatic ? [who, a.target].filter(Boolean).join(" · ") : hermes ? who : a.target || a.tool_name;
-    const outcome = {completed: "工具執行成功", failed: "工具執行失敗", declined: "工具未執行"}[a.tool_outcome];
-    const remote = a.remote_target ? `SSH · <code>${esc(a.remote_target)}</code> · ` : "";
-    return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">${remote}${esc(result)} · ${op}${launch ? "" : ` <code>${esc(target)}</code>`}${outcome ? " · " + outcome : ""}</div>`;
+    heldUntil.delete(a.approval_id);
+    return approvalLog(a, op, launch);
   }
-  const input = a.tool_input || {};
-  const previewField = launch ? "task" : {hermes: "command", bash: "command", read: "file_path", write: "file_path", edit: "file_path"}[a.operation_type];
-  const preview = previewField && typeof input[previewField] === "string" ? input[previewField] : a.tool_name;
-  const codex = a.agent === "codex";
-  const acp = a.agent === "gemini";
-  const more = previewField && (preview.length > 180 || preview.split("\n").length > 3);
-  const fields = {...input};
-  if (previewField && !more) delete fields[previewField];
-  if (hermes || acp || launch) delete fields.cwd;
+  if (!heldUntil.has(a.approval_id)) holdCard(a.approval_id);
+  const held = Date.now() < heldUntil.get(a.approval_id) || sending.has(a.approval_id) ? " disabled" : "";
+  const input = a.tool_input || {}, rest = {...input};
+  const take = (key) => { const v = rest[key]; delete rest[key]; return v; };
+  const hermes = a.agent === "hermes", codex = a.agent === "codex";
+  const who = hermes ? [a.instance_name, a.instance_name?.endsWith(" · " + a.instance_kind) ? "" : a.instance_kind,
+    a.agent_instance === "hermes" ? "" : a.agent_instance, a.profile && "Profile " + a.profile].filter(Boolean).join(" · ") : aname(a.agent);
+  const cwd = take("cwd") || a.cwd, home = [a.cwd, cwd, a.project_root];
+  const rows = [];  // everything only some people need, under one fold
+  const row = (label, value) => value && rows.push(`<div class="approval-cwd"><span>${label}</span><code>${esc(value)}</code></div>`);
+
+  // What it wants to do, naming the file when there is one.
+  let ask = approvalAsks[a.operation_type] || approvalAsks.tool, body = "", notes = [];
+  const name = (verb, what) => { ask = `${verb} <span class="no-i18n">${esc(what)}</span>`; };
+  const words = [codex && take("reason"), typeof input.description === "string" && take("description"), a.description]
+    .find((w) => w && ![a.tool_name, input.command, input.file_path, String(input.file_path).split("/").pop(), pathIn(input.file_path || "", ...home)].includes(w));
+  const labels = {read: "讀取", write: "寫入", deny: "不能碰"};
   if (launch) {
-    if (!preview) delete fields.attachments;
-    delete fields.base;
-    delete fields.target;
-  }
-  const changes = codex && Array.isArray(input.changes) ? input.changes : [];
-  const changeLabels = {add: "新增", update: "修改", delete: "刪除"};
-  const files = changes.map(c => `<details><summary>${changeLabels[c.kind.type] || "修改"} <code>${esc(c.path)}</code></summary>${c.kind.move_path ? `<pre>${esc(c.kind.move_path)}</pre>` : ""}<pre>${esc(c.diff)}</pre></details>`).join("");
-  const scope = {turn: "本輪執行", destination: "目前目的地的連線請求", operation: "本次操作", session: "要求跨回合存取，僅可拒絕"};
-  if (codex) {
-    for (const key of ["changes", "reason", "cwd", "kind"]) delete fields[key];
-  }
-  const profile = codex && (input.permissions || input.additionalPermissions);
-  let access = "";
-  if (profile) {
-    if (profile.network?.enabled) access += "<p>網路存取涵蓋所有目的地</p>";
-    const fs = profile.fileSystem || {};
-    const paths = new Set();
-    const labels = {read: "讀取", write: "寫入", deny: "拒絕"};
-    const roots = {root: "整個檔案系統", minimal: "系統基本路徑", project_roots: "專案目錄", tmpdir: "系統暫存目錄", slash_tmp: "/tmp"};
-    for (const key of ["read", "write"]) {
-      for (const path of fs[key] || []) paths.add(`<div>${labels[key]} <code>${esc(path)}</code></div>`);
-    }
-    for (const entry of fs.entries || []) {
-      const path = entry.path;
-      const special = path.value || {};
-      const target = path.path || path.pattern;
-      const suffix = special.subpath ? "/" + special.subpath : "";
-      const location = !target && Object.hasOwn(roots, special.kind)
-        ? `<code class="ui-label">${roots[special.kind]}<span class="no-i18n">${esc(suffix)}</span></code>`
-        : `<code>${esc(target || JSON.stringify(special) + suffix)}</code>`;
-      paths.add(`<div>${labels[entry.access]} ${location}</div>`);
-    }
-    access += [...paths].join("");
+    const task = take("task");
+    if (a.handoff_from && task) body = shown(esc(task), task, "approval-preview");
+    else if (task) rest.task = task;
+    if (take("source_commit")) notes.push("這次要把撞到的地方整理好。");
+    row("從哪裡開始", input.base && `${take("target")} · ${take("base").slice(0, 10)}`);
+    row("要整理的那一版", input.source_commit?.slice(0, 10));
+  } else if (["bash", "hermes", "network"].includes(a.operation_type)) {
+    const command = take("command");
+    if (command) body = shown(esc(command), command, "approval-preview");
+  } else if (["edit", "write", "read"].includes(a.operation_type)) {
+    const path = take("file_path");
+    if (path) { name(fileAsks[a.operation_type], pathIn(path, ...home)); row("檔案", path); }
+    if (a.operation_type === "edit") {
+      body = beforeAfter(take("old_string") || "", take("new_string") || "");
+      if (take("replace_all")) notes.push("每個一樣的地方都會改。");
+    } else if (a.operation_type === "write") body = beforeAfter("", take("content") || "") || "<p>會是一個空的檔案。</p>";
+  } else if (a.operation_type === "file_change") {
+    const changes = take("changes") || [];
+    if (changes.length > 1) ask = `想改 ${changes.length} 個檔案`;
+    else if (changes[0]) name(fileAsks[changes[0].kind.type] || "想改", pathIn(changes[0].path, ...home));
+    body = changes.map((c, i) => {
+      const edit = c.kind.type === "update";
+      const diff = shown(edit ? diffHTML(changedLines(c.diff)) : esc(c.diff), c.diff, edit ? "diff" : "");
+      const moved = c.kind.move_path ? `<p><span>會改名成</span> <code>${esc(pathIn(c.kind.move_path, ...home))}</code></p>` : "";
+      row("檔案", c.path);
+      return changes.length === 1 ? moved + diff
+        : `<details${i ? "" : " open"}><summary><span>${{add: "新增", delete: "刪掉"}[c.kind.type] || "修改"}</span> <code>${esc(pathIn(c.path, ...home))}</code></summary>${moved}${diff}</details>`;
+    }).join("");
+  } else if (a.operation_type !== "permissions") {
+    // A tool this app doesn't know. Show everything it was given.
+    const args = a.agent === "gemini" ? take("arguments") : rest;
+    const list = Object.entries(args && typeof args === "object" ? args : {arguments: args}).filter(([, v]) => v != null);
+    const text = [a.tool_name, ...list.map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)].join("\n");
+    body = shown(esc(text), text, "approval-preview");
+    if (args === rest) for (const [k] of list) delete rest[k];
   }
   const dest = codex && input.networkApprovalContext;
-  const target = dest ? `${dest.protocol} · ${dest.host}${dest.port ? " · " + dest.port : ""}` : null;
-  const names = {attachments: "附件", task: "完整任務", permissions: "完整權限範圍", additionalPermissions: "額外權限", networkApprovalContext: "連線目的地", grantRoot: "要求存取的位置", content: "寫入內容", old_string: "修改前", new_string: "修改後", command: "完整指令", file_path: "檔案路徑"};
-  const detail = Object.entries(fields).map(([k, v]) => `<div><small>${Object.hasOwn(names, k) ? names[k] : esc(k)}</small><pre>${esc(typeof v === "string" ? v : JSON.stringify(v, null, 2))}</pre></div>`).join("");
+  if (dest) { name("想連到", dest.host); row("要連的位置", `${dest.protocol} · ${dest.host}${dest.port ? " · " + dest.port : ""}`); }
+
+  // Access it doesn't have yet.
+  const extra = codex && (take("permissions") || take("additionalPermissions"));
+  if (extra) {
+    const lines = new Set(extra.network?.enabled ? ["<p>可以連到任何網站</p>"] : []);
+    const fs = extra.fileSystem || {};
+    const roots = {root: "整台電腦的檔案", minimal: "系統需要的檔案", project_roots: "這個資料夾", tmpdir: "系統的暫存資料夾", slash_tmp: "/tmp"};
+    for (const key of ["read", "write"]) for (const path of fs[key] || []) lines.add(`<div>${labels[key]} <code>${esc(path)}</code></div>`);
+    for (const {access, path} of fs.entries || []) {
+      const special = path.value || {}, target = path.path || path.pattern, suffix = special.subpath ? "/" + special.subpath : "";
+      lines.add(`<div>${labels[access]} ` + (!target && Object.hasOwn(roots, special.kind)
+        ? `<code class="ui-label">${roots[special.kind]}<span class="no-i18n">${esc(suffix)}</span></code>`
+        : `<code>${esc(target || JSON.stringify(special) + suffix)}</code>`) + "</div>");
+    }
+    body += `<div class="approval-access">${[...lines].join("")}</div>`;
+  }
+  if (a.scope === "session") notes.push("它想一直保有這個權限，這裡只能拒絕。");
+
+  // Where, when that is not simply this folder on this Mac.
+  const away = a.remote_target ? hostLabel(a.remote_target) : "";
+  const place = away ? `<p class="approval-place">${onPlace(a.remote_target)}</p>` : "";
+  const inside = !hermes && !launch && mayChangeFiles.includes(a.operation_type) && cwd !== a.cwd && cwd !== a.project_root
+    ? `<p class="approval-place">在這裡執行：<code>${esc(pathIn(cwd, a.cwd, a.project_root))}</code></p>` : "";
+  const risk = launch ? (away ? {worktree: "它會改那台電腦上自己的那一份，不會動到你的檔案。", direct: "它會直接改那台電腦上的檔案，這次不會再一件一件問你。"}[a.operation_type] || launch.hint : launch.hint)
+    : a.scratch ? "這個資料夾沒有同步到那台電腦，所以會在那邊的暫存資料夾執行，可能改到那台電腦的檔案。"
+    : !mayChangeFiles.includes(a.operation_type) ? "" : away ? "會在那台電腦上執行，可能新增或修改檔案。" : "會在這台電腦上執行，可能新增或修改檔案。";
+  const more = launch ? launch.more : a.supported_decisions.includes("allow_run") ? "「這次都允許」只到這次做完為止，下一則訊息會重新問你。" : "";
+
+  if (hermes) row("是哪一位", who);
+  row("資料夾", cwd);
+  if (!a.remote_target && a.cwd !== cwd) row("這台電腦上的資料夾", a.cwd);
+  if (a.remote_target) {
+    if (a.project_root !== cwd) row("那台電腦上的資料夾", a.project_root);
+    row("這台電腦上的資料夾", a.local_project);
+    row("電腦", a.remote_target);
+    row("帳號", a.remote_account);
+    row("連線編號", a.remote_binding);
+  }
+  const names = {attachments: "附件", task: "交代的內容", networkApprovalContext: "要連的位置", grantRoot: "想一直使用的位置", content: "內容", permissions: "權限", additionalPermissions: "權限"};
+  const raw = Object.entries(rest).filter(([k, v]) => v != null && !["kind", "base", "target"].includes(k)).map(([k, v]) => `<div><small>${Object.hasOwn(names, k) ? names[k] : esc(k)}</small><pre>${esc(typeof v === "string" ? v : JSON.stringify(v, null, 2))}</pre></div>`).join("");
+  // Things the person's own settings already answered don't count.
+  const nth = (run?.approvals || []).filter((x) => x.decision_source !== "project_policy").findIndex((x) => x.approval_id === a.approval_id) + 1;
   const choices = Object.entries(approvalChoices).filter(([k]) => a.supported_decisions.includes(k));
-  const summary = changes.length ? `修改 ${changes.length} 個檔案` : a.operation_type === "permissions" ? "額外存取權限" : "";
-  const rawTarget = (launch && !preview && input.attachments?.join("、")) || target;
-  const primary = rawTarget || summary || preview;
-  const context = `<div class="approval-context"><span>${op}</span> · <span class="no-i18n">${esc(who)}</span> · ${a.remote_name ? `<span class="no-i18n">${esc(a.remote_name)}</span>` : `<span>${esc(LN)}</span>`} · <span class="no-i18n">${esc(cur.name)}</span></div>`;
-  const base = launch && input.base ? `<div class="approval-cwd"><span>起始版本</span><code>${esc(input.target)} · ${esc(input.base.slice(0, 10))}</code></div>` : "";
-  const until = codex && a.scope ? `<div>有效期限 · ${esc(scope[a.scope] || a.scope)}</div>` : "";
-  const where = `<div class="approval-cwd"><span>執行位置</span><code>${esc(!a.remote_target && (codex || hermes || acp || launch) && input.cwd || a.cwd)}</code></div>` +
-    (a.remote_target && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>工具目錄</span><code>${esc(input.cwd)}</code></div>` : "") +
-    (!a.remote_target && (hermes || acp) && input.cwd && input.cwd !== a.cwd ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.cwd)}</code></div>` : "");
   return `<section class="approval" tabindex="-1" data-approval="${esc(a.approval_id)}" data-run="${esc(a.run_id)}" aria-label="等你決定：${op}">
-    <h3>${a.remote_target ? "SSH · " : ""}<span class="no-i18n">${esc(hermes ? a.instance_name || aname("hermes") : aname(a.agent))}</span> ${approvalAsks[a.operation_type] || approvalAsks.tool}，可以嗎？</h3>
-    ${launch && !a.remote_target ? "" : context}
-    ${a.remote_target ? `<div class="approval-cwd"><span>SSH</span><code>${esc(a.remote_target)}</code></div>
-      <div class="approval-cwd"><span>執行帳號</span><code>${esc(a.remote_account)}</code></div>
-      <details><summary>配對識別</summary><pre>${esc(a.remote_binding)}</pre></details>
-      ${a.local_project ? `<div class="approval-cwd"><span>本機目錄</span><code>${esc(a.local_project)}</code></div>` : ""}
-      <div class="approval-cwd"><span>${a.scratch ? "遠端暫存目錄" : "遠端專案"}</span><code>${esc(a.project_root)}</code></div>` : ""}
-    ${a.handoff_from ? `<div class="approval-route">交接 #${esc(a.hops)} · ${esc(handoffPhase[a.phase])} · <span class="no-i18n">${esc(a.handoff_from)} → ${esc(who)}</span></div>` : ""}
-    ${a.remote_target && launch ? base + where : ""}
-    ${launch && typeof input.source_commit === "string" ? `<div class="approval-cwd"><span>衝突修正</span><code>${esc(input.source_commit.slice(0, 10))}</code></div>` : ""}
-    ${a.remote_target && launch ? `<p class="approval-scope">${a.operation_type === "direct"
-      ? "會直接修改遠端原專案。只允許這位夥伴本輪改檔，過程中不再逐筆詢問。"
-      : "只允許這位夥伴本輪修改遠端副本，過程中不再逐筆詢問。合併由你決定。"}</p>`
-      : a.scratch ? '<p class="approval-scope">本機專案未同步。指令會在遠端暫存目錄執行，可能修改遠端檔案。</p>'
-      : a.remote_target ? '<p class="approval-scope">操作可能直接修改遠端專案。</p>'
-      : launch ? `<p class="approval-scope">${launch.hint}</p>` : mayChangeFiles.includes(a.operation_type) ? '<p class="approval-scope">會在這台電腦上執行，可能新增或修改檔案。</p>' : ""}
-    <pre class="approval-preview${!more && !rawTarget && summary ? " ui-label" : ""}">${esc(more ? preview.split("\n").slice(0, 3).join("\n").slice(0, 180) + "…" : primary)}</pre>
-    ${(hermes || acp && a.description !== preview || a.remote_target && !codex && !acp && a.description !== a.tool_name) && a.description ? `<div class="approval-why">它說明的原因 <code>${esc(a.description)}</code></div>` : ""}
-    ${codex && input.reason ? `<div class="approval-why">它說明的原因 <code>${esc(input.reason)}</code></div>` : ""}
-    ${files}${access}
-    ${launch ? `<details><summary>詳細資訊</summary>${a.remote_target ? "" : context + base + where}${until}${detail}</details>`
-      : until + (detail ? `<details><summary>看完整內容</summary>${detail}</details>` : "") + where}
-    <div class="approval-actions">${choices.map(([k,label]) => `<button type="button" class="btn" data-decision="${k}">${launch && k === "allow_run" ? launch.allow : label}</button>`).join("")}</div>
-    ${!launch && a.supported_decisions.includes("allow_run") ? '<small class="approval-hint">「這次都允許」只到這次做完為止，下一則訊息會重新問你。</small>' : ""}
+    ${nth > 1 ? `<span class="approval-nth">第 ${nth} 件</span>` : ""}
+    <h3><span class="no-i18n">${esc(hermes ? a.instance_name || aname("hermes") : aname(a.agent))}</span> ${ask}，可以嗎？</h3>
+    ${place}${inside}
+    ${a.handoff_from ? `<p class="approval-place"><span class="no-i18n">${esc(a.handoff_from)}</span> 交給它的工作</p>` : ""}
+    ${words ? `<p class="approval-why">它說：<span class="no-i18n">${esc(words)}</span></p>` : ""}
+    ${body}
+    ${[...notes, risk].filter(Boolean).map((t) => `<p class="approval-scope">${t}</p>`).join("")}
+    <div class="approval-actions">${choices.map(([k, label]) => `<button type="button" class="btn" data-decision="${k}"${held}>${launch && k === "allow_run" ? launch.allow : label}</button>`).join("")}${more ? explain(more) : ""}</div>
+    <details class="approval-more"><summary>詳細資訊</summary>${rows.join("")}${raw}</details>
   </section>`;
 }
 
 async function submitApproval(button) {
-  const card = button.closest(".approval");
-  const buttons = card.querySelectorAll("button");
+  const card = button.closest(".approval"), id = card.dataset.approval;
+  const buttons = card.querySelectorAll("[data-decision]");
+  sending.add(id);
   buttons.forEach(b => b.disabled = true);
   try {
-    await api(`/projects/${cur.id}/runs/${card.dataset.run}/approvals/${card.dataset.approval}`, {
+    await api(`/projects/${cur.id}/runs/${card.dataset.run}/approvals/${id}`, {
       method: "POST", body: {decision: button.dataset.decision}
     });
   } catch (e) {
     toast(e.message);
     buttons.forEach(b => b.disabled = false);
-  }
+  } finally { sending.delete(id); }
 }
 
 /* the part of an assigned message this companion was given */
@@ -453,7 +538,7 @@ function agentMsgHTML(m) {
     ${toolsHTML(m.tools, false)}
     ${m.assignment ? `<details class="assignment"><summary>看它收到的交代</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
     <div class="body">${md(m.text)}</div>
-    ${(m.approvals || []).map(approvalHTML).join("")}
+    ${(m.approvals || []).map((a) => approvalHTML(a)).join("")}
     ${m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
     ${m.limit_reached ? `<div class="stopped">接力到上限了（${esc(m.limit)} 次），先停下來等你。</div>` : ""}
     ${m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
@@ -502,22 +587,22 @@ async function selectWorktrees(initialize = false) {
   const id = cur?.id;
   if (!id || !hasGroup("worktree")) return;
   participants = initialParticipants("worktree");
-  paired = "checking"; repoHint = "正在看這個資料夾有沒有版本紀錄…"; renderComposer();
+  paired = "checking"; repoHint = "正在準備…"; renderComposer();
   try {
     const repo = await api(`/projects/${id}/repository`, initialize ? {method: "POST"} : {});
     if (cur?.id !== id || paired !== "checking") return;
     if (!repo.committed) {
-      paired = "nogit"; repoHint = "要各做一版，資料夾得先有一份起始版本（Git）。可以現在建立，或改成只讓一位動手、其他人看。";
+      paired = "nogit"; repoHint = "大家要從同一份內容開始改。先把現在的內容存一份，好嗎？";
       renderComposer(); return;
     }
-    if (!repo.target) throw new Error("請先切到要合併的 Git 分支。");
-    repoHint = `從 ${repo.target} 最後存下的版本開始改${repo.dirty ? "，還沒提交的修改不會帶過去" : "，互不影響"}。`;
+    if (!repo.target) throw new Error("這個資料夾停在 Git 的某個舊版本上，先切回平常用的分支再試。");
+    repoHint = "大家各改一份，不會動到你的檔案。";
     paired = "worktree"; selected = participants[0]; renderComposer(); $("#input").focus(); closeSlash();
   } catch (e) { if (cur?.id === id && paired === "checking") { paired = false; renderComposer(); toast(e.message); } }
 }
 
 const reviewCache = new Map();
-const decisionText = {ready: "等你挑選", conflict: "和目前的版本撞到了", merged: "已採用", discarded: "沒有採用"};
+const decisionText = {ready: "等你挑選", conflict: "和你現在的檔案撞到了", merged: "已採用", discarded: "沒有採用"};
 const changeText = {A: "新", M: "改", D: "刪", R: "移"};
 
 /* the words that changed, without Git's own headers */
@@ -541,11 +626,11 @@ function reviewHTML(id, agent, saved, error) {
     <header><b>${esc(heading)}</b><span>${esc(decisionText[r.status] || r.status)}</span></header>
     ${r.conflicts?.length ? `<p class="review-error">撞到的檔案：${r.conflicts.map(esc).join("、")}</p>` : ""}
     <div class="review-files">${r.files?.map(f => `<button type="button" data-file="${esc(f.path)}" ${disabled} aria-expanded="${cache?.path === f.path}"><b>${esc(changeText[f.status] || f.status)}</b><span class="no-i18n">${esc(f.path)}</span><i>${cache?.path === f.path ? "收起" : "看內容"}</i></button>`).join("") || "<span>沒有改到檔案</span>"}</div>
-    ${cache?.path ? `<pre tabindex="0" class="review-patch${cache.diff == null ? " ui-label" : ""}">${(cache.diff == null ? ["讀取差異中…"] : changedLines(cache.diff)).map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
+    ${cache?.path ? `<pre tabindex="0" class="review-patch${cache.diff == null ? " ui-label" : ""}">${(cache.diff == null ? ["正在整理改了什麼…"] : changedLines(cache.diff)).map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
     ${r.backup ? `<details><summary>想找回這一版</summary><p>在終端機執行：</p><code class="no-i18n">${esc(r.recovery_command || `git branch recovered-${id} ${r.backup}`)}</code></details>` : ""}
     ${cache?.error || r.cleanup_error ? `<p class="review-error">${esc(cache?.error || r.cleanup_error)}</p>` : ""}
     ${cache?.error && !cache.review ? '<button data-decision="refresh">重新讀取</button>' : ""}
-    ${pending ? `<p class="review-note">選了就會放進你的資料夾（<code>${esc(r.target)}</code>）。</p>` : ""}
+    ${pending ? `<p class="review-note">選了就會放進你的資料夾。</p>` : ""}
     <footer>${pending ? button("merge", "用這一版") + button("discard", "不用，先備份起來") + (r.status === "conflict" ? eligible("worktree").map(a => button("resolve-" + a, "請 " + aname(a) + " 整理")).join("") : "")
         : r.cleaned ? "<span>副本已經清掉</span>" : button(r.status === "merged" ? "merge" : "discard", "再清一次副本")}</footer>
   </section>`;
@@ -630,7 +715,7 @@ function render() {
       const mode = m.agents && (m.worktrees ? "各做一版" : m.direct_writer ? `${anyName(m.direct_writer, aname(m.direct_writer))} 動手改，其他人看` : "大家一起看");
       h += `<div class="m user" style="--c:${color(speakerId(m))}">${filesHTML(m.files)}${m.text ? `<div class="bubble">${bubbleText(m.text)}</div>` : ""}` +
         (m.agents ? `<div class="to">${mode}</div>` : "") +
-        (m.steps ? `<div class="to">依序分派：<span class="no-i18n">${m.steps.map(s => esc(s.name)).join(" → ")}</span></div>` : "") + `</div>`;
+        (m.steps ? `<div class="to">依序進行：<span class="no-i18n">${m.steps.map(s => esc(s.name)).join(" → ")}</span></div>` : "") + `</div>`;
       if (m.steps && !assigned.get(m.id).done) h += skippedHTML(m, 0);
       if (m.agents) {
         h += `<div class="group ${m.worktrees ? "cards" : "says"}">`;
@@ -657,14 +742,15 @@ function render() {
   const fresh = !!cur && !msgs.length && !runs.length;
   document.body.classList.toggle("fresh", fresh);
   if (fresh) h = `<h2 class="hello">「<span class="no-i18n">${esc(cur.name)}</span>」今天要做什麼？</h2>`;
-  // A sync or another writer's review can redraw a card opened from the queue.
-  const focused = box.querySelector(".live-approvals .approval:focus")?.dataset;
+  // A sync or another writer's review can redraw the room while someone is reading a card. Keep that card as it is.
+  const reading = new Map([...box.querySelectorAll(".live-approvals .approval")].map(card => [card.dataset.approval, card]));
+  const focused = document.activeElement?.closest(".live-approvals .approval") && document.activeElement;
   box.innerHTML = h;
-  if (focused) {
-    const same = [...box.querySelectorAll(".live-approvals .approval")].find(card =>
-      card.dataset.run === focused.run && card.dataset.approval === focused.approval);
-    same?.focus({preventScroll: true});
+  for (const card of box.querySelectorAll(".live-approvals .approval")) {
+    const same = reading.get(card.dataset.approval);
+    if (same) card.replaceWith(same);
   }
+  if (focused?.isConnected) focused.focus({preventScroll: true});
   renderIdeas(fresh);
   loadVisibleReviews();
   renderLive();
@@ -695,7 +781,7 @@ function liveHTML(r) {
     <div class="who"><b class="no-i18n">${esc(speaker(r))}</b><span class="elapsed"></span>
     ${r.analysis ? `<button type="button" class="stop-reply" data-stop="${esc(r.run_id)}" aria-label="停止 ${esc(speaker(r))}">停止 <span class="no-i18n">${esc(speaker(r))}</span></button>` : ""}</div>
     ${stepHTML(r.step)}
-    <div class="live-tools"></div><div class="body"></div><div class="live-approvals">${(r.approvals || []).map(approvalHTML).join("")}</div>
+    <div class="live-tools"></div><div class="body"></div><div class="live-approvals">${(r.approvals || []).map((a) => approvalHTML(a, r)).join("")}</div>
     </div>
   </div>`;
 }
@@ -956,55 +1042,48 @@ function floatBy(el, at, end) {
 }
 
 const DIRECT = "會直接執行指令，不會先問你";
-// The name the person gave that computer. Its address is only for a computer nobody named.
-const hostLabel = (target) => (HN === "主機" ? target : HN);
-function approvalNotice(info, {agent, name, detail, policy} = {}) {
+// The paired computer goes by the name the person gave it. An address only shows for a computer that is no longer paired.
+const hostLabel = (target) => (target && target !== HOST_SSH ? target : HN);
+const onPlace = (target) => `<span>${esc(at(hostLabel(target)))}</span>`;
+const TICK_ICON = '<path d="M5 8l2 2 4-4"/><circle cx="8" cy="8" r="6"/>';
+const WARN_ICON = '<path d="M7 2.7a1.15 1.15 0 0 1 2 0l5.3 9.2a1.15 1.15 0 0 1-1 1.7H2.7a1.15 1.15 0 0 1-1-1.7zM8 6v3m0 2v.2"/>';
+/* How this companion asks before it acts. In the message box (short) only the label shows, and the reason waits behind ? */
+function approvalNotice(info, {agent, name, detail, policy, short} = {}) {
   if (!info || info.mode === "parallel") return "";
-  const interactive = info.mode === "interactive" || info.mode === "ssh_interactive";
-  let label, explanation;
-  if (info.mode === "ssh_group") {
-    name = hostLabel(info.target);
-    label = info.group === "analysis" ? "已連上，大家只看不改" : info.group === "direct" ? "動手的那位會先問你" : "每位動手前都會先問你";
-    explanation = info.group === "analysis" ? "只會讀那台電腦上的檔案。"
-      : info.group === "direct" ? "同意後，它會直接改那台電腦上的檔案。" : "同意後在那台電腦的副本裡改，做完再由你挑。";
-  } else if (info.mode === "ssh_interactive" || info.mode === "ssh_unavailable") {
-    name = [name, hostLabel(info.target), info.route?.profile].filter(Boolean).join(" · ");
-    label = interactive ? "已連上" : "現在連不上";
-    if (!interactive && hostUpdating) explanation = "正在更新遠端電腦，請稍候。";
-    else if (!interactive) explanation = "請先按「再檢查一次」。還是不行的話，按「重新連線」。";
-    else if (info.route?.scratch_id) explanation = "這個資料夾沒有同步到另一台電腦，工作會在那邊的暫存資料夾進行，仍可能改到那台電腦的檔案。";
-    else explanation = "需要你同意時會先問你，其他操作會直接執行，可能改到檔案。";
-  } else if (interactive) {
-    label = policy ? "人工核准" : "需要你同意時會先問你";
-    explanation = policy ? "需要你同意時會先問你。只有 CLI 要求核准時才會顯示卡片。" : "對話裡會出現卡片，按了同意才會繼續。";
-    if (policy === "auto") {
-      label = "自動放行已開啟";
-      explanation = agent === "hermes" || agent?.startsWith("hermes:")
-        ? "只自動允許支援本輪核准的一般指令，依每次請求判斷。"
-        : "符合條件的操作會自動允許，額外權限仍會詢問。";
-    }
-  } else if (info.mode === "worktree" || info.mode === "direct") {
-    label = info.mode === "direct" ? "動手的那位會先問你" : "每位動手前都會先問你";
-    explanation = info.mode === "direct" ? "同意後，它會直接改你的檔案。" : "同意後在各自的副本裡改，做完再由你挑。";
-  } else if (info.mode === "legacy_handoff") {
+  const {mode, group} = info, warn = ["legacy_hermes", "custom_cli", "ssh", "ssh_unavailable"].includes(mode);
+  // The top of the chat already says so when the folder itself is on the other computer.
+  if (info.target && !(short && onHost())) name = [...new Set([name, hostLabel(info.target)])].filter(Boolean).join(" · ");
+  if (info.route?.profile && info.route.profile !== "default") name = [name, info.route.profile].filter(Boolean).join(" · ");
+  let label = "會先問你", why = "", note = "";
+  if (mode === "interactive" || mode === "ssh_interactive") {
+    if (policy === "auto") label = "一般的事不問你";
+    else why = short ? "有些小動作它會直接做，不會每次都問。" : "對話裡會出現卡片，按了同意才會繼續。";
+    if (info.route?.scratch_id) note = "這個資料夾沒有同步過去，會在那台電腦的暫存資料夾做。";
+  } else if (mode === "team") {
+    label = Teams.hasWriter() ? "有改檔權限的成員會直接改原檔" : "大家只看不改";
+  } else if (group === "analysis") label = "大家只看不改";
+  else if (mode === "worktree" || group === "worktree") label = "每位動手前都會先問你";
+  else if (mode === "direct" || group === "direct") label = "動手的那位會先問你";
+  else if (mode === "ssh_unavailable") {
+    label = "現在連不上";
+    if (hostUpdating) note = "正在更新另一台電腦，請等一下。";
+  } else if (mode === "legacy_handoff") {
     label = "接手前會先問你";
-    explanation = "同意後，這個版本的 Hermes 會直接執行指令，不再逐一問你。";
-  } else if (info.mode === "legacy_hermes") {
-    label = DIRECT;
-    explanation = "這個版本的 Hermes 沒有辦法在這裡擋下來。";
-  } else if (info.mode === "custom_cli") {
-    label = DIRECT;
-    explanation = "自己加的夥伴照它原本的設定做事，可能直接改檔案。";
-  } else if (info.mode === "ssh") {
-    label = DIRECT;
-    explanation = "在另一台電腦上工作時沒有同意卡片，可能直接改檔案。";
-  } else return "";
-  const icon = interactive || info.mode === "worktree" || info.mode === "direct"
-    ? '<path d="M5 8l2 2 4-4"/><circle cx="8" cy="8" r="6"/>'
-    : '<path d="M7 2.7a1.15 1.15 0 0 1 2 0l5.3 9.2a1.15 1.15 0 0 1-1 1.7H2.7a1.15 1.15 0 0 1-1-1.7zM8 6v3m0 2v.2"/>';
-  return `<div class="approval-mode" data-mode="${esc(info.mode)}">
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">${icon}</svg>
-    <div>${name ? `<span class="no-i18n">${esc(name)}</span> · ` : ""}<strong>${label === DIRECT ? '<i class="long">會直接執行指令，</i>不會先問你' : label}</strong> <span class="why">${esc(detail || explanation)}</span></div></div>`;
+    why = "同意後，這個版本的 Hermes 會直接執行指令，不再逐一問你。";
+  } else {
+    label = '<i class="long">會直接執行指令，</i>不會先問你';
+    why = {legacy_hermes: "這個版本的 Hermes 沒有辦法在這裡擋下來。", custom_cli: "自己加的夥伴照它原本的設定做事，可能直接改檔案。"}[mode]
+      || "在另一台電腦上工作時沒有同意卡片，可能直接改檔案。";
+  }
+  if (detail) why = detail;
+  // Beside the message box, a warning keeps its reason one tap away. In settings it is always in sight.
+  if (warn && !short) { note ||= why; why = ""; }
+  // This folder's own setting can be switched right here.
+  const text = short && policy && mode === "interactive" && !onHost()
+    ? `<button type="button" class="ask" aria-haspopup="menu" aria-expanded="false" title="要不要先問你">${label}${DOWN_SVG}</button>` : `<strong>${label}</strong>${why ? explain(why) : ""}`;
+  return `<div class="approval-mode${mode === "team" || note || (name && info.target) ? " own-line" : ""}${policy === "auto" && mode === "interactive" ? " auto" : ""}" data-mode="${esc(mode)}">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">${warn || mode === "legacy_handoff" ? WARN_ICON : TICK_ICON}</svg>
+    <div>${name ? `<span class="no-i18n">${esc(name)}</span> · ` : ""}${text}${note ? ` <span class="why">${note}</span>` : ""}</div></div>`;
 }
 
 // Resolve @Hermes exactly as send() does, including a selected local instance.
@@ -1020,8 +1099,8 @@ function draftAgent(handle) {
 // Keep the original destination across catalog refreshes, even if a former
 // @nickname now parses as ordinary text or points to a different instance.
 let draftApproval = null;
-const recipientChanged = "收件對象已變更，請重新選一位夥伴，或修改開頭的 @點名。";
-const modeChanged = "核准方式已變更，請確認提示後再送出。";
+const recipientChanged = "收件的夥伴變了，請重新選一位，或改開頭的 @名字。";
+const modeChanged = "這位夥伴問你的方式變了，看一下旁邊的提示再送出。";
 // What the user decided about the names in this draft. Emptying the box forgets it.
 const newAssign = () => ({off: false, plain: new Set(), access: new Map()});
 let assign = newAssign();
@@ -1080,23 +1159,23 @@ function renderApprovalHint(draft, running) {
   }
   const agent = running?.agent || recipient;
   const info = running ? running.approval : recipientApproval(agent, target.key);
-  const name = running ? speaker(running) : draft.handle?.nickname || (agent !== selected ? aname(agent) : "");
+  const name = running ? (speakerId(running) === selected ? "" : speaker(running)) : draft.handle?.nickname || (agent !== selected ? aname(agent) : "");
   let html = "";
   if (!hostOffline(cur)) {
-    if (!running && draft.steps) {
+    if (draft.mode === "team" && (Teams.current() || !onHost() || groupRevision)) {
+      // Team members have task-specific grants. The solo shortcut does not apply.
+      html = approvalNotice({mode: "team"});
+    } else if (!running && draft.steps) {
       // renderPlan() says how each of them asks.
     } else if (!running && draft.mode) {
       if (onHost()) {
-        html = approvalNotice({mode: groupRevision ? "ssh_group" : "ssh_unavailable", group: target.group, target: HOST_SSH});
+        html = approvalNotice({mode: groupRevision ? "ssh_group" : "ssh_unavailable", group: groupRevision && target.group, target: HOST_SSH}, {short: true});
       } else if (["worktree", "direct"].includes(draft.mode)) {
-        html = approvalNotice({mode: draft.mode});
+        html = approvalNotice({mode: draft.mode}, {short: true});
       }
     } else if (!running?.analysis && (running || ORDER.includes(agent))) {
       const policy = running && running.auto_revision !== chatPolicy?.revision ? "manual" : chatPolicy?.mode;
-      html = approvalNotice(info, {agent, name, policy});
-      if (info?.mode === "interactive" && policy === "auto") {
-        html += '<button type="button" class="policy-link">管理權限</button>';
-      }
+      html = approvalNotice(info, {agent, name, policy: policy || "manual", short: true});
     }
     if (!running && changedRecipient(target)) html += '<div class="approval-mode changed">' + recipientChanged + '</div>';
     else if (!running && draftApproval && draftApproval.revision !== chatPolicy?.revision) {
@@ -1111,15 +1190,11 @@ function renderApprovalHint(draft, running) {
   node._notice = html;
   node.hidden = !html;
   node.innerHTML = html;
-  const manage = node.querySelector(".policy-link");
-  if (manage) manage.onclick = () => openSettings("sp-policy");
-  // The short warning sits beside the send button, so it never moves the box. The reason is one hover away.
-  const why = node.querySelector(".approval-mode:not([data-mode=interactive]):not(.changed) .why")?.textContent || "";
-  if (why) node.title = why; else { node.removeAttribute("title"); delete node.dataset.tip; }
 }
+$("#approvalHint").onclick = (e) => { if (e.target.closest(".ask")) policyManager.toggleMenu(); };
 
 /* Who does what, in order, and who may change files. Shown before anything is sent. */
-const askText = {interactive: "需要你同意時會先問你", ssh_interactive: "需要你同意時會先問你", legacy_handoff: "接手前會先問你"};
+const askText = {interactive: "會先問你", ssh_interactive: "會先問你", legacy_handoff: "接手前會先問你"};
 const planMode = {analysis: "目前是「大家一起看」，所以先設成只看。", direct: "目前是多人模式，所以先設成只看。"};
 function renderPlan(draft) {
   const node = $("#plan");
@@ -1130,8 +1205,8 @@ function renderPlan(draft) {
       const auto = s.mode === "interactive" && chatPolicy?.mode === "auto" && !remote;
       remote ||= s.mode === "ssh_interactive";
       const how = s.error ? `<small class="bad">${s.error}</small>` : s.access === "read" ? ""
-        : `<small${askText[s.mode] && !auto ? "" : ' class="bad"'}>${auto ? "自動放行已開啟" : askText[s.mode] || DIRECT}</small>`;
-      const access = [["read", "只看"], ["write", "可改檔"]].map(([k, label]) =>
+        : `<small${askText[s.mode] && !auto ? "" : ' class="bad"'}>${auto ? "一般的事不問你" : askText[s.mode] || DIRECT}</small>`;
+      const access = [["read", "只看"], ["write", "可以改檔案"]].map(([k, label]) =>
         `<button type="button" data-step="${i}" data-access="${k}" aria-pressed="${s.access === k}">${label}</button>`).join("");
       return `<li style="--c:${color(s.agent)}"><span class="tiny">${portrait(s.agent)}</span>
         <div class="job"><b class="no-i18n">${esc(s.name)}</b> <span class="no-i18n">${esc(s.text)}</span>${how}</div>
@@ -1143,7 +1218,7 @@ function renderPlan(draft) {
       const give = free.map(m => `<button type="button" data-unknown="${i}" data-name="${esc(m.insert)}">交給 <span class="no-i18n">${esc(m.insert)}</span></button>`).join("");
       return `<div class="lost"><span>${x.word ? `沒有夥伴叫 <b class="no-i18n">@${esc(x.word.slice(0, 24))}</b>` : "有一個 @ 後面還沒有名字"}</span>${give}<button type="button" data-unknown="${i}">當成一般文字</button></div>`;
     }).join("");
-    const hint = paired && draft.steps?.some(s => s.access === "write") ? "選「可改檔」的夥伴會直接在原專案工作。"
+    const hint = paired && draft.steps?.some(s => s.access === "write") ? "選「可以改檔案」的夥伴會直接改你的檔案。"
       : paired ? planMode[paired] || planMode.direct : "";
     html = !draft.steps ? unknown : (draft.context ? `<p class="shared"><span>大家都會看到：</span><span class="no-i18n">${esc(draft.context)}</span></p>` : "") +
       `<ol>${rows}</ol>${unknown}<p class="rule"><span>依序進行，做完交給下一位。${hint}</span>` +
@@ -1194,7 +1269,7 @@ function renderRunStatus() {
     $("#input").placeholder = active.length ? `${active.map(speaker).join("、")} 正在忙…`
       : `${runs.map(speaker).join("、")} 在等你決定…`;
     if (runs[0].analysis) {
-      $("#sendBtn").textContent = !active.length ? "等待核准"
+      $("#sendBtn").textContent = !active.length ? "在等你決定"
         : active.some(r => r.worktree || r.direct_writer) ? "改檔中" : "分析中";
     }
   }
@@ -1240,8 +1315,9 @@ function renderComposer() {
   note.hidden = !!plan || ask || !paired || paired === "team" || paired === "analysis" || !!runs.length;
   note.textContent = note.hidden ? "" : repoHint;
   if (ask) {
-    const choices = [["建立起始版本", () => {
-      if (confirm("用資料夾現在的內容建立一份起始版本（Git 提交）？\n只會存在這台電腦上，不會上傳。")) selectWorktrees(true);
+    hint.insertAdjacentHTML("beforeend", explain("只會存在這個資料夾裡，不會上傳。") + "<br>");
+    const choices = [["存一份，開始", () => {
+      if (confirm("要把目前的檔案存成第一份 Git 紀錄嗎？只會存在這個資料夾裡，不會上傳。")) selectWorktrees(true);
     }], ...draft.agents.filter(a => validGroup("direct", draft.agents, a)).map(a => ["只讓 " + aname(a) + " 動手", () => {
       draftApproval = null;
       paired = "direct"; directWriter = a; repoHint = aname(a) + " 會直接改你的檔案，其他人只看。"; renderComposer();
@@ -1266,7 +1342,7 @@ function renderComposer() {
     const invalid = draft.mode && !validGroup(draft.mode, draft.agents, directWriter);
     btn.textContent = "送出"; btn.classList.remove("stop");
     btn.disabled = !!issue || invalid || !selected || hostOffline(cur) || (!draft.text && !pending.some(p => p.status === "ok"));
-    btn.title = issue || (paired === "nogit" && !plan ? "先決定要不要建立起始版本。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行");
+    btn.title = issue || (paired === "nogit" && !plan ? "先按「存一份，開始」。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行");
   }
 }
 
@@ -1752,7 +1828,7 @@ function settingsModelBlock(a, labelPrefix, sObj, hostMode) {
   if (sObj.efforts?.length) {
     const curEff = reasoningOption(sObj, "effort");
     html += `<div class="sp-subrow">` +
-      `<div class="sp-info"><b>${esc(labelPrefix)}想多深</b><p class="sp-desc">想得越深越仔細，也越花時間。</p></div>` +
+      `<div class="sp-info"><b>${esc(labelPrefix)}想多深</b>${explain("想得越深越仔細，也越花時間。")}</div>` +
       `<div class="sp-ctrl"><select class="sp-select" data-sp-effort="${esc(a)}" data-sp-host="${hostMode}" aria-label="想多深">` +
       reasoningOptions(sObj, "effort").map(([id, lab]) => `<option value="${esc(id)}"${id === curEff ? " selected" : ""}>${esc(lab)}</option>`).join("") + `</select></div></div>`;
   }
@@ -1777,7 +1853,7 @@ function renderSettingsPage() {
     ["sp-agents", "夥伴"],
     ["sp-custom", "自己加的夥伴"],
     ["sp-hermes", "Hermes 的身分"],
-    ["sp-policy", "專案權限"],
+    ["sp-policy", "要不要先問你"],
     ["sp-look", "外觀與語言"],
     ["sp-behavior", "對話習慣"],
     ["sp-machines", "電腦與連線"],
@@ -1844,12 +1920,6 @@ function renderSettingsPage() {
           cfgRows += settingsModelBlock(a, `${HN} `, st.host, "host");
         }
       }
-      cfgRows += `<div class="sp-subrow">` +
-        `<div class="sp-info"><b>執行檔</b><p class="sp-desc">${settingsData.can_edit_cli
-          ? `想換成其他版本時才需要改，平常是 <code>${esc(cfgA.default_bin)}</code>。`
-          : "只能在執行 AgentRoom 的那台 Mac 上更改。"}</p></div>` +
-        `<div class="sp-ctrl sp-inline"><input class="sp-in mono" data-sp-bin="${esc(a)}" value="${esc(cfgA.bin || "")}" placeholder="${esc(cfgA.default_bin)}" ${settingsData.can_edit_cli ? "" : "readonly"}>` +
-        `<button type="button" class="sp-btn" data-sp-bin-save="${esc(a)}" ${settingsData.can_edit_cli ? "" : "disabled"}>套用</button></div></div>`;
     }
     return `<div class="sp-card" id="sp-agent-${esc(a)}" style="--c:${color(a)}">` +
       `<div class="sp-card-head">` +
@@ -1859,7 +1929,7 @@ function renderSettingsPage() {
         `<label class="sp-switch" title="開啟或關閉 ${esc(st.name || a)}"><input type="checkbox" data-sp-enable="${esc(a)}"${cfgA.enabled ? " checked" : ""}><span></span></label></div>` +
       `</div>` +
       (cfgA.enabled && st.hint && activeState !== "ok" ? `<div class="sp-warn">${esc(st.hint)}</div>` : "") +
-      `<div class="face-sec"><b>角色</b><span class="sp-desc">選一個喜歡的樣子，同一個角色只能給一位。</span>${facePicker(a)}</div>` +
+      `<div class="face-sec"><b>角色</b>${explain("選一個喜歡的樣子，同一個角色只能給一位。")}${facePicker(a)}</div>` +
       (cfgRows ? `<div class="sp-subrows">${cfgRows}</div>` : "") +
     `</div>`;
   }).join("");
@@ -1873,7 +1943,7 @@ function renderSettingsPage() {
   }
   if (allAgents.hermes?.local?.nickname_key && !unavailableHermes.has("native")) {
     const loc = allAgents.hermes.local;
-    hermesItems.push({ key: "native", name: "Hermes · 原生", kind: LN, model: loc.model, state: loc.state, nickname: loc.nickname || "" });
+    hermesItems.push({ key: "native", name: "Hermes", kind: LN, model: loc.model, state: loc.state, nickname: loc.nickname || "" });
   }
   for (const item of localHermes) {
     hermesItems.push({ who: "hermes:" + item.id, key: "instance:" + item.id, name: "Hermes · " + item.name, kind: item.kind, model: item.model, state: item.state, nickname: item.nickname || "" });
@@ -1884,10 +1954,10 @@ function renderSettingsPage() {
       <div class="sp-subrow">
         <div class="sp-info">
           <div class="sp-hrow">${item.who ? `<span class="tiny">${portrait(item.who)}</span>` : ""}<b>${esc(item.name)}</b><span class="sp-tag">${esc(item.kind)}</span>${item.model ? `<span class="sp-tag">${esc(item.model)}</span>` : ""}</div>
-          <p class="sp-desc">${esc(STATE_LABELS[item.state] || "連不上")}。取了暱稱後，在訊息開頭打 <code class="ui-label">@暱稱</code> 就能直接叫它。</p>
+          ${item.state === "ok" ? "" : `<p class="sp-desc">${esc(STATE_LABELS[item.state] || "連不上")}</p>`}
         </div>
         <div class="sp-ctrl sp-inline">
-          <input class="sp-in sm" data-sp-nick="${esc(item.key)}" value="${esc(item.nickname)}" placeholder="暱稱（選填）" maxlength="32">
+          <input class="sp-in sm" data-sp-nick="${esc(item.key)}" value="${esc(item.nickname)}" placeholder="暱稱（選填）" maxlength="32">${explain("取了暱稱後，在訊息開頭打 @暱稱 就能直接叫它。")}
           <button type="button" class="sp-btn" data-sp-nick-save="${esc(item.key)}">儲存</button>
           <button type="button" class="sp-btn ghost-danger" data-sp-unbind="${esc(item.key)}">請它離開</button>
         </div>
@@ -1930,39 +2000,27 @@ function renderSettingsPage() {
         ${HOST_SSH ? `<button type="button" class="sp-btn ghost-danger" id="spUnpairHost">中斷連線</button>` : ""}
       </div>
     </div>
-    <div class="sp-subrow col">
-      <div class="sp-info"><b>資料夾對照</b><p class="sp-desc">兩台電腦用 Resilio Sync 之類的工具同步同一份檔案時才需要。左邊填這台的位置，右邊填另一台的。</p></div>
-      <div class="sp-pm-list" id="spPathMap">${pmRows || `<div class="sp-desc">還沒有對照</div>`}</div>
-      <div class="sp-inline"><button type="button" class="sp-btn" id="spAddPathMap">＋ 加一組</button><button type="button" class="sp-btn primary-soft" id="spSavePathMap">儲存對照</button></div>
-    </div>
-    <div class="sp-subrow">
-      <div class="sp-info"><b>允許連進來的網址</b><p class="sp-desc">從手機或別台電腦打開 AgentRoom 時會用到，例如 Tailscale 給你的名稱。有好幾個就用逗號隔開。</p></div>
-      <div class="sp-ctrl sp-inline">
-        <input class="sp-in mono" id="spExtraHosts" value="${esc((gen.extra_hosts || []).join(", "))}" placeholder="例如 my-mac.tailnet.ts.net">
-        <button type="button" class="sp-btn" id="spSaveExtraHosts">儲存</button>
-      </div>
-    </div>
   </div>`;
 
   const behaviorHTML = `<div class="sp-card">
     <div class="sp-subrow">
-      <div class="sp-info"><b>夥伴之間最多接力幾次</b><p class="sp-desc">只適用於透過 API 明確授權的接力。交出去和交回來各算一次，設成 0 會停用。團隊協作另依會議設定。</p></div>
+      <div class="sp-info"><b>夥伴之間最多接力幾次</b>${explain("只適用於透過 API 明確授權的接力。交出去和交回來各算一次，設成 0 會停用。團隊協作另依會議設定。")}</div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spHandoffLimit" min="0" max="20" value="${gen.handoff_limit}"></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>多久沒反應就停下來（秒）</b><p class="sp-desc">避免卡住還一直等。</p></div>
+      <div class="sp-info"><b>多久沒反應就停下來（秒）</b>${explain("避免卡住還一直等。")}</div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spFirstOut" min="10" max="3600" value="${gen.first_output_seconds}"></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>最多等另一台電腦同步多久（秒）</b><p class="sp-desc">請另一台電腦上的 Hermes 幫忙時，會先等檔案同步過去。設成 0 就不等。</p></div>
+      <div class="sp-info"><b>最多等另一台電腦同步多久（秒）</b>${explain("請另一台電腦上的 Hermes 幫忙時，會先等檔案同步過去。設成 0 就不等。")}</div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spSyncWait" min="0" max="3600" value="${gen.sync_wait_seconds}"></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>接手時帶多少對話（字）</b><p class="sp-desc">字數越多，接手的夥伴越清楚前面說過什麼。</p></div>
+      <div class="sp-info"><b>接手時帶多少對話（字）</b>${explain("字數越多，接手的夥伴越清楚前面說過什麼。")}</div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spCtxChars" min="1000" max="200000" step="500" value="${gen.context_chars}"></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>單則訊息最多帶多少字</b><p class="sp-desc">避免一則很長的回覆佔滿空間。</p></div>
+      <div class="sp-info"><b>單則訊息最多帶多少字</b>${explain("避免一則很長的回覆佔滿空間。")}</div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spPerMsg" min="500" max="100000" step="500" value="${gen.per_message_chars}"></div>
     </div>
     <div class="sp-card-foot"><button type="button" class="sp-btn primary-soft" id="spSaveBehavior">儲存</button></div>
@@ -1973,23 +2031,44 @@ function renderSettingsPage() {
     `<span class="pic" aria-hidden="true">${portrait("claude")}${portrait("codex")}</span><span class="cap">${name}</span></button>`;
   const lookHTML = `<div class="sp-card">
     <div class="sp-subrow">
-      <div class="sp-info"><b>跟隨系統</b><p class="sp-desc">${Look.follow ? `Mac 現在是${Look.systemDark ? "深色" : "淺色"}，AgentRoom 會一起切換。` : "打開後，會跟著 Mac 的深淺色一起切換。"}</p></div>
+      <div class="sp-info"><b>跟隨系統</b></div>
       <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spFollow" aria-label="跟隨系統外觀"${Look.follow ? " checked" : ""}><span></span></label></div>
     </div>
     <div class="modes" role="radiogroup" aria-label="外觀">${mode("light", "淺色")}${mode("dark", "深色")}</div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>語言</b><p class="sp-desc">選擇英文介面時，內建夥伴預設用英文回覆。既有對話會保留原文。</p></div>
+      <div class="sp-info"><b>語言</b>${explain("選擇英文介面時，內建夥伴預設用英文回覆。既有對話會保留原文。")}</div>
       <div class="sp-ctrl"><div class="sp-pills" role="group" aria-label="語言" id="settingsLanguages"></div></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>改完自動更新預覽</b><p class="sp-desc">預覽打開時，夥伴每次做完就重新整理。</p></div>
+      <div class="sp-info"><b>改完自動更新預覽</b>${explain("預覽打開時，夥伴每次做完就重新整理。")}</div>
       <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spPvAuto" aria-label="改完自動更新預覽"${pvAutoOn ? " checked" : ""}><span></span></label></div>
     </div>
   </div>`;
+  // Where each companion's program is. Only for someone who runs another version.
+  const programs = Object.entries(settingsData.agents).filter(([, x]) => x.enabled).map(([a, x]) => `<div class="sp-inline sp-program">
+      <label for="spBin-${esc(a)}" class="no-i18n">${esc(nameOf(a))}</label>
+      <input class="sp-in mono" id="spBin-${esc(a)}" data-sp-bin="${esc(a)}" value="${esc(x.bin || "")}" placeholder="${esc(x.default_bin)}" ${settingsData.can_edit_cli ? "" : "readonly"}>
+      <button type="button" class="sp-btn" data-sp-bin-save="${esc(a)}" ${settingsData.can_edit_cli ? "" : "disabled"}>套用</button></div>`).join("");
   const systemHTML = `<div class="sp-card">
     <div class="sp-subrow">
-      <div class="sp-info"><b>保留原始輸出</b><p class="sp-desc">找問題時才需要打開。會把每次執行的指令和輸出存進資料夾裡的 <code>.agentroom/raw/</code>。</p></div>
+      <div class="sp-info"><b>保留原始輸出</b>${explain("會把每次執行的指令和輸出存進資料夾裡的 .agentroom/raw/。")}<p class="sp-desc">找問題時才需要打開。</p></div>
       <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spDebugRaw"${gen.debug_raw ? " checked" : ""}><span></span></label></div>
+    </div>
+    <div class="sp-subrow col">
+      <div class="sp-info"><b>資料夾對照</b>${explain("兩台電腦用 Resilio Sync 之類的工具同步同一份檔案時才需要。左邊填這台的位置，右邊填另一台的。")}</div>
+      <div class="sp-pm-list" id="spPathMap">${pmRows || `<div class="sp-desc">還沒有對照</div>`}</div>
+      <div class="sp-inline"><button type="button" class="sp-btn" id="spAddPathMap">＋ 加一組</button><button type="button" class="sp-btn primary-soft" id="spSavePathMap">儲存對照</button></div>
+    </div>
+    <div class="sp-subrow">
+      <div class="sp-info"><b>允許連進來的網址</b>${explain("從手機或別台電腦打開 AgentRoom 時會用到，例如 Tailscale 給你的名稱。有好幾個就用逗號隔開。")}</div>
+      <div class="sp-ctrl sp-inline">
+        <input class="sp-in mono" id="spExtraHosts" value="${esc((gen.extra_hosts || []).join(", "))}" placeholder="例如 my-mac.tailnet.ts.net">
+        <button type="button" class="sp-btn" id="spSaveExtraHosts">儲存</button>
+      </div>
+    </div>
+    <div class="sp-subrow col">
+      <div class="sp-info"><b>夥伴的程式放在哪裡</b>${explain(settingsData.can_edit_cli ? "想換成其他版本時才需要改。" : "只能在打開 AgentRoom 的那台 Mac 上改。")}</div>
+      ${programs}
     </div>
   </div>`;
 
@@ -2182,7 +2261,7 @@ $("#settingsPage .sp-recheck").onclick = async () => {
 
 /* The folder itself is one hover away. Only another computer is worth a word in the header. */
 function renderPath() {
-  $("#ppath").textContent = hostOffline(cur) ? `在${cur.ssh_target || HN}上，還沒連線` : onHost() ? `在${HN}上` : "";
+  $("#ppath").textContent = hostOffline(cur) ? `${at(cur.ssh_target || HN)}，還沒連線` : onHost() ? at(HN) : "";
   $("#pname").title = tilde(cur.path) + (onHost() ? (cur.local ? `，點一下在 Finder 打開這台電腦上的副本` : `，只在${HN}上`) : "，點一下在 Finder 打開");
 }
 
@@ -3049,8 +3128,10 @@ function connect(id) {
         const box = $("#msgs");
         const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
         const old = Array.from(list.children).find(el => el.dataset.approval === a.approval_id);
-        if (old) old.outerHTML = approvalHTML(a);
-        else list.insertAdjacentHTML("beforeend", approvalHTML(a));
+        const answered = old?.matches(".approval") && a.status !== "pending";
+        if (old) old.outerHTML = approvalHTML(a, run);
+        else list.insertAdjacentHTML("beforeend", approvalHTML(a, run));
+        if (answered) holdOthers();
         if (nearBottom) box.scrollTop = box.scrollHeight;
       }
       queueLive();
@@ -3082,6 +3163,12 @@ async function stopRun(runId) {
 $("#msgs").addEventListener("click", e => {
   const decision = e.target.closest(".approval button[data-decision]");
   if (decision) return submitApproval(decision);
+  const clip = e.target.closest("[data-unclip]");
+  if (clip) {
+    const all = clip.parentElement.classList.toggle("all");
+    clip.textContent = all ? "收起" : unclipText(+clip.dataset.lines);
+    return;
+  }
   const help = e.target.closest("[data-help]");
   if (help) return helpWith(help);
   const button = e.target.closest("[data-stop]");
@@ -3123,8 +3210,8 @@ function planDraft({context, steps, unknown}, text) {
       : !ORDER.includes(agent) ? "這位夥伴不能在這個資料夾工作。"
       : state && !["ok", "checking"].includes(state) ? (issueText[state] || "連不上") + "，請先處理或換一位。"
       : !task ? "還沒寫要做什麼。"
-      : read && AG[agent].custom ? "自己加的夥伴不能限制為只看。"
-      : read && !eligible("analysis").includes(agent) ? "這位現在不能限制為只看。"
+      : read && AG[agent].custom ? "自己加的夥伴沒辦法限制成只看。"
+      : read && !eligible("analysis").includes(agent) ? "這位現在沒辦法限制成只看。"
       : mode === "ssh_unavailable" ? "現在連不上，請檢查那台電腦的連線後再試。" : "";
     return {agent, key, slot, access, mode, error, text: task, called: name.name, nickname: name.nickname,
       name: name.nickname || aname(agent) || name.name, revision: read ? (onHost() ? groupRevision : undefined) : info?.remote_revision};
@@ -3245,7 +3332,7 @@ async function send() {
     if (onHost() && (!groupRevision || (draftApproval?.pid === cur.id && draftApproval.remoteRevision !== groupRevision))) {
       await loadAgents(true);
       if (draftApproval?.pid === cur?.id) draftApproval.remoteRevision = groupRevision;
-      return toast("請核對 SSH 主機與核准方式後再送出。");
+      return toast("另一台電腦的狀態變了，看一下旁邊的提示再送出。");
     }
     if (!paired && !confirm(I18N.t("這次請點名的夥伴一起看？取消會保留草稿。"))) return;
     target = { agents: draft.agents, mode: draft.mode, writer: directWriter, mention: draft.mention,
@@ -3258,7 +3345,7 @@ async function send() {
     if (!ORDER.includes(agent)) return toast("這位夥伴不能在這個資料夾工作。");
     if (mode === "ssh_unavailable") {
       await loadAgents(true);
-      return toast("請核對 SSH 主機與核准方式後再送出。");
+      return toast("另一台電腦的狀態變了，看一下旁邊的提示再送出。");
     }
     if (draftApproval?.pid === cur.id && (draftApproval.mode !== mode || draftApproval.remoteRevision !== destination.remoteRevision)) {
       draftApproval.mode = mode;

@@ -32,6 +32,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { border: 0; background: none; cursor: pointer; padding: 0; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 input::placeholder, textarea::placeholder { color: var(--ink-3); opacity: 1; }
+textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 a { color: inherit; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
 
 /* ---------------------------------------------------------------- buttons and fields */
@@ -327,8 +328,8 @@ summary::-webkit-details-marker { display: none; }
 .review-files button span { color: var(--ink); min-width: 0; }
 .review-files button:hover, .review-files button[aria-expanded=true] { background: var(--hover); }
 .review-patch { padding: 12px 14px; background: var(--code); border-radius: 12px; overflow: auto; max-height: 14rem; font: 12.5px/1.6 ui-monospace, "SF Mono", Menlo, monospace; margin: 4px 0; }
-.review-patch .add { display: inline; min-height: 0; padding: 0; margin: 0; border-radius: 0; color: inherit; background: color-mix(in srgb, #44ad75 24%, transparent); }
-.review-patch .del { background: color-mix(in srgb, #dd6659 22%, transparent); }
+:is(.review-patch, .approval .diff) .add { display: inline; min-height: 0; padding: 0; margin: 0; border-radius: 0; color: inherit; background: color-mix(in srgb, #44ad75 24%, transparent); }
+:is(.review-patch, .approval .diff) .del { background: color-mix(in srgb, #dd6659 22%, transparent); }
 .review footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .review footer button { min-height: 36px; padding: 0 14px; border-radius: 11px; font-weight: 600; font-size: 14px; background: var(--hover); }
 .review footer button:hover { background: var(--press); }
@@ -338,29 +339,47 @@ summary::-webkit-details-marker { display: none; }
 .review-error { color: var(--danger); overflow-wrap: anywhere; }
 .review code { display: block; overflow-wrap: anywhere; font: 12.5px/1.6 ui-monospace, Menlo, monospace; }
 
+/* ? : what most people don't need to read, one hover or tap away */
+.explain { position: relative; display: inline-grid; place-items: center; flex: none; width: 19px; height: 19px; margin-left: 6px; border-radius: 50%; background: color-mix(in srgb, var(--ink) 10%, transparent); color: var(--ink-2); font: 600 12px/1 -apple-system, system-ui, sans-serif; vertical-align: 1px; cursor: help; }
+.explain::after { content: ""; position: absolute; inset: -11px; }
+.explain:hover, .explain:focus-visible { background: color-mix(in srgb, var(--ink) 18%, transparent); color: var(--ink); }
+
 /* someone needs a yes or no: the card stays beside their turn while the reply streams */
 .approval { --bg: color-mix(in srgb, var(--c) var(--mix), var(--paper)); background: var(--bg); border-radius: 18px; padding: 18px 20px; margin: 8px 0; min-width: 0; overflow-wrap: anywhere; }
 .approval:focus { outline: 2px solid var(--ink); outline-offset: 2px; }
 .approval h3 { font-size: 16.5px; font-weight: 650; line-height: 1.45; }
-.approval :is(.approval-context, .approval-cwd, .approval-hint, .approval-why, small, .approval-route, .approval-until) { color: var(--ink-2); font-size: 13.5px; }
-.approval pre { background: var(--paper); border-radius: 10px; padding: 11px 14px; margin: 12px 0 10px; font: 13.5px/1.6 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-.approval details pre { max-height: 18rem; overflow-y: auto; }
-.approval details { margin: 4px 0; }
-.approval-scope { font-size: 14.5px; margin: 8px 0; }
-.approval-cwd { display: flex; gap: 8px; align-items: baseline; margin: 6px 0; }
+.approval-nth { display: inline-block; margin-bottom: 6px; padding: 1px 9px; border-radius: 8px; background: color-mix(in srgb, var(--ink) 9%, transparent); font-size: 13px; font-weight: 600; }
+.approval :is(.approval-place, .approval-cwd, small, summary) { color: var(--ink-2); font-size: 13.5px; }
+.approval-why { margin-top: 6px; }
+.approval pre { background: var(--paper); border-radius: 10px; padding: 11px 14px; margin: 10px 0 0; font: 13.5px/1.6 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval .clip:not(.all) pre { max-height: calc(8 * 1.6 * 13.5px + 11px); overflow: hidden; }
+.clip:not(.all) .far, .clip.all .cut { display: none; }
+.clip .cut { font-style: normal; color: var(--ink-2); }
+.clip button { min-height: 32px; font-size: 13.5px; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
+.clip button:hover { color: var(--ink); }
+/* what it says now, and what it will say */
+.was-now { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 10px; align-items: start; margin-top: 10px; }
+.was-now + .was-now { margin-top: 6px; }
+.was-now small { min-width: 3.1em; padding-top: 11px; }
+.was-now pre { margin: 0; }
+.was-now mark { color: inherit; border-radius: 4px; background: color-mix(in srgb, var(--c) 34%, var(--paper)); }
+.was-now.was mark { background: color-mix(in srgb, var(--danger) 14%, var(--paper)); text-decoration: line-through; text-decoration-thickness: 1px; }
+.approval details { margin: 6px 0 0; }
+.approval-access { margin-top: 8px; }
+.approval-access .ui-label { font: inherit; }
+.approval-scope { font-size: 14.5px; margin-top: 10px; }
+.approval-cwd { display: flex; gap: 10px; align-items: baseline; margin: 6px 0; }
 .approval-cwd span { flex: none; }
 .approval-cwd code { min-width: 0; }
-.cards .approval-cwd code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cards .approval-cwd:hover code { white-space: normal; }
 .approval code { font-size: 13px; }
-.approval-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-.approval-actions button { white-space: normal; line-height: 1.35; padding-block: 8px; background: color-mix(in srgb, var(--ink) 9%, transparent); }
-.approval-actions button:hover { background: color-mix(in srgb, var(--ink) 15%, transparent); }
-.approval-actions button:first-child { background: var(--btn); color: var(--btn-ink); }
-.approval-actions button:first-child:hover { opacity: .88; }
-.approval-actions button[data-decision=deny] { background: none; color: var(--ink-2); font-weight: 500; }
-.approval-actions button[data-decision=deny]:hover { background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--ink); }
-.approval-hint { display: block; margin-top: 12px; }
+/* the answer stays in view, however long the card gets */
+.approval-actions { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 0; background: var(--bg); }
+.approval-actions .btn { white-space: normal; line-height: 1.35; padding-block: 8px; background: color-mix(in srgb, var(--ink) 9%, transparent); transition: opacity .2s; }
+.approval-actions .btn:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 15%, transparent); }
+.approval-actions .btn:first-child { background: var(--btn); color: var(--btn-ink); }
+.approval-actions .btn:first-child:hover:not(:disabled) { background: var(--btn); opacity: .88; }
+.approval-actions .btn[data-decision=deny]:not(:first-child) { background: none; color: var(--ink-2); font-weight: 500; }
+.approval-actions .btn[data-decision=deny]:hover:not(:disabled, :first-child) { background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--ink); }
 .approval-log { margin: 4px 0; color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; }
 .approval-log code { font-size: 13px; }
 .approval-log[data-status="unknown"] { color: var(--danger); }
@@ -383,8 +402,8 @@ summary::-webkit-details-marker { display: none; }
 #restoreDraft { margin-bottom: 6px; }
 #restoreDraft:disabled { cursor: default; background: none; }
 #worktreeHint { color: var(--ink-2); font-size: 14px; padding: 4px 2px 12px; }
-#worktreeHint button { display: inline-flex; align-items: center; min-height: 34px; margin: 6px 6px 0 0; padding: 0 13px; border-radius: 10px; background: var(--hover); color: var(--ink); font-weight: 600; font-size: 13.5px; }
-#worktreeHint button:hover { background: var(--press); }
+#worktreeHint button:not(.explain) { display: inline-flex; align-items: center; min-height: 34px; margin: 6px 6px 0 0; padding: 0 13px; border-radius: 10px; background: var(--hover); color: var(--ink); font-weight: 600; font-size: 13.5px; }
+#worktreeHint button:not(.explain):hover { background: var(--press); }
 .bench { display: flex; align-items: flex-end; padding: 0 10px; position: relative; margin-top: 10px; }
 .bench::before { content: ""; position: absolute; inset: auto 0 0; height: 32px; background: var(--floor); border-radius: 18px 18px 0 0; }
 #switch { display: flex; align-items: flex-end; gap: 4px; min-width: 0; flex: 1; }
@@ -430,17 +449,21 @@ summary::-webkit-details-marker { display: none; }
 .approval-mode strong { font-weight: 600; }
 .approval-mode i { font-style: normal; }
 .approval-mode .why { color: var(--ink-2); }
+.approval-mode .explain { margin-left: 4px; }
 .approval-mode:is([data-mode=interactive], [data-mode=ssh_interactive], [data-mode=ssh_group], [data-mode=worktree], [data-mode=direct], [data-mode=legacy_handoff]) { color: var(--ink-2); }
 .sp-subrows > .approval-mode { padding: 12px 0; }
 #approvalHint { align-self: center; flex: none; padding: 0 8px; }
 #approvalHint .approval-mode { align-items: center; gap: 5px; font-size: 13px; line-height: 1.3; white-space: nowrap; }
 #approvalHint svg { width: 15px; height: 15px; margin: 0; }
 #approvalHint strong { font-weight: 400; }
-#approvalHint .why { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
-.box:has(#approvalHint [data-mode^="ssh_"]) { flex-wrap: wrap; }
-#approvalHint:has([data-mode^="ssh_"]) { order: 1; flex: 1 0 100%; min-width: 0; padding-block: 4px; }
-#approvalHint .approval-mode[data-mode^="ssh_"] { white-space: normal; }
-#approvalHint [data-mode^="ssh_"] .why { position: static; width: auto; height: auto; clip-path: none; }
+.ask { display: inline-flex; align-items: center; gap: 4px; height: 30px; margin: 0 -5px; padding: 0 5px; border-radius: 9px; color: inherit; white-space: nowrap; }
+.ask:hover, .ask[aria-expanded=true] { background: var(--hover); color: var(--ink); }
+#approvalHint .ask svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.approval-mode[data-mode].auto { color: var(--danger); }
+/* a name or a note needs a line of its own */
+.box:has(#approvalHint .own-line) { flex-wrap: wrap; }
+#approvalHint:has(.own-line) { order: 1; flex: 1 0 100%; min-width: 0; padding-block: 4px; }
+#approvalHint .own-line { white-space: normal; }
 #approvalHint .approval-mode.changed, #deskNote { position: absolute; left: 14px; right: 14px; top: calc(100% + 3px); font-size: 13px; line-height: 1.45; }
 #deskNote { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .box:has(.changed) #deskNote { display: none; }
@@ -528,7 +551,7 @@ body.dropping #dropzone { display: flex; position: fixed; inset: 14px; z-index: 
 #toast { position: fixed; left: calc(50% + 116px); bottom: 132px; translate: -50% 0; background: var(--btn); color: var(--btn-ink); padding: 9px 16px; border-radius: 12px; font-size: 14px; width: max-content; max-width: min(460px, calc(100vw - 32px)); z-index: 90; animation: up .2s var(--ease); }
 body:has(:is(#settingsPage, #setup):not([hidden])) #toast, dialog #toast { left: 50%; bottom: 30px; }
 .tip { position: fixed; z-index: 95; background: var(--btn); color: var(--btn-ink); font-size: 13px; line-height: 1.5; padding: 5px 10px; border-radius: 9px; max-width: 280px; pointer-events: none; overflow-wrap: anywhere; animation: up .12s var(--ease); }
-#agentPopover, #modeMenu { position: fixed; z-index: 68; background: var(--paper); border-radius: 16px; box-shadow: var(--lift), 0 0 0 1px var(--line); max-width: calc(100vw - 20px); max-height: calc(100dvh - 20px); overflow-y: auto; animation: up .16s var(--ease); }
+#agentPopover, .menu { position: fixed; z-index: 68; background: var(--paper); border-radius: 16px; box-shadow: var(--lift), 0 0 0 1px var(--line); max-width: calc(100vw - 20px); max-height: calc(100dvh - 20px); overflow-y: auto; animation: up .16s var(--ease); }
 #agentPopover { width: 292px; padding: 14px 16px 10px; }
 #agentPopover h3 { font-size: 15.5px; font-weight: 650; }
 #agentPopover .pop-st { color: var(--ink-2); font-size: 14px; margin-bottom: 6px; }
@@ -541,16 +564,16 @@ body:has(:is(#settingsPage, #setup):not([hidden])) #toast, dialog #toast { left:
 #agentPopover .approval-mode { padding: 8px 0; font-size: 13.5px; }
 .pop-more { width: 100%; min-height: 38px; margin-top: 6px; text-align: left; font-size: 14px; color: var(--ink-2); box-shadow: 0 -1px 0 var(--line); }
 .pop-more:hover { color: var(--ink); }
-#modeMenu { width: 320px; padding: 8px; }
-#modeMenu button { display: grid; grid-template-columns: 20px 1fr; gap: 2px 8px; width: 100%; text-align: left; padding: 10px; border-radius: 11px; outline-offset: -2px; }
-#modeMenu button:not(:disabled):is(:hover, :focus-visible) { background: var(--hover); }
-#modeMenu button:disabled { cursor: default; }
-#modeMenu button:disabled b { opacity: .5; }
-#modeMenu [data-group-action] b { grid-column: 2; }
-#modeMenu b { font-weight: 600; }
-#modeMenu small { grid-column: 2; font-size: 13.5px; color: var(--ink-2); line-height: 1.5; }
-#modeMenu svg { width: 14px; height: 14px; margin-top: 6px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }
-#modeMenu [aria-checked=true] svg { visibility: visible; }
+.menu { width: 320px; padding: 8px; }
+.menu button { display: grid; grid-template-columns: 20px 1fr; gap: 2px 8px; width: 100%; text-align: left; padding: 10px; border-radius: 11px; outline-offset: -2px; }
+.menu button:not(:disabled):is(:hover, :focus-visible) { background: var(--hover); }
+.menu button:disabled { cursor: default; }
+.menu button:disabled b { opacity: .5; }
+.menu [data-group-action] b { grid-column: 2; }
+.menu b { font-weight: 600; }
+.menu small { grid-column: 2; font-size: 13.5px; color: var(--ink-2); line-height: 1.5; }
+.menu svg { width: 14px; height: 14px; margin-top: 6px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }
+.menu [aria-checked=true] svg { visibility: visible; }
 @keyframes up { from { opacity: 0; transform: translateY(5px); } }
 @keyframes caret { 50% { opacity: 0; } }
 @keyframes popIn { from { opacity: 0; transform: translateY(10px) scale(.985); } }
@@ -883,39 +906,25 @@ code.pvlink:hover { color: var(--ink); }
 .sl-msg { font-size: 13px; color: var(--ink-3); padding: 10px 10px; }
 .sl-msg.err { color: var(--danger); }
 .sl-add { font-size: 13px; color: var(--c); padding: 4px 10px 10px; }
-#sp-policy, #policyConfirm { font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
-#sp-policy .sp-card { min-width: 0; display: grid; gap: 12px; margin-top: 16px; }
+#sp-policy .sp-card { display: grid; gap: 12px; margin-top: 16px; min-width: 0; }
 #policyProject { width: 100%; max-width: none; min-width: 0; }
-.policy-location { color: var(--ink-3); font-size: 13px; }
-.policy-current { color: var(--ink-2); }
-#sp-policy fieldset, #sp-policy legend { min-width: 0; margin: 0; padding: 0; border: none; }
-#sp-policy legend { margin-bottom: 8px; font-weight: 600; }
-.policy-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.policy-option { display: flex; align-items: flex-start; gap: 9px; padding: 12px;
-  border: 1px solid var(--line); background: var(--paper); border-radius: 10px; cursor: pointer; }
+.policy-options { display: grid; gap: 8px; }
+.policy-option { display: flex; align-items: flex-start; gap: 10px; padding: 13px 14px; border: 1px solid var(--line); background: var(--paper); border-radius: 12px; cursor: pointer; }
 .policy-option:has(:checked) { border-color: var(--ink-2); background: var(--hover); }
 .policy-option input { flex: none; margin: 4px 0 0; accent-color: var(--btn); }
 .policy-option .sp-desc { display: block; }
-.policy-actions, #policyConfirm form { justify-content: flex-end; }
-.policy-agents { list-style: none; padding: 0; margin: 0; }
-.policy-agents li { padding: 10px 0; border-top: 1px solid var(--line); }
-.policy-agents li:last-child { padding-bottom: 0; }
-.policy-state { display: inline-block; color: var(--ink-3); margin-left: 8px; font-size: 13px; }
-#policyConfirm { padding: 22px; width: min(430px, 92vw); background: var(--paper); color: var(--ink);
-  border: 1px solid var(--line); border-radius: 15px; box-shadow: var(--lift); }
+.policy-more summary { color: var(--ink-2); font-size: 14px; }
+.policy-more ul { margin: 8px 0 0; padding-left: 1.3em; font-size: 14px; }
+.policy-more li { margin: 4px 0; }
+.policy-never { color: var(--danger); font-size: 14px; }
+#policyConfirm { padding: 22px; width: min(410px, 92vw); background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--lift); overflow-wrap: anywhere; }
 #policyConfirm::backdrop { background: var(--veil); }
-#policyConfirm h2 { margin: 0 0 12px; font-size: 17px; }
-#policyConfirm code { display: block; color: var(--ink-2); font-size: 13px; margin-top: 3px; }
-#policyConfirm p { margin: 12px 0; }
-#policyConfirm form { margin-top: 18px; }
+#policyConfirm h2 { margin: 0 0 10px; font-size: 17px; }
+#policyConfirm p { margin: 8px 0; font-size: 14.5px; line-height: 1.6; }
+#policyConfirm code { white-space: pre-wrap; font-size: 12px; color: var(--ink-2); }
+#policyConfirm form { justify-content: flex-end; margin-top: 18px; }
+#policyConfirm button { min-height: 40px; }
 #policyConfirm button[value=enable] { background: var(--btn); color: var(--btn-ink); font-weight: 600; }
-#approvalHint:has(.policy-link) { text-align: center; line-height: 1; }
-.policy-link { color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; padding: 2px 0; font-size: 13px; }
-#approvalHint .policy-change, #approvalHint:has(.policy-link) strong { color: var(--danger); }
-@media (max-width: 650px) {
-  .policy-options { grid-template-columns: minmax(0, 1fr); }
-  #sp-policy .sp-btn, #policyConfirm .sp-btn, #policyProject { min-height: 40px; }
-}
 
 /* Custom CLI settings */
 .cli-section-head, .cli-head, .cli-actions, .cli-foot, .cli-toggle, .cli-line {
@@ -1005,7 +1014,8 @@ code.pvlink:hover { color: var(--ink); }
   .pass { margin-left: 50px; }
   .approval { padding: 16px; }
   .approval-actions { gap: 6px; }
-  .approval-actions button { padding: 0 13px; }
+  .approval-actions .btn { padding-inline: 11px; }
+  .approval-actions .explain { margin-left: 2px; }
   .stop-reply, #approvalQueue button, .review footer button { min-height: 44px; }
   #composer { padding-left: 12px; padding-right: 12px; }
   .bench { padding: 0 4px; }

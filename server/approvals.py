@@ -64,7 +64,7 @@ class RunApprovals:
         with self.lock:
             choices = self.decisions if decisions is None else tuple(decisions)
             if self.closed or not choices or not set(choices).issubset(self.decisions):
-                raise DecisionError("本輪核准通道已關閉")
+                raise DecisionError("這件事已經過期，不用再按。")
             aid = uuid.uuid4().hex
             record = dict(self.context, approval_id=aid, tool_name=tool_name, operation_type=operation_type,
                           tool_input=tool_input, description=description, supported_decisions=choices,
@@ -103,7 +103,7 @@ class RunApprovals:
             if decision not in self.decisions:
                 raise DecisionError("不支援這個核准選項", 400)
             if aid not in self.records:
-                raise DecisionError("找不到這筆核准請求", 404)
+                raise DecisionError("這件事已經過期，不用再按。", 404)
             waiter = self.waiters.get(aid)
             if self.closed or waiter is None or waiter.done() or aid in self.deferred:
                 raise DecisionError("這筆請求已處理或失效")
@@ -119,7 +119,7 @@ class RunApprovals:
                 except OSError:
                     # The SSH writer takes this same lock before using the future.
                     self.close()
-                    raise DecisionError("無法儲存核准紀錄，本輪已停止") from None
+                    raise DecisionError("沒辦法存下你的決定，所以先停下來了。請看一下磁碟還有沒有空間。") from None
 
     def _finish(self, aid, status, decision=None):
         record = summary(self.records[aid])

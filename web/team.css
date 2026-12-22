@@ -4,7 +4,12 @@
 #teamBar span, .tclip { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
 #teamBar button { flex:none; font-weight:650; padding:4px 10px; border-radius:9px; background:var(--paper); }
 #teamBar button:hover { background:var(--press); }
-#teamBar:not([hidden]) + .bench { margin-top:16px; }
+/* In a new chat the mode menu moves above the agents on phones and wide lineups.
+   Keep the space reserved by .fresh .bench there, even for long PM names. */
+body:not(.fresh) #teamBar:not([hidden]) + .bench { margin-top:16px; }
+@media (min-width:761px) {
+  .fresh #teamBar:not([hidden]) + .bench:not(.wide) { margin-top:16px; }
+}
 .pill.team-pm::after { content:"PM"; position:absolute; top:-5px; right:1px; font-size:10px; font-weight:750;
   color:#543b06; background:#ffdd88; padding:0 5px; border-radius:6px; }
 #teamBox { padding:0; border:0; background:var(--paper); color:var(--ink); border-radius:21px; box-shadow:var(--lift);

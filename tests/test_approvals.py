@@ -379,7 +379,7 @@ class ApprovalService(ProjectService):
         msg = self.wait_done(self.pid)
         self.assertEqual(msg["run_id"], a["run_id"])
         self.assertEqual(msg["approvals"][0]["status"], "expired")
-        self.assertIn("中斷", msg["error"])
+        self.assertIn("中途關掉了", msg["error"])
         self.assertFalse(receipts[0].exists())
         with self.assertRaises(HTTPError):
             self.decide(a, "allow_run")
