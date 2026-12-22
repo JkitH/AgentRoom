@@ -57,7 +57,7 @@ LOG = os.path.join(BASE, "gate.log")
 MAX_PROMPT = 4 * 1024 * 1024
 
 sys.path.insert(0, BASE)
-from agent_capabilities import AGENTS, GATE_FLAGS, SSH_APPROVAL_AGENTS, supports
+from agent_capabilities import AGENTS, GATE_FLAGS, GATE_VERSION, SSH_APPROVAL_AGENTS, supports
 import antigravity_cli
 import worktree_reviews as wt
 import claude_cli
@@ -790,7 +790,7 @@ def main():
         return
 
     if cmd == "status":
-        print(json.dumps(agent_status()))
+        print(json.dumps(dict(agent_status(), gate_version=GATE_VERSION)))
         return
 
     if cmd == "approval-probe":

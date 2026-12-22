@@ -35,15 +35,43 @@ LAPTOP_IP=${SSH_CONNECTION%% *} /bin/zsh remote/setup_host.sh "$(cat laptop.pub)
 LOGIN_TIMEOUT = 240
 
 
+def pack_gate(root: Path, work: Path, public_key: str) -> Path:
+    (work / "laptop.pub").write_text(public_key + "\n")
+    path = work / "gate.tgz"
+    with tarfile.open(path, "w:gz", dereference=True) as archive:
+        for name in GATE_FILES:
+            archive.add(root / name, arcname=name, recursive=False)
+        archive.add(work / "laptop.pub", arcname="laptop.pub")
+    return path
+
+
+def install_args(target: str, ssh: str, known_hosts_option: str, *, prompt: bool) -> list:
+    return [ssh, "-T", "-o", "BatchMode=" + ("no" if prompt else "yes"), "-o", "ConnectTimeout=12",
+            "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none",
+            "-o", "StrictHostKeyChecking=" + ("ask" if prompt else "yes"), "-o", known_hosts_option,
+            "--", target, "/bin/sh -c " + shlex.quote(REMOTE_INSTALL)]
+
+
+def update_gate(root: Path, target: str, public_key: str, known_hosts_option: str) -> str:
+    """Reinstall the gate with the user's own SSH login, never prompting. Return why it failed, or ""."""
+    with tempfile.TemporaryDirectory(prefix="AgentRoom-update-") as tmp:
+        archive = pack_gate(root, Path(tmp), public_key)
+        ssh = os.environ.get("AGENTROOM_SSH", "/usr/bin/ssh")
+        try:
+            with archive.open("rb") as stdin:
+                res = subprocess.run(install_args(target, ssh, known_hosts_option, prompt=False), stdin=stdin,
+                                     env=dict(os.environ, SSH_ASKPASS_REQUIRE="never"), stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, timeout=90)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return str(e)[:200]
+    return "" if res.returncode == 0 else res.stderr.decode("utf-8", "replace").strip()[-200:] or f"exit {res.returncode}"
+
+
 def install_gate(root: Path, target: str, public_key: str, known_hosts_option: str):
     """Open the system Terminal so OpenSSH owns host verification and password prompts."""
     with tempfile.TemporaryDirectory(prefix="AgentRoom-pair-") as tmp:
         work = Path(tmp)
-        (work / "laptop.pub").write_text(public_key + "\n")
-        with tarfile.open(work / "gate.tgz", "w:gz", dereference=True) as archive:
-            for name in GATE_FILES:
-                archive.add(root / name, arcname=name, recursive=False)
-            archive.add(work / "laptop.pub", arcname="laptop.pub")
+        pack_gate(root, work, public_key)
         script = work / "連接 Mac mini.command"
         ssh = os.environ.get("AGENTROOM_SSH", "/usr/bin/ssh")
         command = [sys.executable, "-B", str(Path(__file__).resolve()), tmp, target, ssh, known_hosts_option]
@@ -70,10 +98,7 @@ def terminal_login(work: Path, target: str, ssh: str, known_hosts_option: str) -
     signal.signal(signal.SIGHUP, interrupted)
     try:
         with (work / "gate.tgz").open("rb") as archive:
-            args = [ssh, "-T", "-o", "BatchMode=no", "-o", "ConnectTimeout=12",
-                    "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none",
-                    "-o", "StrictHostKeyChecking=ask", "-o", known_hosts_option,
-                    "--", target, "/bin/sh -c " + shlex.quote(REMOTE_INSTALL)]
+            args = install_args(target, ssh, known_hosts_option, prompt=True)
             # stdin carries the archive. OpenSSH reads interactive answers from its controlling tty.
             res = subprocess.run(args, stdin=archive, env=dict(os.environ, SSH_ASKPASS_REQUIRE="never"),
                                  timeout=LOGIN_TIMEOUT)

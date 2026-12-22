@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from adapters import (ADAPTERS, APPROVAL_DRIVERS, AGENTS, CLAUDE_MODELS, DEFAULT_EFFORT, ORDER, RESUME_ERROR, Acc, b64,  # noqa: E402
                       TURN_REMINDER, WORK_STANDARD, gemini_model_from_log, known_hosts_option, ssh_base)
 from syncstate import fingerprint  # noqa: E402
-from agent_capabilities import AUTO_OPERATIONS, GATE_FLAGS, LAUNCH_APPROVALS, SSH_APPROVAL_AGENTS, approval_capabilities, supports
+from agent_capabilities import AUTO_OPERATIONS, GATE_FLAGS, GATE_VERSION, LAUNCH_APPROVALS, SSH_APPROVAL_AGENTS, approval_capabilities, supports
 from approvals import DecisionError, RunApprovals, summary as approval_summary
 import attachments as att  # noqa: E402
 import antigravity_cli
@@ -776,7 +776,7 @@ def agents_payload(project=None, *, include_operations=True) -> dict:
             "unbound_hermes": {key: label for key, label in removed.items() if label is not None},
             "faces": faces.resolve(face_owners(cfg), cfg.get("faces")),
             "deleted_hermes": [key for key, label in removed.items() if label is None],
-            "host": h["remote"] if h else "", "names": {"laptop": LN(), "host": HN()}}
+            "host": h["remote"] if h else "", "host_updating": gate_updating(), "names": {"laptop": LN(), "host": HN()}}
 
 
 def is_local(pr: dict | None) -> bool:
@@ -957,28 +957,57 @@ def disconnect_host(target):
         IMG_CACHE.clear()
 
 
-def begin_pairing(target: str) -> dict:
+GATE_UPDATES: set = set()  # hosts tried since launch: after one failure, SSH needs the user
+
+
+def gate_updating() -> bool:
+    return PAIR_STATE.get("state") == "working" and bool(PAIR_STATE.get("silent"))
+
+
+def update_old_gate(target: str, generation: int) -> None:
+    """The app was updated but the host's gate was not. Fix that without asking when SSH allows it."""
+    with LOCK:
+        if (generation != HOST_GENERATION or target in GATE_UPDATES or PAIR_STATE.get("state") == "working"
+                or any(t.host or t.remote or t.mixed_routes for t in RUNNING.values())):
+            return
+        GATE_UPDATES.add(target)
+        begin_pairing(target, silent=True)
+    agents_changed()
+
+
+def begin_pairing(target: str, silent: bool = False) -> dict:
     host_candidate(target)
     with LOCK:
         if PAIR_STATE.get("state") == "working":
             if PAIR_STATE["target"] == target:
                 return dict(PAIR_STATE)
             raise GateError("另一台主機正在配對，請先完成或取消該次 SSH 登入")
-        PAIR_STATE.update(id=uuid.uuid4().hex, target=target, state="working", error="")
+        PAIR_STATE.update(id=uuid.uuid4().hex, target=target, state="working", error="", silent=silent)
 
         def worker():
             try:
                 pub = setup_public_key()
-                pairing.install_gate(ROOT, target, pub, known_hosts_option(DATA))
+                if silent:
+                    failed = pairing.update_gate(ROOT, target, pub, known_hosts_option(DATA))
+                    if failed:
+                        log("gate update failed", target, failed)
+                        raise GateError("遠端電腦需要更新，請按「連線並設定」登入一次。")
+                else:
+                    pairing.install_gate(ROOT, target, pub, known_hosts_option(DATA))
                 # Verify with the restricted key before making this host available to projects.
                 connect_host(target)
             except Exception as e:
                 log("pairing failed", target, e)
                 with LOCK:
                     PAIR_STATE.update(state="error", error=str(e))
+                if silent:
+                    agents_changed()
                 return
             with LOCK:
                 PAIR_STATE.update(state="ready")
+            if silent:
+                log("gate updated", target)
+                agents_changed()
             check_agents()
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1004,6 +1033,11 @@ HOST_LOGIN = {  # "{host}" = the host's name, filled in when shown
     "gemini": "{host} 上的 Antigravity 還沒登入。點左下角 Antigravity 那一行的「{host} 登入」：在打開的網頁用 Google 帳號登入，"
               "把網頁顯示的授權碼貼回 AgentRoom 的登入視窗。好了再送一次。",
 }
+
+
+def agents_changed() -> None:
+    for pid in list(SUBS):
+        publish(pid, {"type": "agents_changed"})
 
 
 def host_status(force: bool = False) -> dict:
@@ -1046,8 +1080,11 @@ def host_status(force: bool = False) -> dict:
             STATUS.setdefault(a, {})["host"] = out[a]
         if changed:
             # A folder can open before the first SSH status probe finishes.
-            for pid in list(SUBS):
-                publish(pid, {"type": "agents_changed"})
+            agents_changed()
+    version = j.get("gate_version")
+    # No group capability also means an interrupted install.
+    if j and (type(version) is not int or version < GATE_VERSION or not any(v.get("group_approval") for v in out.values())):
+        update_old_gate(host["remote"], generation)
     return out
 
 
@@ -3497,6 +3534,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "訊息是空的"}, 400)
                 if not is_host(pr) and not os.path.isdir(pr["path"]):
                     return self.send_json({"error": "專案資料夾不見了"}, 400)
+                if gate_updating() and (is_host(pr) or b.get("expected_approval") == "ssh_interactive"):
+                    return self.send_json({"error": "正在更新遠端電腦，完成後再送出。"}, 409)
                 if not analysis and b.get("expected_approval") == "ssh_interactive":
                     candidate, err = single_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), load_config())
                     if err or not candidate.controlled:

@@ -8,6 +8,9 @@ AGENTS = {
 }
 ORDER = list(AGENTS)
 
+# Raise this whenever a file in pairing.GATE_FILES changes. The laptop updates hosts that report less.
+GATE_VERSION = 1
+
 # Keep the original read-only flag compatible with previously installed gates.
 GATE_FLAGS = {"analysis": "can_analyze", "worktree": "can_worktree", "direct": "can_direct_edit"}
 
