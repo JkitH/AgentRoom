@@ -244,6 +244,9 @@ body.native #top { -webkit-user-select: none; }
 .m { margin: 0 0 24px; }
 .m.user { display: flex; flex-direction: column; align-items: flex-end; }
 .bubble { background: var(--paper); padding: 11px 17px; border-radius: 20px 20px 6px 20px; max-width: 82%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.part { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 13.5px; color: var(--ink-2); margin: 0 0 8px; overflow-wrap: anywhere; }
+.part b { font-weight: 600; color: var(--ink); min-width: 0; }
+.skipped { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--ink-2); font-size: 13.5px; margin: -8px 0 24px 64px; overflow-wrap: anywhere; }
 .m.user .to { font-size: 13px; color: var(--ink-3); margin: 5px 6px 0 0; }
 .pass { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13.5px; margin: 4px 0 18px 64px; }
 .pass b { font-weight: 600; color: var(--ink); }
@@ -440,8 +443,34 @@ summary::-webkit-details-marker { display: none; }
 #deskNote { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .box:has(.changed) #deskNote { display: none; }
 
+/* one message, several jobs: who does what, listed between the desk and the words being typed */
+.box:has(#plan:not([hidden])) { flex-wrap: wrap; }
+#plan { order: -1; flex: 1 0 100%; min-width: 0; font-size: 14px; line-height: 1.5; padding: 4px 5px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+#plan ol { list-style: none; max-height: min(38vh, 340px); overflow-y: auto; }
+#plan li { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 7px 0; }
+#plan li + li { border-top: 1px solid var(--line); }
+#plan .job { overflow-wrap: anywhere; }
+#plan .job b { font-weight: 650; margin-right: 4px; }
+#plan .job small { display: block; font-size: 13px; color: var(--ink-2); }
+#plan .job .bad { color: var(--danger); }
+.access { display: flex; background: var(--hover); border-radius: 10px; padding: 2px; }
+.access button { min-height: 30px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.access button:hover { color: var(--ink); }
+.access button[aria-pressed=true] { background: var(--btn); color: var(--btn-ink); font-weight: 600; }
+#plan .shared { color: var(--ink-2); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; padding-bottom: 3px; }
+#plan .lost { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 0; color: var(--danger); border-top: 1px solid var(--line); }
+#plan .lost > span { margin-right: 4px; overflow-wrap: anywhere; }
+#plan .lost button { min-height: 32px; padding: 0 11px; border-radius: 10px; background: var(--hover); color: var(--ink); font-size: 13px; font-weight: 600; }
+#plan .lost button:hover { background: var(--press); }
+#plan .rule { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--ink-2); font-size: 13px; }
+#plan ol ~ .rule { border-top: 1px solid var(--line); padding-top: 6px; }
+#plan .rule button { flex: none; min-height: 30px; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
+#plan .rule button:hover { color: var(--ink); }
+.sl-opt.who-opt { align-items: center; }
+.sl-opt.who-opt b { font-family: inherit; font-size: 14px; }
+
 #ideas { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 34px; }
-#ideas:empty { display: none; }
+#ideas:empty, #composer:has(#plan:not([hidden])) #ideas { display: none; }
 body.fresh #main { justify-content: center; }
 .fresh #top { position: absolute; inset: 0 0 auto; }
 .fresh #pname { visibility: hidden; }
@@ -952,6 +981,10 @@ code.pvlink:hover { color: var(--ink); }
   .says .m.agent { grid-template-columns: 60px minmax(0, 1fr); gap: 12px; }
   .says .m.agent .av { width: 58px; }
   .stop-reply .no-i18n { display: none; }
+  .skipped { margin-left: 50px; }
+  #plan li { gap: 8px; }
+  .access button, #plan .lost button, #plan .rule button { min-height: 44px; }
+  .sl-opt.who-opt { min-height: 46px; }
   .group.cards { gap: 92px; }
   .pass { margin-left: 50px; }
   .approval { padding: 16px; }
@@ -977,6 +1010,9 @@ code.pvlink:hover { color: var(--ink); }
   .fresh :is(.bench, .wide) .how { bottom: auto; top: calc(100% + 84px); right: 50%; transform: translateX(50%); height: 44px; }
   /* The SSH description can wrap to several lines below the input. */
   .fresh #composer:has(#approvalHint [data-mode^="ssh_"]) .how { top: auto; bottom: calc(100% + 6px); }
+  /* A plan needs the height, and the mode button must stay above it. */
+  .fresh #composer:has(#plan:not([hidden])) .how { top: auto; bottom: calc(100% + 6px); }
+  .fresh:has(#plan:not([hidden])) .hello { display: none; }
   .fresh #ideas { flex-direction: column; align-items: center; margin-top: 78px; }
   .fresh #composer { padding-bottom: 24px; }
   .hello { font-size: 25px; }

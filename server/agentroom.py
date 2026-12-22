@@ -1601,6 +1601,8 @@ ENGLISH_REPLIES = ("[AgentRoom] The interface is in English. Use English for pro
 
 def who(m: dict) -> str:
     if m.get("role") == "user":
+        if m.get("steps"):
+            return "使用者（依序分派給 " + "、".join(x["name"] for x in m["steps"]) + "）"
         if m.get("agents"):
             return "使用者（對 " + "、".join(AGENTS[a]["name"] for a in m["agents"] if a in AGENTS) + " 說）"
         tgt = m.get("instance_name") or AGENTS.get(m.get("agent"), {}).get("name")
@@ -1749,6 +1751,9 @@ class Turn:
         self.user_msg = None
         self.run_id = uuid.uuid4().hex[:16]
         self.shared_history = None  # shared send-time snapshot for independent, fresh sessions
+        self.steps = []  # one message split between several agents, in order (see step_turn)
+        self.step = 0
+        self.results = []  # (name, reply) of the steps before this one
         self.folder_missing = False  # the project folder never showed up on the host
         self.cfg = load_config()
         self.host = is_host(project)  # the folder is on the host: every agent runs there
@@ -1918,14 +1923,27 @@ class Turn:
     def snapshot(self):
         return {**self.identity, "approvals": self.approvals.snapshot() if self.approvals else [],
                 "approval": self.approval(), "auto_revision": self.auto_revision,
-                "run_id": self.run_id, "analysis": self.parallel, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
+                "step": self.step_info(), "run_id": self.run_id, "analysis": self.parallel and not self.steps, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
+
+    @property
+    def may_call(self):
+        """The user already said who does what, so an assigned step never brings in anyone else."""
+        return not self.parallel and not self.steps and self.hops < self.limit
+
+    def step_info(self):
+        if not self.steps:
+            return None
+        step = self.steps[self.step]
+        return {"index": self.step, "count": len(self.steps), "text": step["text"], "readonly": step["readonly"]}
 
     def approval_event(self, kind, record):
         receipt = {**self.identity, "run_id": self.run_id, "agent": self.agent,
                    "request_id": self.user_msg["id"], "approvals": [approval_summary(a) for a in self.approvals.snapshot()]}
         if self.phase:
             receipt.update(phase=self.phase, hops=self.hops)
+        if self.steps:
+            receipt["step"] = self.step_info()
         try:
             path = room(self.pid) / ("approval-" + self.run_id + ".json")
             # Lock the replacement before publishing it. Recovery can only claim
@@ -2095,7 +2113,7 @@ class Turn:
             acc = Acc(self.emit_text, self.emit_tool)
             acc.error = f"{AGENTS[self.agent]['name']} 已在設定中關閉，自動交接已停止。"
             return acc, session, []
-        if not self.parallel and self.hops < self.limit:
+        if self.may_call:
             handles = ["@" + AGENTS[a]["name"] for a in ORDER if a != self.agent and cfg["agents"][a].get("enabled", True)]
             handles += ["@" + name for name, (key, _, _) in self.calls.items() if key != self.nickname_key]
             if handles:
@@ -2133,7 +2151,7 @@ class Turn:
                     return acc, session, []
                 info = self.ssh_capability["capability"]
                 route = self.ssh_capability.get("route")
-                if not self.ssh_current() or (self.phase and ssh_probe(self.project, self.agent, route) != info):
+                if not self.ssh_current() or (self.phase and ssh_probe(self.project, *(("group",) if self.parallel else (self.agent, route))) != info):
                     acc.error = ssh_approvals.CHANGED
                     return acc, session, []
                 req.update(channel=uuid.uuid4().hex, capability=info)
@@ -2147,7 +2165,7 @@ class Turn:
                     req.update(model="", effort="")
                 if self.agent == "claude" and not self.parallel:
                     receiver = ssh_capability("codex", self.project, self.remote)
-                    req["allow_handoff"] = (not self.phase and self.hops < self.limit
+                    req["allow_handoff"] = (not self.phase and self.may_call
                                             and cfg["agents"]["codex"].get("enabled", True)
                                             and receiver["capability"] == info)
             if self.agent == "claude" and isinstance(ac.get("ultracode"), bool):
@@ -2162,7 +2180,7 @@ class Turn:
                                   worktree=self.worktree, direct=self.direct_write, english_replies=self.english_replies)
             ac = dict(cfg["agents"].get(self.agent, {}), analysis=self.parallel, worktree=self.worktree or self.direct_write)
             if self.agent == "claude":
-                ac["allow_handoff"] = not self.phase and not self.parallel and self.hops < self.limit
+                ac["allow_handoff"] = not self.phase and self.may_call
             if self.agent == "hermes":
                 ac["profile"] = self.profile
             readonly = self.parallel and not (self.worktree or self.direct_write)
@@ -2297,7 +2315,7 @@ class Turn:
         if driver and proc.returncode and not self.stopped and not acc.error:
             acc.error = f"{name} 結束碼 {proc.returncode}"
         handoff_attempted = acc.delegation or acc.handoff_requests or acc.handoff_rejected
-        if (self.phase or handoff_attempted) and not self.stopped and not acc.error:
+        if (self.phase or handoff_attempted) and not self.custom and not self.stopped and not acc.error:
             if self.proc.returncode or not acc.completed:
                 acc.error = f"{AGENTS[self.agent]['name']} 未正常完成，自動交接已停止。"
             elif handoff_attempted and not acc.delegation:
@@ -2410,10 +2428,33 @@ class Turn:
         if acc.error and not self.stopped:
             msg["error"] = str(acc.error)[:2000]
         if self.phase and not msg["text"] and not msg.get("error"):
-            msg["error"] = f"{AGENTS[self.agent]['name']} 沒有回傳結果，自動交接已停止。"
+            msg["error"] = f"{self.custom['name'] if self.custom else AGENTS[self.agent]['name']} 沒有回傳結果，自動交接已停止。"
         return msg, acc
 
+    def next_step(self, msg, acc):
+        """The next assigned agent gets this reply. Anything short of a finished step ends the list."""
+        if self.stopped or msg.get("error") or self.step + 1 == len(self.steps):
+            return None
+        if not self.custom:
+            if not self.proc:
+                return None  # the user refused the launch
+            if self.proc.returncode or not acc.completed:
+                msg["error"] = f"{self.steps[self.step]['name']} 未正常完成，後面的分工沒有執行。"
+                return None
+        if not msg["text"].strip():
+            msg["error"] = f"{self.steps[self.step]['name']} 沒有回傳結果，後面的分工沒有執行。"
+            return None
+        results = [*self.results, (self.steps[self.step]["name"], msg["text"])]
+        following, err = step_turn(self.project, self.steps, self.step + 1, load_config(), self.files, results)
+        if err:
+            msg["error"] = f"{self.steps[self.step + 1]['name']} 沒有接手：{err}"
+            return None
+        following.user_msg = self.user_msg
+        return following
+
     def followup(self, msg, acc):
+        if self.steps:
+            return self.next_step(msg, acc)
         if self.custom or self.parallel or self.stopped or msg.get("error"):
             return None
         if not acc.completed or not self.proc or self.proc.returncode != 0:
@@ -2507,24 +2548,28 @@ class Turn:
                              or self.approval()["target"] != following.approval()["target"]))):
                     msg["error"], following = ssh_approvals.CHANGED, None
             if following:
-                if self.hops >= self.limit:
+                if self.hops >= self.limit and not self.steps:
                     msg["limit_reached"], following = True, None
-                elif not load_config()["agents"][following.agent].get("enabled", True):
+                elif not following.custom and not load_config()["agents"][following.agent].get("enabled", True):
                     msg["error"], following = "交接對象已停用。", None
                 else:
                     following.hops, following.limit = self.hops + 1, self.limit
                     following.english_replies = self.english_replies
                     following.auto_revision = None if self.controlled or following.controlled else self.auto_revision
                     following.handoff_from = self.identity.get("instance_name") or AGENTS[self.agent]["name"]
+            if self.steps:
+                msg["step"] = self.step_info()
             if following or self.phase or msg.get("limit_reached"):
                 msg.update(hops=self.hops, limit=self.limit)
             if self.approvals:
                 self.approvals.close()
                 msg["approvals"] = self.approvals.snapshot()
             msg["run_id"] = self.run_id
-            if self.parallel or msg.get("phase") or msg.get("limit_reached"):
+            if self.parallel or self.steps or msg.get("phase") or msg.get("limit_reached"):
                 msg["request_id"] = self.user_msg["id"]
             append_message(self.pid, msg)
+            if following and following.parallel:
+                following.shared_history = messages(self.pid)
             if self.receipt_file:
                 try:
                     (room(self.pid) / ("approval-" + self.run_id + ".json")).unlink(missing_ok=True)
@@ -2695,6 +2740,101 @@ def single_turn(project, agent, text, files, instance_id, mention, cfg):
     return t, None
 
 
+MAX_STEPS = 8
+
+
+def step_prompt(steps, index, results, everything=False):
+    """What one assigned agent reads: the shared background, who does what, and the previous reply."""
+    mine = steps[index]
+    lines = [f"{i + 1}. {x['name']}：{x['text']}" + ("（你）" if i == index else "") for i, x in enumerate(steps)]
+    parts = [f"【這次的分工】\n使用者用一句話把工作依序分給 {len(steps)} 段，你負責第 {index + 1} 段。\n" + "\n".join(lines)]
+    if mine["context"]:
+        parts.append("【大家共用的背景】\n" + mine["context"])
+    # Built-in agents find the earlier replies in the conversation. A custom CLI only has this text.
+    for name, text in results if everything else results[-1:]:
+        parts.append(f"【{name} 的結果】\n{text}")
+    task = mine["text"] + ("\n\n這一段只看不改，請勿修改任何檔案。" if mine["readonly"] else "")
+    if index + 1 < len(steps):
+        task += f"\n\n只做你這一段。最後寫清楚 {steps[index + 1]['name']} 接手時需要的資訊，例如檔案路徑、決定和還沒完成的事。"
+    else:
+        task += "\n\n只做你這一段，再向使用者說明結果和還沒完成的事。"
+    return "\n\n".join([*parts, "【你的工作】\n" + task])
+
+
+def step_turn(project, steps, index, cfg, files=None, results=()):
+    """Resolve one assigned step and compare it with what the message box showed.
+
+    This runs for every step before anything starts, and again when its turn comes,
+    so a renamed, unpaired or reconfigured agent can never take over the work."""
+    step = steps[index]
+    custom = step["agent"] not in AGENTS
+    turn, err = single_turn(project, step["agent"], step_prompt(steps, index, results, custom), files,
+                            step["instance"], step["mention"], cfg)
+    if err:
+        return None, err
+    if index:
+        turn.phase, turn.assignment = "assigned", step["text"]
+    turn.steps, turn.step, turn.results = steps, index, list(results)
+    if (turn.nickname_key or turn.agent) != step["expected_recipient"]:
+        return None, "收件對象已變更，請重新選擇 agent 或修改 @點名。"
+    if not custom:
+        name = AGENTS[turn.agent]["name"]
+        if not cfg["agents"][turn.agent].get("enabled", True):
+            return None, f"{name} 已在設定中關閉，請先到設定開啟。"
+        status = turn.instance or agent_status_at(turn.agent, turn.host or bool(turn.remote))
+        if status.get("state") in ("login", "missing", "cli_missing"):
+            return None, f"{name} 尚未就緒。" + (status.get("hint") or "請先登入或安裝。")
+    if step["readonly"]:
+        if custom:
+            return None, "自己加的夥伴不能限制為只看，請改成可改檔。"
+        route = turn.ssh_capability.get("route") if turn.controlled else None
+        err = operation_error(cfg, project, turn.key, "analysis", route and route["profile"])
+        if err:
+            return None, err
+        turn.shared_history = []  # replaced by the conversation when the step starts
+        if turn.host:
+            turn.ssh_capability = dict(ssh_group_info(project, cfg), route=route,
+                                       **approval_capabilities(turn.agent, remote=True, parallel=True, ssh_group=True))
+    if turn.controlled and not (turn.approval()["enabled"] and turn.approval()["remote_revision"]):
+        return None, ssh_approvals.UNAVAILABLE
+    if step["expected_remote_revision"] != (turn.approval()["remote_revision"] if turn.controlled else None):
+        return None, ssh_approvals.CHANGED
+    if step["expected_approval"] != ("readonly" if step["readonly"] else turn.approval()["mode"]):
+        return None, "核准方式已變更，請確認提示後再送出。"
+    return turn, None
+
+
+def valid_steps(raw, context):
+    """Keep only known fields. None means the request is malformed."""
+    if not isinstance(raw, list) or not 2 <= len(raw) <= MAX_STEPS or not isinstance(context, str):
+        return None
+    steps = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("readonly"), bool):
+            return None
+        step = {k: item.get(k) or "" for k in ("agent", "instance", "mention", "text", "expected_recipient", "expected_approval")}
+        step["expected_remote_revision"] = item.get("expected_remote_revision")
+        if any(not isinstance(v, str) for k, v in step.items() if k != "expected_remote_revision" or v is not None):
+            return None
+        step.update(text=step["text"].strip(), context=context.strip(), readonly=item["readonly"])
+        if not step["agent"] or not step["text"]:
+            return None
+        steps.append(step)
+    return steps
+
+
+def probe_turn(project, turn):
+    """Ask the gate itself, outside LOCK, before a controlled turn is accepted."""
+    cap = turn.approval()
+    probe = ssh_probe(project, *(("group",) if turn.parallel else (turn.agent, cap.get("route"))))
+    if probe and probe == cap["capability"]:
+        return None
+    host_status(force=True)
+    if turn.agent == "hermes":
+        refresh_hermes_models(load_config(), True)
+    return ssh_approvals.CHANGED if probe else ssh_approvals.UNAVAILABLE
+
+
 def review_op(project, action, **fields):
     if is_host(project):
         try:
@@ -2718,8 +2858,19 @@ def review_op(project, action, **fields):
 
 def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False, worktree=False,
                participants=None, source=None, direct_writer=None, expected_approval=None, expected_recipient=None,
-               expected_policy_revision=None, expected_remote_revision=None, ui_language=None):
+               expected_policy_revision=None, expected_remote_revision=None, ui_language=None, steps=None):
     group_probe = None
+    if steps:
+        cfg = load_config()
+        for step in steps:
+            step["name"] = AGENTS.get(step["agent"], {}).get("name", step["agent"])
+        for i, step in enumerate(steps):
+            turn, err = step_turn(project, steps, i, cfg, files)
+            if err:
+                return None, err
+            step["name"] = turn.identity.get("instance_name") or step["name"]
+            if not i and turn.controlled and (err := probe_turn(project, turn)):
+                return None, err
     if analysis and is_host(project):
         group_probe = ssh_probe(project, "group")
         if not group_probe or group_probe != ssh_group_info(project, load_config())["capability"]:
@@ -2739,7 +2890,14 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         cfg = load_config()
         if is_host(project) and not hermes_remote(cfg, project):
             return None, "請先重新配對這個專案的遠端主機。"
-        if analysis:
+        if steps:
+            # Check everyone again under the lock. Only the first one starts now.
+            for i in reversed(range(len(steps))):
+                turn, err = step_turn(project, steps, i, cfg, files)
+                if err:
+                    return None, err
+            turns = [turn]
+        elif analysis:
             if expected_approval == "ssh_interactive" or (not is_host(project) and expected_remote_revision is not None):
                 return None, ssh_approvals.CHANGED
             group = ssh_group_info(project, cfg) if is_host(project) else None
@@ -2800,7 +2958,9 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
 
         first = turns[0]
         user_msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "user",
-                    "agent": first.agent, "text": first.text, **first.identity}
+                    "agent": first.agent, "text": text if steps else first.text, **first.identity}
+        if steps:
+            user_msg["steps"] = [{k: step[k] for k in ("agent", "instance", "name", "text", "readonly")} for step in steps]
         if first.profile:
             user_msg["profile"] = first.profile
         if files:
@@ -2815,7 +2975,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             if names:
                 user_msg["participant_names"] = names
         append_message(pid, user_msg)
-        history = messages(pid) if analysis else None
+        history = messages(pid) if analysis or first.parallel else None
         for turn in turns:
             turn.user_msg = user_msg
             turn.english_replies = ui_language == "en"
@@ -3503,6 +3663,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(text, str):
                     return self.send_json({"error": "訊息必須是文字"}, 400)
                 files = att.valid(pr["path"], b.get("files"), local=not is_host(pr))
+                if "steps" in b:
+                    steps = valid_steps(b["steps"], b.get("context") or "")
+                    if steps is None or not text.strip() or any(k in b for k in ("agents", "mode", "agent", "writer")):
+                        return self.send_json({"error": f"分派需要兩到 {MAX_STEPS} 段，每段都要有夥伴和工作內容。"}, 400)
+                    if not is_host(pr) and not os.path.isdir(pr["path"]):
+                        return self.send_json({"error": "專案資料夾不見了"}, 400)
+                    msg, err = start_turn(pr, None, text.strip(), files, steps=steps, ui_language=b.get("ui_language"),
+                                          expected_policy_revision=b.get("expected_policy_revision"))
+                    return self.send_json({"error": err} if err else {"message": msg}, 409 if err else 200)
                 analysis = "agents" in b
                 mode = b.get("mode", "analysis" if analysis else None)
                 if (analysis and mode not in ("analysis", "worktree", "direct")) or (not analysis and mode is not None):
@@ -3540,13 +3709,8 @@ class Handler(BaseHTTPRequestHandler):
                     candidate, err = single_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), load_config())
                     if err or not candidate.controlled:
                         return self.send_json({"error": err or ssh_approvals.CHANGED}, 409)
-                    cap = candidate.approval()
-                    probe = ssh_probe(pr, candidate.agent, cap.get("route"))
-                    if not probe or probe != cap["capability"]:
-                        host_status(force=True)
-                        if candidate.agent == "hermes":
-                            refresh_hermes_models(load_config(), True)
-                        return self.send_json({"error": ssh_approvals.CHANGED if probe else ssh_approvals.UNAVAILABLE}, 409)
+                    if err := probe_turn(pr, candidate):
+                        return self.send_json({"error": err}, 409)
                 msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), analysis,
                                       worktree, participants=b.get("agents"), direct_writer=direct,
                                       ui_language=b.get("ui_language"),
