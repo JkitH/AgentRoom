@@ -23,7 +23,7 @@
       <a href="#relay" data-en="Relay">接力</a>
       <a href="#assign" data-en="Assign">分派</a>
       <a href="#modes" data-en="Together">一起做</a>
-      <a href="#approve" data-en="Approvals">核准</a>
+      <a href="#approve" data-en="Asks first">會先問你</a>
       <a href="#start" data-en="Get started">開始</a>
       <button class="lang" type="button" id="lang" aria-label="Switch to English">EN</button>
       <a class="gh" href="https://github.com/JkitH/AgentRoom"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.34.66.07-.52.28-.87.5-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg><span>GitHub</span></a>
@@ -39,9 +39,10 @@
     <h1 id="h1"><span class="mask"><span data-en="Four AI agents.">四位 AI 夥伴，</span></span><span class="mask"><span data-en="One room.">同一間房</span></span></h1>
     <p class="lead" data-en="Claude Code, Codex, Antigravity and Hermes share one conversation per project.<br>Ask once, and they hand the work to each other.">Claude Code、Codex、Antigravity、Hermes 同在一段對話裡。<br>一個專案就是一間房，你說一次，夥伴們自己接力。</p>
     <div class="cta">
-      <a class="btn btn-main" href="https://github.com/JkitH/AgentRoom"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10m-4.5-4.5L10 13l4.5-4.5M4 17h12"/></svg><span data-en="Download from GitHub">從 GitHub 下載</span></a>
+      <a class="btn btn-main" href="https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10m-4.5-4.5L10 13l4.5-4.5M4 17h12"/></svg><span data-en="Download for Mac">下載 Mac 版</span></a>
       <a class="btn btn-ghost" href="#relay" data-en="Watch the relay">看牠們怎麼接力</a>
     </div>
+    <p class="fine"><span data-en="macOS 13 or later, Apple Silicon and Intel">macOS 13 以上，Apple Silicon 與 Intel 都能用</span><a href="https://github.com/JkitH/AgentRoom" data-en="View on GitHub">在 GitHub 上看</a></p>
   </div>
 
   <div class="stage" id="stage">
@@ -60,7 +61,7 @@
       </div>
       <p class="type" aria-live="polite"><span id="typed"></span><span class="caret"></span></p>
       <div class="foot">
-        <span class="chip"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 1.5 3 3.5v4c0 3 2.2 5.5 5 7 2.8-1.5 5-4 5-7v-4z"/></svg><span data-en="Manual approval">人工核准</span></span>
+        <span class="chip"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 1.5 3 3.5v4c0 3 2.2 5.5 5 7 2.8-1.5 5-4 5-7v-4z"/></svg><span data-en="Asks first">會先問你</span></span>
         <span class="status" id="status"></span>
         <button class="send" type="button" id="send" aria-label="送出" data-en-label="Send"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5"/></svg></button>
       </div>
@@ -111,7 +112,7 @@
           <p class="job"><b>Hermes</b> <span data-en="collect the reports">整理大家回報的問題</span><small aria-live="polite"></small></p>
           <div class="access" role="group" aria-label="Hermes">
             <button type="button" data-w="look" aria-pressed="true" data-en="Read only">只看</button>
-            <button type="button" data-w="edit" aria-pressed="false" data-en="Can edit">可改檔</button>
+            <button type="button" data-w="edit" aria-pressed="false" data-en="Can edit">可以改檔案</button>
           </div>
         </li>
         <li class="task" data-agent="gemini" style="--k:var(--gemini)">
@@ -119,7 +120,7 @@
           <p class="job"><b>Antigravity</b> <span data-en="design a simpler flow">設計更簡單的流程</span><small aria-live="polite"></small></p>
           <div class="access" role="group" aria-label="Antigravity">
             <button type="button" data-w="look" aria-pressed="true" data-en="Read only">只看</button>
-            <button type="button" data-w="edit" aria-pressed="false" data-en="Can edit">可改檔</button>
+            <button type="button" data-w="edit" aria-pressed="false" data-en="Can edit">可以改檔案</button>
           </div>
         </li>
         <li class="task" data-agent="claude" style="--k:var(--claude)">
@@ -127,7 +128,7 @@
           <p class="job"><b>Claude</b> <span data-en="update the code">把程式改好</span><small aria-live="polite"></small></p>
           <div class="access" role="group" aria-label="Claude">
             <button type="button" data-w="look" aria-pressed="false" data-en="Read only">只看</button>
-            <button type="button" data-w="edit" aria-pressed="true" data-en="Can edit">可改檔</button>
+            <button type="button" data-w="edit" aria-pressed="true" data-en="Can edit">可以改檔案</button>
           </div>
         </li>
       </ol>
@@ -139,8 +140,8 @@
     <ul class="facts">
       <li style="--k:var(--hermes)" data-en="<b>In order.</b> Each agent gets the result before it. If one fails or you press stop, the rest don't start.">
         <b>依序進行。</b>做完的結果會交給下一位。有一位出錯，或你按停止，後面的就不會開始。</li>
-      <li style="--k:var(--gemini)" data-en="<b>You set the access.</b> Choose Read only or Can edit for each built-in agent. Your approval settings still apply.">
-        <b>權限由你選。</b>每位內建夥伴都能設成只看或可改檔，原本的核准設定照樣有效。</li>
+      <li style="--k:var(--gemini)" data-en="<b>You set the access.</b> Choose “Read only” or “Can edit” for each built-in agent. “Ask me first” still applies.">
+        <b>權限由你選。</b>每位內建夥伴都能設成「只看」或「可以改檔案」，「先問我」照樣有效。</li>
       <li style="--k:var(--claude)" data-en="<b>No wrong guesses.</b> If a name doesn't match anyone, the message waits until you pick someone or keep it as text.">
         <b>不會亂猜。</b>名字對不上任何夥伴時，會先問你要交給誰，還是當成一般文字。</li>
     </ul>
@@ -154,8 +155,8 @@
     <h2 class="big" id="modes-h" style="margin-top:12px"><span class="mask"><span data-en="Ask two to four at once.">一次問兩到四位</span></span></h2>
     <div class="seg" role="tablist" aria-label="Mode">
       <span class="knob" aria-hidden="true"></span>
-      <button role="tab" data-mode="look" aria-selected="true" data-en="Everyone looks">大家一起看</button>
-      <button role="tab" data-mode="make" aria-selected="false" data-en="Each makes a version">各做一版</button>
+      <button role="tab" data-mode="look" aria-selected="true" data-en="Read only">大家一起看</button>
+      <button role="tab" data-mode="make" aria-selected="false" data-en="Separate copies">各做一版</button>
     </div>
     <div class="room" id="room">
       <div class="room-row">
@@ -179,26 +180,26 @@
 <section class="approve sec" id="approve" aria-labelledby="ap-h" style="--k:var(--claude)">
   <div class="wrap ap-in">
     <div class="ap-text">
-      <p class="kick" style="color:var(--claude)" data-en="Approvals">核准</p>
-      <h2 class="big" id="ap-h" style="margin-top:12px"><span class="mask"><span data-en="You approve what runs.">要動手的事，<br>你點頭才算</span></span></h2>
-      <p class="lead" data-en="Every project starts on Manual. The room shows the command, file path or tool parameters before anything runs.">每個專案一開始都是人工核准。要跑的指令、要改的檔案、工具參數，都先攤開給你看。</p>
+      <p class="kick" style="color:var(--claude)" data-en="Asks first">會先問你</p>
+      <h2 class="big" id="ap-h" style="margin-top:12px"><span class="mask"><span data-en="It waits for your yes.">要動手的事，<br>你點頭才算</span></span></h2>
+      <p class="lead" data-en="Every project starts on “Ask me first”. A card shows you the command or the file, and you decide.">每個專案一開始都是「先問我」。要跑的指令、要改的檔案，會先跳出卡片讓你決定。</p>
       <ul class="facts">
-        <li data-en="<b>Allow once</b>, <b>Deny</b>, or <b>Allow for this run</b>. A new message or a stop ends the grant."><b>允許一次</b>、<b>拒絕</b>，或<b>這次執行都允許</b>。新訊息或按停止，授權就結束。</li>
+        <li data-en="<b>Allow once</b>, <b>Deny</b> or <b>Allow this run</b>. Your next message asks again."><b>允許一次</b>、<b>拒絕</b>，或<b>這次都允許</b>。下一則訊息會重新問你。</li>
         <li data-en="Refresh, or open a second tab: the same request is still waiting.">重新整理或開第二個分頁，同一個請求還在等你。</li>
-        <li data-en="Trust a local project? Switch it to Auto-approve and confirm the risk.">信任的本機專案，可以改成自動核准，並確認風險。</li>
+        <li data-en="Trust a project on this Mac? Switch it to “Don’t ask about everyday things”.">這台 Mac 上信任的專案，可以改成「一般的事不用問我」。</li>
       </ul>
     </div>
     <div class="ap-side">
       <span class="floorlight" aria-hidden="true"></span>
       <span class="face" id="apFace" data-face="claude" data-state="ask"></span>
       <div class="card" id="apCard">
-        <h3><i></i><span data-en="Claude wants to run a command">Claude 想執行指令</span></h3>
+        <h3><i></i><span data-en="Claude wants to run a command. Allow?">Claude 想執行一個指令，可以嗎？</span></h3>
         <pre>npm test -- --runInBand</pre>
         <p class="path">~/code/shop</p>
         <div class="acts">
           <button class="yes" type="button" data-v="once" data-en="Allow once">允許一次</button>
           <button type="button" data-v="deny" data-en="Deny">拒絕</button>
-          <button type="button" data-v="run" data-en="Allow for this run">這次執行都允許</button>
+          <button type="button" data-v="run" data-en="Allow this run">這次都允許</button>
         </div>
         <p class="verdict"><svg viewBox="0 0 24 24" fill="none" stroke="#8FD1AD" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span id="verdict" aria-live="polite"></span><button type="button" id="again" data-en="Try again">再試一次</button></p>
       </div>
@@ -252,14 +253,15 @@
     <p class="kick" data-en="Get started">開始</p>
     <h2 class="big" id="st-h" style="margin-top:12px"><span class="mask"><span data-en="Up and running in three steps.">三步就能開始</span></span></h2>
     <ol class="trail" id="trail">
-      <li style="--k:var(--claude)"><b>1</b><h3 data-en="Install">下載並安裝</h3><p data-en="Download the repository and double-click <code>安裝 AgentRoom.command</code>. If macOS asks for Command Line Tools, click Install.">下載這個 repo，雙擊 <code>安裝 AgentRoom.command</code>。macOS 要裝 Command Line Tools 時按安裝。</p></li>
-      <li style="--k:var(--gemini)"><b>2</b><h3 data-en="Add a folder">加入資料夾</h3><p data-en="The first launch finds your agents, helps you sign in, and asks for a project folder.">第一次打開會幫你找到夥伴、登入，再選一個專案資料夾。</p></li>
-      <li style="--k:var(--codex)"><b>3</b><h3 data-en="Send a turn">送出第一句</h3><p data-en="Try “Run <code>pwd</code> and show me the result.” The path should match your folder.">試試「執行 <code>pwd</code> 並顯示結果」，回覆的路徑就是你選的資料夾。</p></li>
+      <li style="--k:var(--claude)"><b>1</b><h3 data-en="Install">下載並安裝</h3><p data-en="Open the file you downloaded and drag AgentRoom to Applications.">打開下載的檔案，把 AgentRoom 拖到「應用程式」。</p></li>
+      <li style="--k:var(--gemini)"><b>2</b><h3 data-en="Open it">第一次打開</h3><p data-en="Apple hasn't notarized this version yet. If your Mac blocks it, go to System Settings → Privacy &amp; Security and click “Open Anyway”.">這個版本還沒經過 Apple 公證。如果 Mac 擋下來，到「系統設定 → 隱私權與安全性」，按「強制打開」。</p></li>
+      <li style="--k:var(--codex)"><b>3</b><h3 data-en="Pick a folder">選資料夾，開始聊</h3><p data-en="The welcome window helps you sign in to an agent and pick a folder. Install at least one agent first, such as Claude Code.">歡迎視窗會帶你登入夥伴、選資料夾。要先裝好至少一位夥伴，例如 Claude Code。</p></li>
     </ol>
     <div class="cta">
-      <a class="btn btn-main" href="https://github.com/JkitH/AgentRoom"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10m-4.5-4.5L10 13l4.5-4.5M4 17h12"/></svg><span data-en="Download from GitHub">從 GitHub 下載</span></a>
+      <a class="btn btn-main" href="https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10m-4.5-4.5L10 13l4.5-4.5M4 17h12"/></svg><span data-en="Download for Mac">下載 Mac 版</span></a>
       <a class="btn btn-ghost" id="readme" href="https://github.com/JkitH/AgentRoom/blob/main/README.zh-TW.md" data-en="Read the guide">看使用說明</a>
     </div>
+    <p class="fine"><span data-en="macOS 13 or later, Apple Silicon and Intel">macOS 13 以上，Apple Silicon 與 Intel 都能用</span><a href="https://github.com/JkitH/AgentRoom" data-en="View on GitHub">在 GitHub 上看</a></p>
   </div>
 </section>
 </main>

@@ -100,6 +100,9 @@ section { position: relative; }
 .send:active { transform: scale(.9); transition-duration: .08s; }
 .send svg { width: 20px; height: 20px; }
 .status { min-height: 1.7em; }
+.fine { margin-top: 16px; display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 16px; font-size: 14px; color: var(--ink-3); }
+.fine a { color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
+.fine a:hover { color: var(--ink); }
 .hint { margin-top: 14px; font-size: 14px; color: var(--ink-3); }
 
 /* ------------------------------------------------ relay (scroll-driven) */
