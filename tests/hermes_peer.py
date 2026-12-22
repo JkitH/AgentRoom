@@ -3,7 +3,9 @@
 import json
 import os
 from pathlib import Path
+import signal
 import sys
+import time
 
 
 def send(msg):
@@ -11,6 +13,12 @@ def send(msg):
 
 
 args = sys.argv[1:]
+# By default this peer stands for a Hermes that runs its own tools. 5 is one with files-only sessions, 3 neither.
+kind = Path.home() / "hermes-isolation"
+if args[-1].startswith("import importlib.util as u,sys;"):
+    sys.exit(int(kind.read_text()) if kind.exists() else 4)
+if args[-1].endswith("find_spec('tui_gateway.entry') is None)"):
+    sys.exit(not kind.exists())
 docker = Path(sys.argv[0]).name == "docker-peer"
 if docker:
     if args[0] == "ps":
@@ -23,8 +31,8 @@ if docker:
         sys.exit()
     assert args[args.index("--workdir") + 1] == "/workspace"
 assert "HERMES_YOLO_MODE" not in os.environ
-remote = args[-1] in ("--probe", "--require-approval")
-flag = args.pop() if remote else None
+flag = args.pop() if args[-1].startswith("--") else None
+remote = flag in ("--probe", "--require-approval")
 assert "agentroom.approval.respond" in args[-1]
 if remote:
     assert args[:3] == ["-I", "-B", "-c"]
@@ -45,6 +53,37 @@ def receive():
 
 def event(kind, data, session=sid):
     send({"method": "event", "params": {"session_id": session, "type": kind, "payload": data}})
+
+
+if flag in ("--read-files", "--edit-files"):
+    # The bridge of a files-only turn. What it answers Hermes is covered in test_hermes_attached.
+    assert args[:3] == ["-I", "-B", "-c"] and "class FilesOnly" in args[3]
+    assert "HERMES_YOLO_MODE" not in os.environ
+    create = receive()
+    assert create["method"] == "session.create" and create["params"]["cwd"] == os.getcwd()
+    problem = Path.home() / "hermes-problem"
+    if problem.exists():
+        send({"id": 1, "error": {"code": 5000, "message": problem.read_text()}})
+        sys.exit(1)
+    send({"id": 1, "result": {"session_id": sid, "stored_session_id": "stored", "info": {"model": "shared"}}})
+    prompt = receive()["params"]["text"]
+    event("message.delta", {"text": "working"})
+    if flag == "--read-files":
+        assert "ANALYSIS_TEST" in prompt
+        event("tool.start", {"name": "read_file", "context": "analysis-input.txt"})
+        event("agentroom.blocked", {"text": "這一輪只看不改：" + os.getcwd() + "/x.txt"})
+    else:
+        assert "WORKTREE_TEST" in prompt
+        Path("hermes.txt").write_text("hermes")
+        if "HOLD_HERMES" in prompt:
+            # Stopped while an allowed edit is still on its way to the disk.
+            signal.signal(signal.SIGTERM, lambda *_: None)
+            sys.stdin.read()
+            time.sleep(1.5)
+            Path("late.txt").write_text("allowed before the stop")
+            sys.exit(1)
+    event("message.complete", {"text": "Hermes finished 繁體"})
+    sys.exit()
 
 
 def ask(token, **options):

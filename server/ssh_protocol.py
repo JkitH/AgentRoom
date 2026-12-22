@@ -9,6 +9,7 @@ MAX_FRAME = 16 * 1024 * 1024
 PING_SECONDS = 5
 LEASE_SECONDS = 45
 DECISION_SECONDS = 15 * 60
+FOLDER_REFUSED = 4  # The gate's exit code when it refuses the project folder, before it sends anything.
 
 
 class ProtocolError(ValueError):
@@ -35,10 +36,12 @@ class Link:
         os.set_blocking(writer, False)
         self.identity = [VERSION, run_id, channel]
         self.sent = self.received = 0
+        self.started = False
         self.buffer = bytearray()
         self.last_in = self.last_out = time.monotonic()
 
     def send(self, kind, **fields):
+        self.started = self.started or kind == "start"  # Set first: a failed write may still have arrived.
         self.sent += 1
         packet = [*self.identity, self.sent, kind, fields]
         buf = memoryview((json.dumps(packet, ensure_ascii=False, allow_nan=False) + "\n").encode())

@@ -90,7 +90,7 @@ DMG 版會用內建 Git 處理本機專案。從原始碼安裝或透過 SSH 操
 | [Claude Code](docs/D1-acceptance.zh-TW.md) | 滑鼠移到 Claude 上可選模型與推理強度。核准卡需要雙向 stream JSON 和 stdio 核准回呼。實測版本為 2.1.153。 | `Read`、`Write`、`Edit`、`Bash`。 |
 | [Codex](docs/D2-acceptance.zh-TW.md) | 可選模型與推理強度。Codex App Server 使用 `workspace-write` 沙盒。指定網路連線與額外權限需另外核對。實測版本為 0.177.4。 | 一般指令和檔案變更。 |
 | [Antigravity](docs/D4-acceptance.zh-TW.md) | 即使有桌面版，也需要 Google 的 `agy` CLI。可選 Gemini 模型，單人對話透過 `agy acp --stdio` 使用預設權限模式。實測版本為 1.5.31。 | 可辨識的 `run_command`、`write_file`、`edit_file`。 |
-| [Hermes](docs/D3-acceptance.zh-TW.md) | 原生與 Docker TUI gateway 依各實例的規則詢問。核准前請核對身分和工作目錄。本機舊版 Hermes CLI 會略過逐筆指令核准。 | gateway 支援本輪核准的一般指令。 |
+| [Hermes](docs/D3-acceptance.zh-TW.md) | 原生與 Docker TUI gateway 依各實例的規則詢問。核准前請核對身分和工作目錄。Hermes 1.0 起和其他夥伴一起工作時，可以讀檔、搜尋和改檔，但不能執行指令，副本以外的修改會被 AgentRoom 拒絕。本機舊版 Hermes CLI 會略過逐筆指令核准。 | gateway 支援本輪核准的一般指令。 |
 
 在「設定 → Hermes 的身分」可幫各實例取暱稱。使用既有 Docker 容器時，請掛入專案資料夾。模型需在 Hermes 裡更換，回到 AgentRoom 後按「重新檢查夥伴」。解除綁定會保留檔案與過往對話。
 
@@ -106,7 +106,7 @@ DMG 版會用內建 Git 處理本機專案。從原始碼安裝或透過 SSH 操
 2. 在 AgentRoom 選「加入資料夾 → 另一台電腦」，輸入帳號與位址，例如 `alex@mac-mini.local`，再按「連線並設定」。
 3. 在自動開啟的終端機核對主機指紋。若出現密碼提示，輸入 Mac mini 的登入密碼。AgentRoom 會設定專用 SSH 金鑰並安裝遠端門衛。回到資料夾選擇器，選取遠端專案。
 
-**更新遠端 Mac**　遠端不必安裝 AgentRoom。App 更新後，會透過你的 SSH 登入自動更新遠端門衛。若 SSH 需要密碼，請在遠端資料夾選擇器按「重新配對」並登入一次。核准前請核對主機、帳號、專案和工作目錄。斷線後先檢查遠端檔案再決定是否重送。中斷主機連線會保留專案對話、SSH 金鑰授權和 CLI 登入狀態。
+**更新遠端 Mac**　遠端不必安裝 AgentRoom。App 更新後，會透過你的 SSH 登入自動更新遠端門衛。若 SSH 需要密碼，請在遠端資料夾選擇器按「重新連線」並登入一次。核准前請核對主機、帳號、專案和工作目錄。斷線後先檢查遠端檔案再決定是否重送。中斷主機連線會保留專案對話、SSH 金鑰授權和 CLI 登入狀態。
 
 SSH 讓夥伴處理遠端檔案。網頁服務仍只接受本機連線。測試範圍詳見[同一台 Mac 的 OpenSSH 回環測試及外部主機待驗收項目](docs/D8-acceptance.zh-TW.md)。
 

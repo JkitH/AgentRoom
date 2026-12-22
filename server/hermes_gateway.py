@@ -79,15 +79,24 @@ def run_session(req, send, messages, publish):
                 answer = answer.replace(req["cwd"].rstrip("/") + "/", req["project"].rstrip("/") + "/")
             publish("result", text=answer, session_id=stored, exit_code=0)
             return
+        elif kind == "agentroom.blocked":
+            publish("tool_result", output="BLOCKED: " + data["text"])
         elif kind == "error":
             raise ValueError(data.get("message") or "Hermes 執行失敗")
         elif kind and kind.endswith(".request"):
             raise ValueError("Hermes 等待互動確認（" + kind + "），請在 Hermes 裡完成設定後再試。")
-    raise ValueError("Hermes 已離線，請確認所選實例支援 TUI gateway，並檢查模型連線。")
+    raise ValueError("Hermes 提早結束，這一輪沒有做完。請再試一次；一直這樣請重新啟動 Hermes。")
+
+
+def command(request):
+    """For a caller whose input can only carry the prompt. The rest of the turn is an argument."""
+    return [sys.executable, "-I", "-B", os.path.abspath(__file__), json.dumps(request)]
 
 
 def main():
-    req = json.load(sys.stdin)
+    sys.stdout.reconfigure(encoding="utf-8")
+    req = (dict(json.loads(sys.argv[1]), prompt=sys.stdin.buffer.read().decode("utf-8")) if sys.argv[1:]
+           else json.load(sys.stdin))
     env = os.environ.copy()
     env.pop("HERMES_YOLO_MODE", None)
     if req.get("home"):
@@ -112,9 +121,11 @@ def main():
             except BrokenPipeError:
                 pass
             try:
-                # docker exec exits after the in-container TUI handles EOF. Killing
-                # only its client would let the checkout be reviewed while still live.
-                proc.wait(timeout=None if req.get("verify_file_tools") and not req.get("cleanup") else 1)
+                # docker exec exits after the in-container TUI handles EOF, and a files-only
+                # bridge after its withdrawn turn has settled, for which it has its own limit.
+                # Killing only that client would let the checkout be reviewed while still live.
+                contained = req.get("verify_file_tools") and not req.get("cleanup")
+                proc.wait(timeout=None if contained else 10 if req.get("files_only") else 1)
             except subprocess.TimeoutExpired:
                 proc.terminate()
                 try:

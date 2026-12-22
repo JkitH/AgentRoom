@@ -557,7 +557,7 @@ def addressed(text, targets):
     return None, text
 
 
-OPERATION_NAMES = {"analysis": "多人唯讀分析", "worktree": "獨立 worktree 改檔", "direct": "直接改檔"}
+OPERATION_NAMES = {"analysis": "大家一起看", "worktree": "各做一版", "direct": "直接改檔"}
 
 
 def participant_type(key):
@@ -598,28 +598,38 @@ def container_operation_error(item, project, operation):
     return None
 
 
+def hermes_sandbox_error(status, home, project, operation):
+    if status.get("isolation") == "session":
+        return None  # Its session has only file tools, so there is no process to confine.
+    if not hermes_worktree.available():
+        return hermes_instances.UNCONFINED
+    if operation == "analysis" and project.get("path"):
+        return hermes_worktree.readonly_error(project["path"], home)
+    return None
+
+
 def operation_error(cfg, project, key, operation, profile=None):
     agent = participant_type(key)
     name = AGENTS[agent]["name"]
     if not cfg["agents"][agent].get("enabled", True):
         return f"{name} 已在設定中關閉，請先到設定開啟。"
     if not supports(agent, operation):
-        return f"{name} 不支援{OPERATION_NAMES[operation]}。"
+        return f"{name} 不支援「{OPERATION_NAMES[operation]}」。"
     host = is_host(project)
     if host and not hermes_remote(cfg, project):
-        return "請先重新配對這個專案的遠端主機。"
+        return "還沒連上這個資料夾所在的電腦。請按「重新連線」。"
     status = agent_status_at(agent, host)
     if agent == "hermes":
         if key != agent:
             ident = key[7:]
             item = LOCAL_HERMES.get(ident)
             if host or not item or "instance:" + ident in unbound_hermes(cfg):
-                return "這個 Hermes 實例未綁定在目前的專案機器。"
+                return "這個 Hermes 不在這個資料夾所在的電腦上，請選別的夥伴。"
             status = item
-            if item.get("python") and not hermes_worktree.available():
-                return "這台機器未提供原生 Hermes 的檔案寫入隔離。"
-            if item.get("python") and operation == "analysis" and project.get("path"):
-                error = hermes_worktree.readonly_error(project["path"], item.get("home"))
+            if item.get("unconfined"):
+                return hermes_instances.UNCONFINED
+            if item.get("python"):
+                error = hermes_sandbox_error(item, item.get("home"), project, operation)
                 if error:
                     return error
             if item.get("kind") == "Docker" and item.get("state") == "ok":
@@ -627,24 +637,24 @@ def operation_error(cfg, project, key, operation, profile=None):
                 if error:
                     return error
         else:
-            if not host and not hermes_worktree.available():
-                return "這台機器未提供原生 Hermes 的檔案寫入隔離。"
             if not host and (hermes_remote(cfg, project) or project.get("hermes_ssh_target")):
-                return "這個 Hermes 在遠端，請選擇同一台機器上的專案或本機 Hermes 實例。"
-            if not host and operation == "analysis" and project.get("path"):
+                return "這個 Hermes 在另一台電腦上，碰不到這個資料夾。請打開那台電腦上的資料夾再選它，或單獨和它對話。"
+            if not host:
                 runtime = cfg["agents"]["hermes"].get("native_gateway") or NATIVE_GATEWAY
-                error = hermes_worktree.readonly_error(project["path"], runtime.get("home"))
+                error = hermes_sandbox_error(status, runtime.get("home"), project, operation)
                 if error:
                     return error
             if host and REMOTE_HERMES.get("state") != "ok":
-                return "Hermes 在專案所在的主機上尚未就緒。" + (REMOTE_HERMES.get("hint") or "")
+                return "Hermes 在這個資料夾所在的電腦上尚未就緒。" + (REMOTE_HERMES.get("hint") or "")
             binding = remote_hermes_key(cfg, profile or hermes_profile(project, cfg)) if host else "native"
             if binding not in hermes_targets(cfg, project):
-                return "這個 Hermes 尚未綁定在目前專案。"
+                return "這個 Hermes 已經從夥伴裡移除，請到「設定」加回來。"
     if status.get("state") != "ok":
-        return f"{name} 在專案所在的機器上尚未就緒。" + (status.get("hint") or "請重新檢查 agent 狀態。")
+        return f"{name} 在這個資料夾所在的電腦上尚未就緒。" + (status.get("hint") or "請按「再檢查一次」。")
+    if agent == "hermes" and status.get("unconfined"):
+        return hermes_instances.UNCONFINED
     if host and (status.get(GATE_FLAGS[operation]) is not True or not status.get("group_approval")):
-        return f"遠端門衛未回報 {name} 的{OPERATION_NAMES[operation]}能力，請重新配對更新門衛。"
+        return f"另一台電腦還不能讓 {name} 做「{OPERATION_NAMES[operation]}」。請按「重新連線」更新那台電腦，再試一次。"
     return None
 
 
@@ -662,14 +672,18 @@ def ssh_group_info(project, cfg):
 
 def ssh_probe(project, agent, route=None):
     # Call outside LOCK. Never allow another transport to take over after failure.
-    try:
-        req = {"agent": agent}
-        if route:
-            req.update(profile=route["profile"], use_default=route["use_default"])
-        verb = "group-probe" if agent == "group" else "approval-probe"
-        info = json.loads(gate_call(verb, req, timeout=25, project=project))
-    except (GateError, ValueError, OSError):
-        return None
+    req = {"agent": agent}
+    if route:
+        req.update(profile=route["profile"], use_default=route["use_default"])
+    verb = "group-probe" if agent == "group" else "approval-probe"
+    for last in (False, True):  # A sleeping laptop's first connection often fails. Asking again is harmless.
+        try:
+            info = json.loads(gate_call(verb, req, timeout=25, project=project))
+            break
+        except (GateError, ValueError, OSError):
+            if last:
+                return None
+            time.sleep(.5)
     return info if ssh_approvals.supported(info) else None
 
 
@@ -740,8 +754,9 @@ def agents_payload(project=None, *, include_operations=True) -> dict:
                 out[a]["host_approval"] = dict(mode="ssh_interactive" if ok else "ssh_unavailable",
                                                target=h["remote"])
     candidates = [*ORDER, *("hermes:" + key for key in LOCAL_HERMES)]
-    operations = {op: [a for a in candidates if not operation_error(cfg, project or {}, a, op)]
-                  for op in GATE_FLAGS} if include_operations else {}
+    blocked = {op: {a: why for a in candidates if (why := operation_error(cfg, project or {}, a, op))}
+               for op in GATE_FLAGS} if include_operations else {}
+    operations = {op: [a for a in candidates if a not in blocked[op]] for op in blocked}
     custom, invalid = custom_agents.registry(cfg["custom_agents"])
     if is_local(project):
         for key, item in custom.items():
@@ -767,7 +782,7 @@ def agents_payload(project=None, *, include_operations=True) -> dict:
             "hermes_ssh_target": (project or {}).get("hermes_ssh_target", ""),
             "hermes_profile": hermes_profile(project, cfg),
             "group_revision": ssh_group_info(project, cfg)["remote_revision"] if is_host(project or {}) else None,
-            "operations": operations, "project_id": (project or {}).get("id"),
+            "operations": operations, "blocked": blocked, "project_id": (project or {}).get("id"),
             "hermes_instances": [{**item, **identity("instance:" + item["id"]),
             "approval": approval_capabilities("hermes", hermes_gateway=True, remote=is_host(project or {}),
                                               enabled=out["hermes"]["enabled"] and item["state"] == "ok"),
@@ -905,10 +920,10 @@ def connect_host(target: str) -> None:
     candidate = host_candidate(target)
     listing = json.loads(gate_request(candidate, "browse", {"path": "~"}))
     if not isinstance(listing, dict) or not isinstance(listing.get("dirs"), list) or not listing.get("path"):
-        raise GateError("主機未回傳資料夾清單，請確認已安裝 AgentRoom 門衛")
+        raise GateError("另一台電腦沒有回傳資料夾清單，請按「重新連線」。")
     with LOCK:
         if generation != HOST_GENERATION:
-            raise GateError("主機綁定已變更，請重新配對。")
+            raise GateError("連到的電腦已變更，請重新連線。")
         current = hermes_remote(load_config())
         if current and current["remote"] != target:
             raise GateError("已有另一台 SSH 主機，請使用原本的連線")
@@ -957,11 +972,43 @@ def disconnect_host(target):
         IMG_CACHE.clear()
 
 
+GATE_REPAIRS: set = set()  # hosts whose broken gate was reinstalled since launch
 GATE_UPDATES: set = set()  # hosts tried since launch: after one failure, SSH needs the user
 
 
 def gate_updating() -> bool:
     return PAIR_STATE.get("state") == "working" and bool(PAIR_STATE.get("silent"))
+
+
+def find_connection_problem(host, generation):
+    """Reconnecting did not help. Find out why, and start the repair that needs nobody."""
+    try:
+        r = subprocess.run(ssh_base(host, DATA, strict=True) + ["group-probe " + b64({"agent": "group"})],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=25, env=child_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return ssh_approvals.OFFLINE, "retry"
+    if r.returncode == 0:
+        return ssh_approvals.UNSENT, "retry"
+    stderr = r.stderr.decode("utf-8", "replace")
+    log("connection check", r.returncode, stderr.strip()[-300:])
+    problem = ssh_approvals.connection_problem(r.returncode, stderr)
+    if problem[0] == ssh_approvals.REPAIRING:
+        with LOCK:
+            if host["remote"] in GATE_REPAIRS:
+                return ssh_approvals.LOGIN, "pair"  # Reinstalling once did not help.
+            GATE_REPAIRS.add(host["remote"])
+
+        def repair():
+            for _ in range(120):  # Installing waits for every remote turn, including the one that failed.
+                with LOCK:
+                    busy = any(t.host or t.remote or t.mixed_routes for t in RUNNING.values())
+                    if not busy:
+                        GATE_UPDATES.discard(host["remote"])
+                if not busy:
+                    return update_old_gate(host["remote"], generation)
+                time.sleep(.5)
+        threading.Thread(target=repair, daemon=True).start()
+    return problem
 
 
 def update_old_gate(target: str, generation: int) -> None:
@@ -1053,17 +1100,21 @@ def host_status(force: bool = False) -> dict:
     except Exception as e:
         log("host status failed", e)
         j = {}  # the gate is unreachable; publish the current state for each agent
+    version = j.get("gate_version")
+    current = type(version) is int and version >= GATE_VERSION
     out = {}
     for a in ORDER:
         v = j.get(a) or {"state": "error"}
         if a == "codex" and j and a not in j:
-            v = {"state": "error", "hint": "請在遠端資料夾選擇器按「重新配對」更新門衛"}
+            v = {"state": "error", "hint": "另一台電腦需要更新，請按「重新連線」。"}
         out[a] = {"state": v.get("state", "error"), "hint": v.get("hint", "")}
         out[a].update({flag: v.get(flag) is True for flag in GATE_FLAGS.values()})
         if ssh_approvals.supported(v.get("group_approval")):
             out[a]["group_approval"] = v["group_approval"]
         if a == "claude":
             out[a]["can_delegate"] = v.get("can_delegate") is True
+        if a == "hermes" and v.get("unconfined") is True and current:  # An older gate knew fewer ways.
+            out[a]["unconfined"] = True
         if a in SSH_APPROVAL_AGENTS and ssh_approvals.supported(v.get("ssh_approval")):
             out[a]["ssh_approval"] = v["ssh_approval"]
             if a == "hermes" and isinstance(v.get("scratch_root"), str) and os.path.isabs(v["scratch_root"]):
@@ -1071,7 +1122,7 @@ def host_status(force: bool = False) -> dict:
         if a in ("claude", "codex"):
             out[a].update({k: v[k] for k in ("model_list", "effort_levels", "supports_ultracode") if k in v})
             if a == "codex" and v.get("state") == "ok" and "model_list" not in v:
-                out[a]["hint"] = "請在遠端資料夾選擇器按「重新配對」，更新主機的模型清單功能。"
+                out[a]["hint"] = "另一台電腦需要更新才能列出模型，請按「重新連線」。"
     with LOCK:
         if generation != HOST_GENERATION:
             return {}
@@ -1081,9 +1132,8 @@ def host_status(force: bool = False) -> dict:
         if changed:
             # A folder can open before the first SSH status probe finishes.
             agents_changed()
-    version = j.get("gate_version")
     # No group capability also means an interrupted install.
-    if j and (type(version) is not int or version < GATE_VERSION or not any(v.get("group_approval") for v in out.values())):
+    if j and (not current or not any(v.get("group_approval") for v in out.values())):
         update_old_gate(host["remote"], generation)
     return out
 
@@ -1124,7 +1174,7 @@ SKILL_STAGE: dict = {}  # id -> {"files", "skills", "source", "t"}
 GITHUB_RE = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?"
                        r"(?:/(tree|blob)/(.+?))?/?(?:[?#].*)?$")
 AGENT_PLACES = [("laptop", "claude"), ("laptop", "gemini"), ("laptop", "hermes"), ("host", "hermes"), ("host", "claude"), ("host", "gemini"), ("laptop", "codex"), ("host", "codex")]
-GATE_OLD = "{host} 的門衛還是舊版，不會裝 skill：請在遠端資料夾選擇器按「重新配對」更新門衛"
+GATE_OLD = "{host} 需要更新才能安裝技能，請按「重新連線」。"
 
 
 def http_get(url: str, limit: int = sp.MAX_TOTAL) -> bytes:
@@ -1289,7 +1339,7 @@ def skill_place_for(agent: str, pr: dict | None) -> str:
 def skill_menu(agent: str, pr: dict | None) -> dict:
     """The skills one agent can use in one project, for the composer's "/" menu."""
     if pr and is_host(pr) and not hermes_remote(load_config(), pr):
-        return {"agent": agent, "place": "", "skills": [], "error": "請先重新配對這個專案的主機。"}
+        return {"agent": agent, "place": "", "skills": [], "error": "還沒連上這個資料夾所在的電腦。請按「重新連線」。"}
     place = skill_place_for(agent, pr)
     listing = place_listing(place)
     items = {}
@@ -1684,6 +1734,7 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
 
 RUNNING: dict = {}  # run_id -> Turn
 STOP_GRACE_SECONDS = 3
+FILES_ONLY_GRACE_SECONDS = 12  # Longer than hermes_gateway.py waits for an edit that is being written.
 
 
 def project_turns(pid):
@@ -1745,6 +1796,7 @@ class Turn:
         self.approvals = None
         self.auto_revision = None
         self.launch_granted = False
+        self.files_only = False
         self.receipt_file = None
         self.live_text = ""
         self.tools = []
@@ -1817,6 +1869,10 @@ class Turn:
     @property
     def controlled(self):
         return (self.host or bool(self.remote)) and self.agent in SSH_APPROVAL_AGENTS
+
+    def can_reconnect(self, acc):
+        return (acc.unsent and not self.stopped and not self.worktree and not self.direct_write
+                and not (self.approvals and self.approvals.records))
 
     def ssh_current(self):
         project, cfg = find_project(self.pid), load_config()
@@ -2019,7 +2075,7 @@ class Turn:
     def stop(self):
         with LOCK:
             if self.stop_deadline is None:
-                self.stop_deadline = time.monotonic() + STOP_GRACE_SECONDS
+                self.stop_deadline = time.monotonic() + (FILES_ONLY_GRACE_SECONDS if self.files_only else STOP_GRACE_SECONDS)
             if self.approvals:
                 self.approvals.close("cancelled")
         p = self.proc
@@ -2032,16 +2088,18 @@ class Turn:
                 except ProcessLookupError:
                     pass
                 return
+            # A files-only Hermes turn runs in the gateway. Its bridge has to withdraw it there.
+            abrupt = self.parallel and not self.files_only
             try:
                 # Local RPC drivers send their native cancellation. The watchdog still
                 # reaps an unresponsive process group after the stop deadline.
                 if not self.controlled and (self.agent not in ("codex", "gemini") or self.parallel or self.host or self.custom):
-                    os.killpg(p.pid, signal.SIGKILL if self.parallel else signal.SIGTERM)
+                    os.killpg(p.pid, signal.SIGKILL if abrupt else signal.SIGTERM)
             except ProcessLookupError:
                 return
             except PermissionError:
                 pass  # macOS says this, not "no such process", when the group is already exiting
-            if not self.parallel or self.controlled:
+            if not abrupt or self.controlled:
                 self.stop_worker = threading.Thread(target=self.finish_stop, args=(p,), daemon=True)
                 self.stop_worker.start()
 
@@ -2130,7 +2188,7 @@ class Turn:
                     acc.error = (HOST_LOGIN[self.agent].format(host=HN()) if ns == "login" else
                                  f"{HN()} 已安裝 Antigravity 桌面版，還需要安裝 CLI（agy）。" if ns == "cli_missing" else
                                  f"{HN()} 上沒有安裝 {AGENTS[self.agent]['name']}。" if ns == "missing" else
-                                 f"查不到 {HN()} 上 {AGENTS[self.agent]['name']} 的狀態（請確認連線或重新配對），等一下再試。")
+                                 f"查不到 {HN()} 上 {AGENTS[self.agent]['name']} 的狀態。請確認那台電腦開著並連上網路，再試一次。")
                     return acc, session, []
             note = None
             if not self.remote_path:
@@ -2199,12 +2257,17 @@ class Turn:
                     if request["home"]:
                         env["HERMES_HOME"] = request["home"]
                     return self.run_process(request["argv"], prompt, None, session, env, driver_request=request)
+                self.files_only = request.get("files_only", False)
                 argv, stdin_text = hermes_instances.bridge_command(request)
                 return self.run_process(argv, prompt, stdin_text, session, env, execution_cwd=request["cwd"])
             else:
                 argv, stdin_text = ADAPTERS[self.agent][0](ac, prompt, session, self.cwd)
                 if self.agent == "hermes":
                     if self.parallel:
+                        if not hermes_instances.confined(argv[0], env):
+                            acc = Acc(self.emit_text, self.emit_tool)
+                            acc.error = hermes_instances.UNCONFINED
+                            return acc, session, []
                         argv = hermes_worktree.command(argv, self.cwd, readonly=readonly)
                     else:
                         env["HERMES_YOLO_MODE"] = "1"  # Local, single-turn legacy Hermes CLI.
@@ -2216,6 +2279,7 @@ class Turn:
         stderr_tail = []
         name = self.custom["name"] if self.custom else AGENTS[self.agent]["name"]
         capability = self.approval()
+        ssh_log = tempfile.TemporaryFile() if self.controlled else None
         # A missing-session retry belongs to the same turn and launch scope.
         if not self.controlled and capability["mode"] in LAUNCH_APPROVALS and not self.launch_granted:
             try:
@@ -2237,7 +2301,7 @@ class Turn:
                     argv, cwd=str(Path.home()) if self.host else self.cwd, env=env,
                     pass_fds=(self.lease_fd,) if self.lease_fd is not None else (),
                     stdin=subprocess.PIPE if stdin_text is not None or driver_request else subprocess.DEVNULL,
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if self.controlled else subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=ssh_log or subprocess.PIPE,
                     text=True, encoding="utf-8", errors="replace", bufsize=1, start_new_session=True)
         except FileNotFoundError:
             acc.error = (antigravity_cli.unavailable()["hint"] if self.agent == "gemini" and not self.host
@@ -2312,6 +2376,12 @@ class Turn:
             te.start()
             self.read_builtin_stdout(acc, got_output, raw_log)
         proc.wait()
+        if ssh_log:
+            with ssh_log:
+                ssh_log.seek(max(0, ssh_log.seek(0, os.SEEK_END) - 600))
+                why = ssh_log.read().decode("utf-8", "replace").strip()
+            if acc.error and not self.stopped:
+                log(f"turn {self.pid} {self.agent} run={self.run_id} remote exit={proc.returncode} unsent={acc.unsent}", why)
         if driver and proc.returncode and not self.stopped and not acc.error:
             acc.error = f"{name} 結束碼 {proc.returncode}"
         handoff_attempted = acc.delegation or acc.handoff_requests or acc.handoff_rejected
@@ -2389,7 +2459,21 @@ class Turn:
             acc.error = (f"這個資料夾還沒同步到 {HN()}，Hermes 看不到它。通常是剛建立的新資料夾，"
                          "Resilio 還沒建過去：等一下再叫 Hermes，或看看 Resilio 有沒有在同步 GitHub 資料夾。")
         else:
+            generation = HOST_GENERATION
             acc, session, _ = self.run_once(cfg, fresh=self.parallel)
+            for pause in (1, 3):
+                # The prompt never left, so nothing can run twice. A card already shown is never asked again.
+                if not self.can_reconnect(acc):
+                    break
+                self.emit_tool({"name": "reconnect"})
+                deadline = time.monotonic() + pause
+                while time.monotonic() < deadline and not self.stopped:
+                    time.sleep(.05)
+                if self.stopped:
+                    break
+                acc, session, _ = self.run_once(cfg, fresh=self.parallel)
+            if self.can_reconnect(acc):
+                acc.error, acc.help = find_connection_problem(self.remote, generation)
         # A saved session that the agent no longer knows: start over with the full hand-over.
         if (session and acc.error and not acc.activity and not self.stopped
                 and not (self.controlled and self.approvals and self.approvals.records)
@@ -2405,7 +2489,7 @@ class Turn:
         if self.remote_path and not self.host and not self.stopped and not self.folder_missing:
             self.wait_sync(f"回 {LN()}")
         err_low = str(acc.error or "").lower()
-        if (self.host and self.agent in HOST_LOGIN and acc.error and not acc.activity
+        if (self.host and self.agent in HOST_LOGIN and acc.error and not acc.activity and not acc.help
                 and ("登入" in err_low or any(w in err_low for w in ("authentication", "401", "oauth", "invalid api key",
                                                                      "token has expired", "not logged in")))):
             acc.error = HOST_LOGIN[self.agent].format(host=HN())
@@ -2427,6 +2511,8 @@ class Turn:
             msg["model"] = acc.model or model_label(self.agent, chosen, self.host)
         if acc.error and not self.stopped:
             msg["error"] = str(acc.error)[:2000]
+            if help_ := acc.help or ssh_approvals.HELP.get(acc.error):
+                msg["help"] = help_
         if self.phase and not msg["text"] and not msg.get("error"):
             msg["error"] = f"{self.custom['name'] if self.custom else AGENTS[self.agent]['name']} 沒有回傳結果，自動交接已停止。"
         return msg, acc
@@ -2847,7 +2933,7 @@ def review_op(project, action, **fields):
                                         timeout=180, project=project))
         except GateError as exc:
             if "command not allowed" in str(exc):
-                raise wt.ReviewError("請重新配對遠端主機以啟用 worktree 審查。") from exc
+                raise wt.ReviewError("另一台電腦需要更新才能比對各個版本，請按「重新連線」。") from exc
             raise wt.ReviewError(str(exc)) from exc
     if action == "prepare":
         return wt.prepare(DATA, project["path"], fields["ids"], fields.get("source"),
@@ -3185,9 +3271,9 @@ def check_agents(include_remote=True):
             if "native" in unbound_hermes(cfg):
                 res[a] = {"state": "off", "hint": "已解除綁定"}
                 continue
-            NATIVE_GATEWAY = hermes_instances.native_gateway(path, ac.get("native_gateway"))
+            NATIVE_GATEWAY = hermes_instances.native_gateway(path, ac.get("native_gateway"), env)
             if NATIVE_GATEWAY:
-                res[a] = {"state": "ok"}
+                res[a] = {"state": "ok", **{k: NATIVE_GATEWAY[k] for k in ("isolation", "unconfined")}}
                 continue
             if ac.get("native_gateway"):
                 res[a] = {"state": "error", "hint": "無法載入原生 Hermes，請確認安裝路徑和資料夾存取權。"}
@@ -3198,6 +3284,8 @@ def check_agents(include_remote=True):
         try:
             out = subprocess.run([path, "--version"], env=env, capture_output=True, text=True, timeout=20)
             res[a] = {"state": "ok"} if out.returncode == 0 else {"state": "error", "hint": out.stderr[-200:]}
+            if a == "hermes" and out.returncode == 0:
+                res[a]["unconfined"] = not hermes_instances.confined(path, env)
         except subprocess.TimeoutExpired:
             res[a] = {"state": "error", "hint": "檢查逾時"}
         except Exception as e:
@@ -3263,6 +3351,8 @@ class Handler(BaseHTTPRequestHandler):
         return host in ok
 
     def send_json(self, obj, code=200):
+        if code == 409 and obj.get("error") in ssh_approvals.HELP:
+            obj = {**obj, "recheck": True}
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -3710,6 +3800,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "訊息是空的"}, 400)
                 if not is_host(pr) and not os.path.isdir(pr["path"]):
                     return self.send_json({"error": "專案資料夾不見了"}, 400)
+                if is_host(pr) and not hermes_remote(load_config(), pr):
+                    return self.send_json({"error": "還沒連上這個資料夾所在的電腦。請按「重新連線」。"}, 409)
                 if gate_updating() and (is_host(pr) or b.get("expected_approval") == "ssh_interactive"):
                     return self.send_json({"error": "正在更新遠端電腦，完成後再送出。"}, 409)
                 literal = b.get("literal") is True
