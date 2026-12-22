@@ -152,7 +152,7 @@ class ProjectPolicies(ProjectService):
         for name in ("demo-cli", "unused", "hermes"):
             self.assertFalse(agents[name]["operations"])
         rev = self.policy()
-        self.api(self.base + "send", dict(agent="claude", text="HANDOFF_LEGACY_TEST",
+        self.api(self.base + "send", dict(agent="claude", allow_handoff=True, text="HANDOFF_LEGACY_TEST",
                                            expected_policy_revision=rev))
         card = self.pending()
         self.assertEqual(card["operation_type"], "legacy_handoff")
@@ -163,7 +163,7 @@ class ProjectPolicies(ProjectService):
     def test_policy_revision_is_checked_on_handoff_after_manual_decision(self):
         setup_hermes(self)
         (self.project / "d3-mode").write_text("handoff")
-        self.api(self.base + "send", dict(agent="hermes", text="check"))
+        self.api(self.base + "send", dict(agent="hermes", allow_handoff=True, text="check"))
         first = self.pending()
         self.policy()
         self.decide(first, "allow_run")
@@ -295,7 +295,7 @@ class ProjectPolicies(ProjectService):
         rev = self.policy()
         self.assertIn("hermes:box", [a["id"] for a in self.api(self.route)["agents"]])
         (self.project / "d3-mode").write_text("handoff")
-        self.api(self.base + "send", dict(agent="hermes", text="check", expected_policy_revision=rev))
+        self.api(self.base + "send", dict(agent="hermes", allow_handoff=True, text="check", expected_policy_revision=rev))
         self.wait_done(self.pid, 20)
         turns = [m for m in self.api(self.base + "messages")["messages"] if m["role"] == "agent"]
         self.assertEqual([m["approvals"][0]["agent_instance"] for m in turns], ["hermes", "hermes:box", "hermes"])

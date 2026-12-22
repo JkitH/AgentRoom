@@ -23,7 +23,7 @@ class ApprovalBrowser(ProjectService):
             page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True)
             page.goto(self.url + "/?lang=zh-TW")
             expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
-            self.api(f"projects/{pid}/send", {"agent": "claude", "text": "HANDOFF_LEGACY_TEST"})
+            self.api(f"projects/{pid}/send", {"agent": "claude", "allow_handoff": True, "text": "HANDOFF_LEGACY_TEST"})
             card = page.locator(".approval")
             expect(card.locator(".approval-route")).to_contain_text("交接 #1 · 接手工作 · Claude → Hermes", timeout=20_000)
             expect(card.locator(".approval-preview")).to_contain_text("Please inspect the checkout.")

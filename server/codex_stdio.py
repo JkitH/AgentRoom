@@ -342,6 +342,9 @@ class Channel(rpc_stdio.Channel):
 
     def item(self, item, done):
         iid, kind = item["id"], item["type"]
+        if not done and kind == "fileChange" and getattr(self.acc, "before_change", None):
+            for change in item.get("changes") or []:
+                self.acc.before_change(change.get("path"))
         if done:
             if kind == "agentMessage":
                 self.finish_message(item)

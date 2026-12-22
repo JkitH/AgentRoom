@@ -145,7 +145,7 @@ class ParallelApprovals(ProjectService):
     def test_legacy_hermes_requires_its_own_handoff_decision(self):
         marker = self.project / "legacy-started"
         for decision in ("deny", "allow_run"):
-            msg = self.api(self.base + "send", {"agent": "claude", "text": "HANDOFF_LEGACY_TEST"})["message"]
+            msg = self.api(self.base + "send", {"agent": "claude", "allow_handoff": True, "text": "HANDOFF_LEGACY_TEST"})["message"]
             card = self.wait_for(lambda r: next((a for run in r["runs"] for a in run["approvals"]
                                                  if a["status"] == "pending"), None))
             self.assertEqual(card["operation_type"], "legacy_handoff")

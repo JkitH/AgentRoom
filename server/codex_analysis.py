@@ -20,6 +20,8 @@ def analyze(proc, prompt, model, effort, write):
     cwd = os.getcwd()
     request(1, "initialize", {"clientInfo": {"name": "agentroom", "title": "AgentRoom", "version": "1"}})
     item_id = None
+    answer = ""
+    has_final = False
     thread_id = None
     for line in proc.stdout:
         event = json.loads(line)
@@ -68,6 +70,12 @@ def analyze(proc, prompt, model, effort, write):
             emit("item.started", item={"type": "command_execution", "command": params["item"].get("command", "")})
         elif method == "item/completed" and params["item"]["type"] == "agentMessage":
             item = params["item"]
+            # Stream all progress but give the meeting only the terminal answer.
+            # Older servers without phases use the last completed message.
+            if item.get("phase") == "final_answer":
+                answer, has_final = item["text"], True
+            elif not has_final:
+                answer = item["text"] if item.get("phase") is None else ""
             if item["id"] != item_id:
                 emit("agent_message.delta", text=("\n\n" if item_id else "") + item["text"])
                 item_id = item["id"]
@@ -75,7 +83,7 @@ def analyze(proc, prompt, model, effort, write):
             turn = params["turn"]
             if turn["status"] != "completed":
                 raise ValueError((turn.get("error") or {}).get("message") or turn["status"])
-            emit("turn.completed")
+            emit("turn.completed", answer=answer)
             return
     raise ValueError("Codex 串流提早結束")
 

@@ -22,9 +22,9 @@ class CodexApprovals(ProjectService):
         self.pid = self.api("projects", {"host":"local", "path":str(self.project)})["project"]["id"]
         self.base = f"projects/{self.pid}/"
 
-    def start(self, mode):
+    def start(self, mode, allow_handoff=False):
         (self.project / "d2-mode").write_text(mode)
-        self.api(self.base + "send", {"agent":"codex", "text":"check"})
+        self.api(self.base + "send", {"agent":"codex", "text":"check", "allow_handoff":allow_handoff})
 
     def pending(self, kind, *, exclude=None):
         for _ in range(120):
@@ -72,7 +72,7 @@ class CodexApprovals(ProjectService):
                              ("final_mention", ["codex", "claude"])]:
             with self.subTest(mode=mode):
                 offset = len(self.api(self.base + "messages")["messages"])
-                self.start(mode)
+                self.start(mode, allow_handoff=True)
                 self.wait_done(self.pid)
                 turns = self.api(self.base + "messages")["messages"][offset + 1:]
                 self.assertEqual([m["agent"] for m in turns], agents)

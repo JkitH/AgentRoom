@@ -76,6 +76,8 @@ if sys.argv[1:] == ["app-server"]:
             emit({"method":"item/agentMessage/delta", "params":dict(delta, delta="Codex started")})
             await_release()
             emit({"method":"item/agentMessage/delta", "params":dict(delta, delta=" and finished")})
+            emit({"method":"item/completed","params":{"threadId":thread,"item":{
+                "id":"item","type":"agentMessage","phase":"final_answer","text":"Codex started and finished"}}})
             emit({"method":"turn/completed","params":{"threadId":thread,"turn":{"status":"completed"}}})
             break
         else:
@@ -434,10 +436,10 @@ else:
     os.execv(sys.executable, command)
 """)
 
-    def send_remote(self, pid, agent, text, ui_language=None):
+    def send_remote(self, pid, agent, text, ui_language=None, allow_handoff=False):
         info = self.api(f"agents/refresh?pid={pid}", {})["agents"][agent]["approval"]
         self.assertEqual(info["mode"], "ssh_interactive", info)
-        return self.api(f"projects/{pid}/send", dict(agent=agent, text=text, ui_language=ui_language,
+        return self.api(f"projects/{pid}/send", dict(agent=agent, text=text, ui_language=ui_language, allow_handoff=allow_handoff,
                         expected_recipient=info.get("route", {}).get("key", agent),
                         expected_approval=info["mode"], expected_remote_revision=info["remote_revision"]))
 
@@ -520,9 +522,9 @@ else:
         for host, path in [("local", self.project), ("host", self.mini)]:
             pid = self.api("projects", {"host":host, "path":str(path)})["project"]["id"]
             if host == "host":
-                sent = self.send_remote(pid, "claude", "HANDOFF_TEST", ui_language="en")
+                sent = self.send_remote(pid, "claude", "HANDOFF_TEST", ui_language="en", allow_handoff=True)
             else:
-                sent = self.api(f"projects/{pid}/send", {"agent":"claude", "text":"HANDOFF_TEST"})
+                sent = self.api(f"projects/{pid}/send", {"agent":"claude", "allow_handoff": True, "text":"HANDOFF_TEST"})
             self.assertEqual(self.wait_done(pid)["text"], "Claude reviewed the result")
             if host == "host":
                 request = json.loads((self.mini.parent / ".local/bin/codex.turn-args").read_text())
@@ -754,14 +756,14 @@ else:
     def test_handoff_limit_and_request_scoped_stop(self):
         pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
         base = f"projects/{pid}/"
-        self.api(base + "send", {"agent": "claude", "text": "RELAY_TEST"})
+        self.api(base + "send", {"agent": "claude", "allow_handoff": True, "text": "RELAY_TEST"})
         self.wait_done(pid)
         turns = self.api(base + "messages")["messages"][1:]
         self.assertEqual([m["agent"] for m in turns], ["claude", "gemini", "codex", "claude"])
         self.assertEqual([m["hops"] for m in turns], [0, 1, 2, 3])
         self.assertTrue(turns[-1]["limit_reached"])
         stale = turns[-1]["request_id"]
-        sent = self.api(base + "send", {"agent": "claude", "text": "RELAY_TEST STOP_CHAIN"})
+        sent = self.api(base + "send", {"agent": "claude", "allow_handoff": True, "text": "RELAY_TEST STOP_CHAIN"})
         for _ in range(100):
             live = self.api(base + "messages")["running"]
             if live and live["agent"] == "gemini":
@@ -775,7 +777,7 @@ else:
         self.assertTrue(self.wait_done(pid)["stopped"])
         self.assertEqual([m["agent"] for m in self.api(base + "messages")["messages"] if m.get("request_id") == rid], ["claude", "gemini"])
         self.api("settings", {"general": {"handoff_limit": 0}})
-        self.api(base + "send", {"agent": "claude", "text": "RELAY_TEST"})
+        self.api(base + "send", {"agent": "claude", "allow_handoff": True, "text": "RELAY_TEST"})
         self.assertTrue(self.wait_done(pid)["limit_reached"])
 
     def test_every_advertised_worktree_combination(self):
@@ -838,7 +840,7 @@ else:
     def test_stop_or_failed_codex_ends_the_handoff(self):
         pid = self.api("projects", {"host":"local", "path":str(self.project)})["project"]["id"]
         send = f"projects/{pid}/send"
-        self.api(send, {"agent":"claude","text":"HANDOFF_TEST WAIT_FOR_STOP"})
+        self.api(send, {"agent":"claude","allow_handoff": True, "text":"HANDOFF_TEST WAIT_FOR_STOP"})
         for _ in range(150):
             live = self.api(f"projects/{pid}/messages")["running"]
             if live and live["phase"] == "execute" and live["text"]:
@@ -852,7 +854,7 @@ else:
         self.assertTrue(self.api(f"projects/{pid}/stop", {})["was_running"])
         self.assertTrue(self.wait_done(pid)["stopped"])
         self.api(f"projects/{pid}/reset", {})
-        self.api(send, {"agent":"claude","text":"HANDOFF_TEST FAIL_CODEX"})
+        self.api(send, {"agent":"claude","allow_handoff": True, "text":"HANDOFF_TEST FAIL_CODEX"})
         self.assertTrue(self.wait_done(pid)["error"])
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"][-1]["phase"], "execute")
 
@@ -1067,10 +1069,10 @@ for line in sys.stdin:
             rename("beta","紫色")
         with self.assertRaises(urllib.error.HTTPError):
             rename("beta","cOdeX")
-        def send(text):
-            self.api(f"projects/{pid}/send", {"agent":"claude", "text":text})
+        def send(text, allow_handoff=False):
+            self.api(f"projects/{pid}/send", {"agent":"claude", "text":text, "allow_handoff":allow_handoff})
             return self.wait_done(pid)
-        self.assertEqual(send("@紫色：CALL_NICK")["text"], "reviewed on alpha")
+        self.assertEqual(send("@紫色：CALL_NICK", allow_handoff=True)["text"], "reviewed on alpha")
         turns = self.api(f"projects/{pid}/messages")["messages"]
         self.assertEqual([m["instance"] for m in turns], ["alpha","alpha","beta","alpha"])
         self.assertEqual([m["phase"] for m in turns[1:]], ["nickname_call","nickname_work","nickname_review"])
@@ -1412,7 +1414,7 @@ os.execv("/bin/sh", ["/bin/sh", "-c", forced])
         digest = hashlib.sha256()
         for name in pairing.GATE_FILES:
             digest.update(name.encode() + b"\0" + (ROOT / name).read_bytes() + b"\0")
-        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (5, "c3f6b2ac968c3f51"))
+        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (7, "31b91cc8afd7a465"))
 
 
 if __name__ == "__main__":

@@ -142,7 +142,7 @@ class AntigravityApprovals(ProjectService):
     def test_handoff_has_its_own_approval(self):
         self.api("settings", {"general": {"handoff_limit": 1}})
         (self.project / "d4-mode").write_text("deny")
-        self.api(self.base + "send", {"agent": "claude", "text": "RELAY_TEST"})
+        self.api(self.base + "send", {"agent": "claude", "allow_handoff": True, "text": "RELAY_TEST"})
         card = self.pending("bash")
         self.assertEqual(card["agent"], "gemini")
         self.decide(card, "deny")

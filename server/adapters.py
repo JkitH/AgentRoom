@@ -365,6 +365,8 @@ def codex_parse(ev: dict, acc: Acc):
         # The CLI also emits error events for recoverable retries. A completed turn clears them.
         acc.error = ev.get("message") or "Codex 執行失敗"
     elif kind == "turn.completed":
+        if isinstance(ev.get("answer"), str):
+            acc.handoff_text = ev["answer"]
         acc.completed = True
         acc.error = None
     elif kind in ("item.started", "item.completed"):

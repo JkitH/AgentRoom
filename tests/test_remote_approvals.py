@@ -543,7 +543,7 @@ class RemoteHermes(RemoteService):
         scratch = self.gate / "scratch" / self.pid
         scratch.mkdir(parents=True)
         (scratch / "d3-mode").write_text("one")
-        self.api(self.base + "send", dict(agent="claude", text="HANDOFF_LEGACY_TEST",
+        self.api(self.base + "send", dict(agent="claude", allow_handoff=True, text="HANDOFF_LEGACY_TEST",
                                           expected_policy_revision=policy["revision"]))
         card, = self.cards()
         self.assertEqual((card["agent"], card["handoff_from"], card["cwd"]), ("hermes", "Claude", str(scratch)))
@@ -557,7 +557,7 @@ class RemoteHermes(RemoteService):
         self.base = f"projects/{self.pid}/"
         project = dict(id=self.pid, name="legacy", path=str(self.project))
         (self.data / "projects.json").write_text(json.dumps([project]))
-        self.api(self.base + "send", dict(agent="claude", text="HANDOFF_LEGACY_TEST SSH_APPROVAL_CHAIN"))
+        self.api(self.base + "send", dict(agent="claude", allow_handoff=True, text="HANDOFF_LEGACY_TEST SSH_APPROVAL_CHAIN"))
         card, = self.cards()
         self.api("host/setup/disconnect", {"target": self.target})
         self.decide(card, "allow_once")
@@ -568,7 +568,7 @@ class RemoteHermes(RemoteService):
     def test_claude_to_hermes_handoff(self):
         shutil.copyfile(self.cli, self.peer)
         self.mode.write_text("one")
-        self.api(self.base + "send", dict(self.body, text="HANDOFF_LEGACY_TEST"))
+        self.api(self.base + "send", dict(self.body, allow_handoff=True, text="HANDOFF_LEGACY_TEST"))
         card, = self.cards()
         self.assertEqual((card["agent"], card["handoff_from"]), ("hermes", "Claude"))
         self.decide(card, "deny")
@@ -687,7 +687,7 @@ class RemoteAntigravity(RemoteService):
         shutil.copyfile(self.cli, self.peer)
         self.api("settings", {"general": {"handoff_limit": 1}})
         (self.mini / "d4-mode").write_text("remote-deny")
-        self.api(self.base + "send", dict(self.body, text="RELAY_TEST SSH_APPROVAL_CHAIN"))
+        self.api(self.base + "send", dict(self.body, allow_handoff=True, text="RELAY_TEST SSH_APPROVAL_CHAIN"))
         first, = self.cards()
         self.decide(first, "allow_run")
         second, = self.cards()
@@ -703,7 +703,7 @@ class RemoteAntigravity(RemoteService):
 
     def test_acp_can_relay_to_codex_on_the_same_pairing(self):
         shutil.copyfile(self.cli, self.peer)
-        self.api(self.base + "send", dict(self.body, text="RELAY_TEST"))
+        self.api(self.base + "send", dict(self.body, allow_handoff=True, text="RELAY_TEST"))
         last = self.wait_done(self.pid)
         turns = self.api(self.base + "messages")["messages"][1:]
         self.assertEqual([m["agent"] for m in turns], ["claude", "gemini", "codex", "claude"])
@@ -819,7 +819,7 @@ class RemoteCodex(RemoteService):
 
     def test_handoff_has_three_separate_inboxes(self):
         shutil.copyfile(self.cli, self.peer)
-        self.api(self.base + "send", dict(self.body, text="HANDOFF_TEST SSH_APPROVAL_CHAIN"))
+        self.api(self.base + "send", dict(self.body, allow_handoff=True, text="HANDOFF_TEST SSH_APPROVAL_CHAIN"))
         steps = []
         for agent, decision in [("claude", "allow_run"), ("codex", "allow_run"), ("claude", "deny")]:
             card, = self.cards()
@@ -839,13 +839,13 @@ class RemoteCodex(RemoteService):
         shutil.copyfile(self.cli, self.peer)
         self.peer.with_name("agy").unlink()
         self.refresh()
-        self.api(self.base + "send", dict(self.body, text="RELAY_TEST"))
+        self.api(self.base + "send", dict(self.body, allow_handoff=True, text="RELAY_TEST"))
         self.assertIn("SSH 交接僅支援", self.wait_done(self.pid)["error"])
         self.assertEqual(len(self.api(self.base + "messages")["messages"]), 2)
 
     def test_codex_disappears_during_delegation(self):
         shutil.copyfile(self.cli, self.peer)
-        self.api(self.base + "send", dict(self.body, text="HANDOFF_TEST SSH_APPROVAL_CHAIN"))
+        self.api(self.base + "send", dict(self.body, allow_handoff=True, text="HANDOFF_TEST SSH_APPROVAL_CHAIN"))
         card, = self.cards()
         self.peer.with_name("codex").write_text("#!/bin/sh\nexit 0\n")
         self.decide(card, "allow_once")

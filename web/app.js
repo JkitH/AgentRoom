@@ -116,7 +116,7 @@ const policyChanged = "專案權限已變更，請確認提示後再送出。";
 let cur = null;        // current project
 let msgs = [];
 let runs = [];         // each live reply has a stable run_id
-let paired = false;  // false, "analysis", or "worktree"
+let paired = false;  // false, "analysis", "team", or "worktree"
 let repoHint = "";
 let directWriter = "";
 let participants = [];
@@ -616,6 +616,11 @@ function render() {
   for (const m of msgs) if (assigned.has(m.request_id)) assigned.get(m.request_id).done++;
   for (const m of msgs) {
     if (m.role === "user") {
+      if (m.team) {
+        h += `<div class="m user">${filesHTML(m.files)}<div class="bubble">${bubbleText(m.text)}</div><div class="to">團隊協作</div></div>` + Teams.card(m.id);
+        lastTo = null;
+        continue;
+      }
       // one relay marker per hand-over: the message that brings in another agent (or another Hermes agent) says so
       const who = speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
       const to = m.steps ? "steps" : m.agents ? (m.worktrees ? "worktrees" : "analysis") : m.agent + "|" + (m.instance || "") + "|" + (m.profile || "");
@@ -645,7 +650,10 @@ function render() {
       if (task && m.step?.index + 1 === task.done) h += skippedHTML(task.m, task.done);
     }
   }
-  for (const r of runs) if (!r.analysis) h += liveHTML(r);
+  for (const r of runs) {
+    const kind = Teams.current()?.active[r.run_id]?.kind;
+    if (!r.analysis && !["propose", "vote"].includes(kind)) h += liveHTML(r);
+  }
   const fresh = !!cur && !msgs.length && !runs.length;
   document.body.classList.toggle("fresh", fresh);
   if (fresh) h = `<h2 class="hello">「<span class="no-i18n">${esc(cur.name)}</span>」今天要做什麼？</h2>`;
@@ -792,12 +800,14 @@ function renderSwitch() {
   }
   sw.querySelectorAll("[data-a]").forEach((b) => {
     const a = b.dataset.a, pose = poseOf(a), issue = issueOf(a);
-    const on = plan ? plan.steps.some(s => s.agent === a) : groupDraft ? groupDraft.agents.includes(a) : a === selected;
+    const team = Teams.current() || paired === "team";
+    b.classList.toggle("team-pm", !!team && Teams.manager(a));
+    const on = team ? Teams.members().includes(a) : plan ? plan.steps.some(s => s.agent === a) : groupDraft ? groupDraft.agents.includes(a) : a === selected;
     b.classList.toggle("on", on);
     b.classList.toggle("warn", !!issue);
     b.setAttribute("aria-pressed", on);
     b.setAttribute("aria-label", [aname(a), {busy: "正在忙", ask: "在等你決定"}[pose] || issue || "準備好了"].join("，"));
-    b.disabled = !!groupDraft && !eligible(groupDraft.mode === "analysis" ? "analysis" : "worktree").includes(a);
+    b.disabled = !!groupDraft && !team && !eligible(groupDraft.mode === "analysis" ? "analysis" : "worktree").includes(a);
     b.style.setProperty("--c", color(a));
     if (b.dataset.pose !== pose) { b.dataset.pose = pose; b.querySelector(".hold").innerHTML = portrait(a, pose); }
     // Someone who can't join stays clickable, so a click can say why and what to do about it.
@@ -806,14 +816,14 @@ function renderSwitch() {
     if (why) { b.disabled = false; b.setAttribute("aria-label", aname(a) + "，" + why); }
   });
   const mode = $("#modeBtn");
-  mode.hidden = !!runs.length || ORDER.length < 2;
-  const modeName = groupDraft?.mode || paired;
-  const label = plan ? "依序分派" : !modeName ? "一位回答" : modeName === "analysis" ? "大家一起看" : "各做一版";
+  mode.hidden = !!runs.length || !!Teams.current() || ORDER.length < 2;
+  const modeName = paired;
+  const label = modeName === "team" ? "團隊協作" : !modeName ? "一位回答" : modeName === "analysis" ? "大家一起看" : "各做一版";
   if (mode.dataset.label !== label) { mode.dataset.label = label; mode.innerHTML = label + DOWN_SVG; }
   if (mode.hidden) closeModes();
   else if (!$("#modeMenu").hidden) renderModes();
   $("#composer").style.setProperty("--c", color(groupDraft?.agents[0] || selected));
-  if (!runs.length) $("#input").placeholder = paired === "worktree" ? "想改什麼？大家各做一版…" : paired === "direct" ? "想改什麼？" : paired === "analysis" ? "問一個問題，大家各自回答…" : stateOf(selected) === "login" ? `${aname(selected)} 還在睡，登入就會醒來` : `跟 ${aname(selected)} 說…`;
+  if (!runs.length) $("#input").placeholder = Teams.current() ? "點開會議日誌，加入討論或查看進度…" : paired === "team" ? "輸入團隊目標…" : paired === "worktree" ? "想改什麼？大家各做一版…" : paired === "direct" ? "想改什麼？" : paired === "analysis" ? "問一個問題，大家各自回答…" : stateOf(selected) === "login" ? `${aname(selected)} 還在睡，登入就會醒來` : `跟 ${aname(selected)} 說…`;
   $("#composer").classList.toggle("several", !!modeName || !!plan);
   if ($("#ideas").childElementCount) renderIdeas(true);
 }
@@ -821,6 +831,7 @@ function renderSwitch() {
 function pickFromBench(a, button) {
   const run = runOf(a);
   if (run && awaitingApproval(run)) return showApproval(run.run_id);
+  if (Teams.current() || paired === "team") return Teams.edit();
   if (groupDraft?.address) return toast("請修改訊息開頭的 @點名來更換夥伴。");
   const called = plan && !runs.length && mentionItems().find(x => x.agent === a);
   if (called) {  // everyone already has a job in the message: a click adds the next one
@@ -846,10 +857,11 @@ function pickFromBench(a, button) {
   renderComposer(); $("#input").focus();
 }
 
-/* one answers, everyone looks, or each makes a version */
+/* The mode is explicit. A mention can suggest a one-off assignment. */
 const MODES = [
   ["one", "mode-one", "一位回答", "選一位，需要時它可以動手改檔案。"],
   ["analysis", "pair-toggle", "大家一起看", "選兩到四位各自回答，只看不改。"],
+  ["team", "team-toggle", "團隊協作", "自行指派工作，或授權 PM 協商與分工。"],
   ["worktree", "worktree-toggle", "各做一版", "選兩到四位各改一份，你再挑一份用。"],
 ];
 function closeModes(refocus) {
@@ -875,13 +887,13 @@ async function checkGroups() {
   }
 }
 function renderModes() {
-  const menu = $("#modeMenu"), now = (groupDraft?.mode || paired) === "analysis" ? "analysis" : paired ? "worktree" : plan ? null : "one";
+  const menu = $("#modeMenu"), now = ["analysis", "team"].includes(paired) ? paired : paired ? "worktree" : "one";
   const checking = checkingGroups === cur?.id;
   const needsUpdate = onHost() && !groupRevision && ORDER.some(a => stateOf(a) === "ok");
   const reason = hostUpdating ? "正在更新遠端電腦，好了就能選。" : checking ? "正在檢查遠端夥伴…" : needsUpdate ? "另一台電腦需要更新，請按「重新連線」。"
     : onHost() && !groupRevision ? "無法確認遠端夥伴的狀態，請檢查連線。" : "";
   let html = MODES.map(([k, cls, name, about]) => {
-    const can = k === "one" || k === now || hasGroup(k);
+    const can = k === "one" || k === now || (k === "team" ? Teams.available() : hasGroup(k));
     const missing = k === "worktree" ? "現在沒有兩位以上能在這個資料夾各做一版。" : "要有兩位以上準備好的夥伴。";
     return `<button type="button" role="menuitemradio" class="${cls}" data-mode="${k}" aria-checked="${k === now}"${can ? "" : " disabled"}>${CHK_SVG}<b>${name}</b>` +
       `<small>${can ? about : reason || missing}</small></button>`;
@@ -912,7 +924,16 @@ $("#modeMenu").onclick = (e) => {
   if (!b) return;
   const mode = b.dataset.mode;
   closeModes();
-  if (b.getAttribute("aria-checked") === "true") return $("#input").focus();
+  if (mode === "team") {
+    paired = "team";
+    draftApproval = null;
+    participants = initialParticipants("analysis");
+    renderComposer();
+    closeSlash();
+    return Teams.edit();
+  }
+  Teams.resetDraft();
+  if (b.getAttribute("aria-checked") === "true" && !plan && !groupDraft?.address) return $("#input").focus();
   assign.access.clear();
   if (mode === "one" && (plan || groupDraft?.address)) assign.off = true;
   if (mode === "worktree") { paired = false; return selectWorktrees(); }
@@ -1205,6 +1226,7 @@ function renderComposer() {
   }
   renderSwitch();
   renderRunStatus();
+  Teams.update();
   const restore = $("#restoreDraft");
   restore.hidden = !failedDrafts.some(d => d.pid === cur?.id);
   if (!restore.hidden) {
@@ -1215,7 +1237,7 @@ function renderComposer() {
   const ask = !plan && paired === "nogit", hint = $("#worktreeHint"), note = $("#deskNote");
   hint.hidden = !ask;
   hint.textContent = ask ? repoHint : "";
-  note.hidden = !!plan || ask || !paired || paired === "analysis" || !!runs.length;
+  note.hidden = !!plan || ask || !paired || paired === "team" || paired === "analysis" || !!runs.length;
   note.textContent = note.hidden ? "" : repoHint;
   if (ask) {
     const choices = [["建立起始版本", () => {
@@ -1232,7 +1254,11 @@ function renderComposer() {
   const running = runs[0];
   renderApprovalHint(draft, running);
   renderPlan(draft);
-  if (running?.analysis) {
+  if (Teams.current() || (paired === "team" && !running)) {
+    btn.classList.remove("stop");
+    btn.disabled = !Teams.current() && (!written || hostOffline(cur));
+    btn.title = btn.textContent = Teams.current() ? "查看會議日誌" : "送出團隊任務";
+  } else if (running?.analysis) {
     btn.classList.remove("stop"); btn.disabled = true;
   } else if (running) { btn.textContent = running.step ? "停止這次分派" : running.hops ? "停止整條交接" : "停止 " + speaker(running); btn.title = btn.textContent; btn.classList.add("stop"); btn.disabled = false; }
   else {
@@ -1302,7 +1328,8 @@ function zoom(src) {
 }
 
 function pick(a) {
-  if (!ORDER.includes(a)) return;
+  if (!ORDER.includes(a) || Teams.current()) return;
+  Teams.resetDraft();
   draftApproval = null;
   paired = false;
   selected = a;
@@ -1919,7 +1946,7 @@ function renderSettingsPage() {
 
   const behaviorHTML = `<div class="sp-card">
     <div class="sp-subrow">
-      <div class="sp-info"><b>夥伴之間最多接力幾次</b><p class="sp-desc">一則訊息裡，超過次數就停下來等你。交出去和交回來各算一次，設成 0 就不會自己接力。</p></div>
+      <div class="sp-info"><b>夥伴之間最多接力幾次</b><p class="sp-desc">只適用於透過 API 明確授權的接力。交出去和交回來各算一次，設成 0 會停用。團隊協作另依會議設定。</p></div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spHandoffLimit" min="0" max="20" value="${gen.handoff_limit}"></div>
     </div>
     <div class="sp-subrow">
@@ -2929,6 +2956,8 @@ async function removeProject(id) {
 
 function showEmpty() {
   ++projectRequest;
+  Teams.set(null,true);
+  $("#journalBtn").hidden = true;
   $("#msgs").hidden = true; $("#empty").hidden = false; $("#composer").hidden = true; $("#resetBtn").hidden = true;
   $("#previewBtn").hidden = true; $("#preview").hidden = true; document.body.classList.remove("previewing", "pv-wide");
   $("#msgs").innerHTML = ""; $("#pname").textContent = ""; $("#ppath").textContent = ""; document.body.classList.remove("fresh");
@@ -2951,6 +2980,7 @@ async function openProject(id) {
   if (request !== projectRequest) return;
   reviewCache.clear();
   cur = j.project; msgs = j.messages; runs = j.runs;
+  Teams.set(j.teams, true);
   chatPolicy = j.policy;
   hermesProfile = j.hermes_profile || "";
   sk.places = null;
@@ -2975,7 +3005,13 @@ function connect(id) {
   es.onmessage = (e) => {
     if (!cur || cur.id !== id) return;
     const ev = JSON.parse(e.data);
-    if (ev.type === "sync") {
+    if (ev.type === "team") {
+      msgs = ev.messages; runs = ev.runs;
+      Teams.set(ev.teams);
+      render();
+      loadProjects();
+    } else if (ev.type === "sync") {
+      Teams.set(ev.teams);
       chatPolicy = ev.policy;
       policyManager.sync(id, ev.policy);
       reviewCache.clear();
@@ -3030,6 +3066,8 @@ function connect(id) {
         if (pvEl(".pv-auto").checked) reloadPreview();
       }
     } else if (ev.type === "reset") {
+      Teams.set(null, true);
+      paired = false;
       msgs = []; runs = []; render();
     }
   };
@@ -3100,6 +3138,7 @@ function planIssue(draft) {
 }
 
 function addressedDraft(text) {
+  if (Teams.current() || paired === "team") return {mode:"team", agents:Teams.members(), text};
   const hermesAgent = participants.find(a => participantType(a) === "hermes");
   const manual = paired ? {mode: paired, agents: participants, mentionKey: AG[hermesAgent]?.nickname_key, text} : {text};
   if (assign.off) return {...manual, literal: true};
@@ -3163,6 +3202,7 @@ $("#restoreDraft").onclick = () => {
 
 async function send() {
   if (!cur) return;
+  if (Teams.current()) return Teams.show(Teams.current().id);
   if (runs.length) {
     if (!runs[0].analysis) {
       try { await api(`/projects/${cur.id}/stop`, {method: "POST", body: {request_id: runs[0].request_id}}); }
@@ -3176,6 +3216,7 @@ async function send() {
   const files = pending.filter((p) => p.status === "ok").map((p) => ({ name: p.name, path: p.path }));
   if (!text.trim() && !files.length) return;
   if (hostOffline(cur)) { toast("先重新連上這個資料夾所在的電腦。"); return; }
+  if (paired === "team") return Teams.submit(text, files);
   const draft = addressedDraft(text);
   if (!draft.steps && ["checking", "nogit"].includes(paired)) return;
   const destination = draftTarget(draft);
@@ -3194,6 +3235,7 @@ async function send() {
       draftApproval.remoteRevision = destination.remoteRevision;
       return toast(modeChanged);
     }
+    if (!confirm(I18N.t("這次依預覽的順序和權限分派工作？取消會保留草稿。"))) return;
     target = {context: draft.context, steps: draft.steps.map(s => ({
       agent: AG[s.agent].instance ? "hermes" : s.agent, instance: AG[s.agent].instance, mention: s.nickname, text: s.text,
       readonly: s.access === "read", expected_recipient: s.key, expected_approval: s.mode, expected_remote_revision: s.revision}))};
@@ -3205,6 +3247,7 @@ async function send() {
       if (draftApproval?.pid === cur?.id) draftApproval.remoteRevision = groupRevision;
       return toast("請核對 SSH 主機與核准方式後再送出。");
     }
+    if (!paired && !confirm(I18N.t("這次請點名的夥伴一起看？取消會保留草稿。"))) return;
     target = { agents: draft.agents, mode: draft.mode, writer: directWriter, mention: draft.mention,
       expected_recipient: draft.mentionKey, expected_remote_revision: destination.remoteRevision };
     text = draft.text;
@@ -3522,7 +3565,7 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     return;
   }
-  if (locationBox.open || $("#cliEditor").open || $("#policyConfirm").open) return;
+  if ($("#teamBox").open || locationBox.open || $("#cliEditor").open || $("#policyConfirm").open) return;
   if (e.key === "Escape" && popState.agent) { e.preventDefault(); const at = popState.at; closeAgentPopover(); at?.focus(); return; }
   if (e.key === "Escape" && document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); return; }
   if (e.key === "Escape" && !$("#lightbox").hidden) { $("#lightbox").hidden = true; return; }

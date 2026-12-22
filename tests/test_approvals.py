@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import sys
 import tempfile
@@ -17,9 +18,29 @@ from test_project_locations import ProjectService, ROOT
 sys.path.insert(0, str(ROOT / "server"))
 from agent_capabilities import approval_capabilities
 from approvals import DecisionError, RunApprovals
+import claude_stdio
 
 
 class InboxTests(unittest.TestCase):
+    def test_final_protocol_error_between_poll_timeout_and_exit(self):
+        # The peer flushes an initialization error and exits just as poll times
+        # out. stdout and the hangup on stdin are then both ready.
+        proc, poller = Mock(), Mock()
+        proc.stdin.closed = False
+        proc.stdout.fileno.return_value = 10
+        proc.stderr.fileno.return_value = 11
+        proc.stdin.fileno.return_value = 12
+        proc.poll.return_value = 0
+        channel = claude_stdio.Channel(proc, Mock(), "task")
+        event = {"type": "control_response",
+                 "response": {"subtype": "error", "request_id": channel.init_id}}
+        poller.poll.side_effect = [[], [(12, select.POLLHUP), (10, select.POLLIN)]]
+        with patch.object(select, "poll", return_value=poller), patch.object(os, "set_blocking"), \
+                patch.object(os, "read", return_value=bytes(claude_stdio.frame(event))):
+            with self.assertRaisesRegex(claude_stdio.ProtocolError, "核准協議初始化失敗"):
+                claude_stdio.exchange(channel, Mock(), Mock(), 1, lambda: False, [], None)
+        proc.stdin.write.assert_not_called()
+
     def test_second_adapter_and_limited_decisions(self):
         events = []
         box = RunApprovals("p", "r", "other", "instance", "/work", ["deny"], lambda *e: events.append(e))

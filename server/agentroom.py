@@ -53,6 +53,8 @@ import codex_cli
 import hermes_instances
 import hermes_worktree
 import handoff
+import team_room
+import team_files
 import pairing
 import project_folders as folders
 import skillpack as sp  # noqa: E402
@@ -1744,7 +1746,7 @@ def project_turns(pid):
 
 def live_state(pid):
     runs = [turn.snapshot() for turn in project_turns(pid)]
-    return {"runs": runs, "running": runs[0] if runs else None}
+    return {"runs": runs, "running": runs[0] if runs else None, "teams": team_state(pid)}
 
 
 def activity_state(pid):
@@ -1805,6 +1807,9 @@ class Turn:
         self.shared_history = None  # shared send-time snapshot for independent, fresh sessions
         self.steps = []  # one message split between several agents, in order (see step_turn)
         self.step = 0
+        self.team_item = None
+        self.team_files = None
+        self.allow_handoff = False
         self.results = []  # (name, reply) of the steps before this one
         self.folder_missing = False  # the project folder never showed up on the host
         self.cfg = load_config()
@@ -1979,13 +1984,13 @@ class Turn:
     def snapshot(self):
         return {**self.identity, "approvals": self.approvals.snapshot() if self.approvals else [],
                 "approval": self.approval(), "auto_revision": self.auto_revision,
-                "step": self.step_info(), "run_id": self.run_id, "analysis": self.parallel and not self.steps, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
+                "step": self.step_info(), "run_id": self.run_id, "team": bool(self.team_item), "analysis": self.parallel and not self.steps and not self.team_item, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
 
     @property
     def may_call(self):
         """The user already said who does what, so an assigned step never brings in anyone else."""
-        return not self.parallel and not self.steps and self.hops < self.limit
+        return self.allow_handoff and not (self.team_item or self.parallel or self.steps) and self.hops < self.limit
 
     def step_info(self):
         if not self.steps:
@@ -1994,6 +1999,8 @@ class Turn:
         return {"index": self.step, "count": len(self.steps), "text": step["text"], "readonly": step["readonly"]}
 
     def approval_event(self, kind, record):
+        if self.team_files and kind == "approval_requested":
+            self.team_files.requested(record)
         receipt = {**self.identity, "run_id": self.run_id, "agent": self.agent,
                    "request_id": self.user_msg["id"], "approvals": [approval_summary(a) for a in self.approvals.snapshot()]}
         if self.phase:
@@ -2030,6 +2037,8 @@ class Turn:
             publish(self.pid, {"type": "delta", "run_id": self.run_id, "text": s})
 
     def emit_tool(self, t):
+        if self.team_files and not t.get("error") and t["name"] in ("Edit", "Write", "修改檔案"):
+            self.team_files.capture(t.get("detail"), done=True)
         if self.controlled:
             t = {**t, "detail": ""}
         if self.remote and not self.host and t.get("detail"):
@@ -2133,7 +2142,7 @@ class Turn:
             argv = [self.custom["command"], *self.custom["args"]]
             return self.run_process(argv, user_text, user_text, None, env)
 
-        msgs = self.shared_history if self.parallel else messages(self.pid)
+        msgs = [] if self.team_item else self.shared_history if self.parallel else messages(self.pid)
         st = state(self.pid)
         session = None if fresh else st["sessions"].get(self.key)
         if self.agent == "hermes":
@@ -2276,6 +2285,8 @@ class Turn:
     def run_process(self, argv, prompt, stdin_text, session, env, *, driver_request=None, execution_cwd=None):
         cfg = self.cfg
         acc = Acc(self.emit_text, self.emit_tool)
+        if self.team_files:
+            acc.before_change = self.team_files.capture
         stderr_tail = []
         name = self.custom["name"] if self.custom else AGENTS[self.agent]["name"]
         capability = self.approval()
@@ -2452,6 +2463,8 @@ class Turn:
 
     def run(self):
         cfg = self.cfg
+        if self.team_item and not self.parallel and not self.controlled:
+            self.team_files = team_files.Handoff(self.cwd, self.team_previous)
         if self.remote_path and not self.host:
             self.wait_sync(f"到 {HN()}")
         if self.folder_missing:
@@ -2460,7 +2473,7 @@ class Turn:
                          "Resilio 還沒建過去：等一下再叫 Hermes，或看看 Resilio 有沒有在同步 GitHub 資料夾。")
         else:
             generation = HOST_GENERATION
-            acc, session, _ = self.run_once(cfg, fresh=self.parallel)
+            acc, session, _ = self.run_once(cfg, fresh=self.parallel or bool(self.team_item))
             for pause in (1, 3):
                 # The prompt never left, so nothing can run twice. A card already shown is never asked again.
                 if not self.can_reconnect(acc):
@@ -2471,7 +2484,7 @@ class Turn:
                     time.sleep(.05)
                 if self.stopped:
                     break
-                acc, session, _ = self.run_once(cfg, fresh=self.parallel)
+                acc, session, _ = self.run_once(cfg, fresh=self.parallel or bool(self.team_item))
             if self.can_reconnect(acc):
                 acc.error, acc.help = find_connection_problem(self.remote, generation)
         # A saved session that the agent no longer knows: start over with the full hand-over.
@@ -2495,6 +2508,8 @@ class Turn:
             acc.error = HOST_LOGIN[self.agent].format(host=HN())
             STATUS.setdefault(self.agent, {})["host"] = {"state": "login"}
         text = acc.final if acc.final is not None else acc.text
+        if self.team_item and acc.handoff_text is not None:
+            text = acc.handoff_text
         if self.stopped and not text:
             text = self.live_text
         if self.remote and not self.host and text:
@@ -2539,9 +2554,11 @@ class Turn:
         return following
 
     def followup(self, msg, acc):
+        if self.team_item:
+            return None
         if self.steps:
             return self.next_step(msg, acc)
-        if self.custom or self.parallel or self.stopped or msg.get("error"):
+        if not self.allow_handoff or self.custom or self.parallel or self.stopped or msg.get("error"):
             return None
         if not acc.completed or not self.proc or self.proc.returncode != 0:
             return None
@@ -2615,6 +2632,8 @@ class Turn:
 
     def finish(self, msg, acc):
         with LOCK:
+            if self.team_item:
+                return finish_team(self, msg, acc)
             if self.stopped:
                 msg.pop("error", None)
                 msg["stopped"] = True
@@ -2640,6 +2659,7 @@ class Turn:
                     msg["error"], following = "交接對象已停用。", None
                 else:
                     following.hops, following.limit = self.hops + 1, self.limit
+                    following.allow_handoff = self.allow_handoff
                     following.english_replies = self.english_replies
                     following.auto_revision = None if self.controlled or following.controlled else self.auto_revision
                     following.handoff_from = self.identity.get("instance_name") or AGENTS[self.agent]["name"]
@@ -2949,7 +2969,7 @@ def review_op(project, action, **fields):
 
 def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False, worktree=False,
                participants=None, source=None, direct_writer=None, expected_approval=None, expected_recipient=None,
-               expected_policy_revision=None, expected_remote_revision=None, ui_language=None, steps=None, literal=False):
+               expected_policy_revision=None, expected_remote_revision=None, ui_language=None, steps=None, literal=False, allow_handoff=False):
     group_probe = None
     if steps:
         cfg = load_config()
@@ -2969,7 +2989,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             return None, ssh_approvals.CHANGED if group_probe else ssh_approvals.UNAVAILABLE
     with LOCK:
         pid = project["id"]
-        if project_turns(pid):
+        if project_turns(pid) or team_busy(pid):
             return None, "這個專案裡還有 agent 在工作，等它做完或按停止。"
         project = find_project(pid)
         if not project:
@@ -3071,6 +3091,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         history = messages(pid) if analysis or first.parallel else None
         for turn in turns:
             turn.user_msg = user_msg
+            turn.allow_handoff = allow_handoff and not (steps or analysis)
             turn.english_replies = ui_language == "en"
             if policy["mode"] == "auto" and not analysis and not turn.remote:
                 turn.auto_revision = policy["revision"]
@@ -3107,6 +3128,212 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             threading.Thread(target=run_chain, args=(t,), daemon=True).start()
     threading.Thread(target=launch, daemon=True).start()
     return user_msg, None
+
+
+# A meeting journal belongs to the current conversation and is archived alongside chat.jsonl.
+# All transitions, including admitting a batch of readers, happen under LOCK.
+def team_state(pid):
+    book = read_json(room(pid) / "meetings.json", {"tasks": []})
+    book["defaults"] = book.get("chat") or read_json(room(pid) / "team-defaults.json", {})
+    if book["tasks"]:
+        task = book["tasks"][-1]
+        if task["active"] and not any(rid in RUNNING for rid in task["active"]):
+            # Never replay an interrupted tool or an unconfirmed decision after a restart.
+            task["active"] = {}
+            if not task.get("ended"):
+                team_room.Team(task).close("error", "服務中斷，未重播原有工作。請檢查後重新指派。")
+            save_team(pid, book)
+    return book
+
+
+def save_team(pid, book):
+    write_json(room(pid) / "meetings.json", {k: v for k, v in book.items() if k != "defaults"})
+
+
+def team_busy(pid):
+    tasks = team_state(pid)["tasks"]
+    return tasks and tasks[-1]["status"] in ("active", "decision", "paused")
+
+
+def team_turn(project, actor, member, writing, cfg):
+    agent, _, instance = actor.partition(":")
+    team_room.require(agent in AGENTS and (not instance or agent == "hermes"))
+    step = dict(agent=agent, instance=instance, mention=member["mention"], name=AGENTS[agent]["name"],
+                text="團隊協作", context="", readonly=not writing, expected_recipient=member["key"],
+                expected_approval=member["approval"] if writing else "readonly",
+                expected_remote_revision=member["write_revision" if writing else "revision"] or None)
+    turn, err = step_turn(project, [step], 0, cfg)
+    if err:
+        raise team_room.Invalid(err)
+    team_room.require(turn.agent == agent and (turn.instance or {}).get("id", "") == instance,
+                      "成員身分已變更，請重新確認。")
+    if writing:
+        team_room.require(turn.approval()["interactive"], "這位成員不支援逐項核准，請選擇只看。")
+    turn.steps = []
+    return turn
+
+
+def plan_team_batch(project, task):
+    team = team_room.Team(task)
+    team.advance()
+    if task["status"] != "active" or task["active"]:
+        return []
+    team_room.require(task["policy"] == project_policy(project)["revision"], POLICY_CHANGED)
+    pending = task["pending"]
+    # Independent proposals and votes use a common snapshot. Work items run in
+    # order so two writers never touch the same project at the same time.
+    batch = pending[:] if pending[0]["kind"] in ("propose", "vote") else pending[:1]
+    cfg, turns, cost = load_config(), [], 0
+    for item in batch:
+        actor = item["actor"]
+        member = task["members"][actor]
+        work = item["kind"] == "work"
+        team_room.require(not work or member["work"])
+        turn = team_turn(project, actor, member, work and member["write"], cfg)
+        turn.text = team.prompt(item)
+        cost += team_room.estimate(turn.text)
+        turn.team_item = item
+        turn.team_previous = tuple(task.get("protected", {}))
+        turn.user_msg = {"id": task["id"], "text": task["goal"]}
+        turn.english_replies = task["english"]
+        turn.files = task.get("files", []) if work else []
+        turns.append(turn)
+    if task["used"] + cost > task["options"]["budget"]:
+        task["status"] = "paused"
+        team.log("limit", "room", "討論預算已用完，請增加預算或停止。")
+        return []
+    task["used"] += cost
+    del pending[:len(batch)]
+    task["active"] = {turn.run_id: turn.team_item for turn in turns}
+    return turns
+
+
+def drive_team(project, book):
+    pid = project["id"]
+    task = book["tasks"][-1]
+    try:
+        turns = plan_team_batch(project, task)
+    except team_room.Invalid as exc:
+        task.update(status="paused")
+        team_room.Team(task).log("error", "room", str(exc))
+        turns = []
+    save_team(pid, book)
+    for turn in turns:
+        RUNNING[turn.run_id] = turn
+    touch_project(pid)
+    publish(pid, {"type": "team", "messages": messages(pid), **live_state(pid)})
+    for turn in turns:
+        threading.Thread(target=run_chain, args=(turn,), daemon=True).start()
+
+
+def finish_team(turn, msg, acc):
+    pid = turn.pid
+    book = team_state(pid)
+    task = book["tasks"][-1]
+    item = task["active"].pop(turn.run_id)
+    if turn.approvals:
+        turn.approvals.close()
+        msg["approvals"] = turn.approvals.snapshot()
+    failure = msg.get("error") or ""
+    changes, conflicts = [], []
+    guard = turn.team_files
+    if guard:
+        changes, conflicts = guard.finish(task.setdefault("protected", {}), room(pid) / "conflicts")
+        if guard.stale:
+            failure = "等待核准時檔案已變更，已拒絕過期的修改。請重新確認。"
+    if not failure and any(a["status"] in ("denied", "expired", "unknown") for a in msg.get("approvals", [])):
+        failure = "有操作未取得核准，已停止後續分工。"
+    if not failure and (not turn.proc or turn.proc.returncode or not acc.completed):
+        failure = "本輪未正常完成。"
+    team = team_room.Team(task)
+    team.complete(item, msg["text"], failure, turn.stopped, run_id=turn.run_id, ms=msg.get("ms"),
+                  changed=changes, conflicts=conflicts)
+    if guard and guard.skipped:
+        team.log("limit", "room", "部分檔案無法檢查改檔衝突，請自行核對。", unchecked=sorted(guard.skipped))
+    if item["kind"] in ("work", "return") or failure:
+        msg.update(turn.identity, request_id=task["id"], run_id=turn.run_id, team_result=True)
+        if turn.stopped:
+            msg["stopped"] = True
+        elif failure:
+            msg["error"] = failure
+        packet = team_room.packet(msg["text"])
+        msg["text"] = packet.get("say", msg["text"])
+        if not team.pms and isinstance(packet.get("suggest"), str):
+            msg["text"] += "\n\n" + ("Suggestion" if task["english"] else "給你的建議") + " · " + packet["suggest"][:1200]
+        append_message(pid, msg)
+    if turn.receipt_file:
+        try:
+            (room(pid) / ("approval-" + turn.run_id + ".json")).unlink(missing_ok=True)
+        finally:
+            turn.receipt_file.close()
+    RUNNING.pop(turn.run_id, None)
+    drive_team(turn.project, book)
+    if task.get("ended") and not task["active"]:
+        record_activity(pid, msg)
+    turn.finished.set()
+
+
+def team_request(project, body):
+    with LOCK:
+        pid = project["id"]
+        project = find_project(pid)
+        team_room.require(project, "專案已移除。")
+        book = team_state(pid)
+        action = body.get("action")
+        defaults_path = room(pid) / "team-defaults.json"
+        if action == "forget":
+            team_room.require(not team_busy(pid), "請先停止本次任務或撤銷 PM。")
+            book.pop("chat", None)
+            write_json(defaults_path, {})
+            save_team(pid, book)
+            publish(pid, {"type": "team", "messages": messages(pid), **live_state(pid)})
+            return {"ok": True}
+        if action == "start":
+            team_room.require(not project_turns(pid) and not team_busy(pid), "請先完成或停止目前工作。")
+            team_room.require(is_host(project) or os.path.isdir(project["path"]), "專案資料夾不見了。")
+            policy = project_policy(project)["revision"]
+            team_room.require(body.get("expected_policy_revision") == policy, POLICY_CHANGED)
+            goal = team_room.clean(body.get("text"), 24000)
+            team_room.require(goal, "請輸入團隊目標。")
+            members, options = team_room.settings(body.get("team"))
+            cfg = load_config()
+            identities = set()
+            for actor, member in members.items():
+                turn = team_turn(project, actor, member, False, cfg)
+                identity = turn.nickname_key or turn.agent
+                team_room.require(identity not in identities, "同一位成員不能重複加入。")
+                identities.add(identity)
+                member["name"] = turn.identity.get("instance_name") or AGENTS[turn.agent]["name"]
+                if member["write"]:
+                    team_turn(project, actor, member, True, cfg)
+            mid = "m_" + uuid.uuid4().hex[:12]
+            task = team_room.create(mid, goal, members, options)
+            files = att.valid(project["path"], body.get("files"), local=not is_host(project))
+            task.update(policy=policy, english=body.get("ui_language") == "en", files=files)
+            book["tasks"].append(task)
+            # Only remember explicitly scoped roles. Never carry forward work or write consent.
+            defaults = {**options, "members": {k: {f: m[f] for f in ("pm", "work", "area", "scope", "key")}
+                                                for k, m in members.items()}}
+            if options["term"] == "chat":
+                book["chat"] = defaults
+            elif options["term"] == "project":
+                book.pop("chat", None)
+                write_json(defaults_path, defaults)
+            append_message(pid, {"id": mid, "ts": task["created"], "role": "user", "agent": next(iter(members)).partition(":")[0],
+                                 "team": True, "text": goal, "files": files})
+        else:
+            team_room.require(book["tasks"] and book["tasks"][-1]["id"] == body.get("id"), "找不到本次任務。")
+            task = book["tasks"][-1]
+            team_room.Team(task).change(body)
+            if action == "revoke":
+                book.pop("chat", None)
+                write_json(defaults_path, {})
+            if action in ("revoke", "stop"):
+                for turn in project_turns(pid):
+                    if turn.run_id in task["active"]:
+                        turn.stop()
+        drive_team(project, book)
+        return {"ok": True, "id": task["id"]}
 
 
 def finish_worktree(project, rid, msg, *, unstarted, binding=None):
@@ -3679,7 +3906,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.policy_api(method, pid)
             if not rest and method == "DELETE":
                 with LOCK:
-                    if project_turns(pid):
+                    if project_turns(pid) or team_busy(pid):
                         return self.send_json({"error": "有 agent 正在工作"}, 409)
                     save_projects([x for x in projects() if x["id"] != pid])
                 return self.send_json({"ok": True})
@@ -3712,7 +3939,14 @@ class Handler(BaseHTTPRequestHandler):
                         if turn.controlled and not turn.ssh_current():
                             turn.stop()
                             raise DecisionError(ssh_approvals.CHANGED)
-                        turn.approvals.decide(rest[3], body["decision"])
+                        decision = body["decision"]
+                        if (decision in ("allow_once", "allow_run") and turn.team_files
+                                and rest[3] in turn.approvals.waiters
+                                and not turn.team_files.current(rest[3])):
+                            # Resolve the original card. No stale grant survives a refresh.
+                            turn.approvals.decide(rest[3], "deny")
+                            raise DecisionError("等待核准時檔案已變更，已拒絕過期的修改。請重新確認。")
+                        turn.approvals.decide(rest[3], decision)
                 except DecisionError as exc:
                     return self.send_json({"error": str(exc)}, exc.status)
                 return self.send_json({"ok": True})
@@ -3748,6 +3982,11 @@ class Handler(BaseHTTPRequestHandler):
                         publish(pid, {"type": "review", "review": result})
                     return self.send_json(result)
                 except (wt.ReviewError, OSError) as exc:
+                    return self.send_json({"error": str(exc)}, 409)
+            if rest == ["team"] and method == "POST":
+                try:
+                    return self.send_json(team_request(pr, self.body_json()))
+                except team_room.Invalid as exc:
                     return self.send_json({"error": str(exc)}, 409)
             if rest == ["send"] and method == "POST":
                 b = self.body_json()
@@ -3813,7 +4052,7 @@ class Handler(BaseHTTPRequestHandler):
                     if err := probe_turn(pr, candidate):
                         return self.send_json({"error": err}, 409)
                 msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), analysis,
-                                      worktree, participants=b.get("agents"), direct_writer=direct, literal=literal,
+                                      worktree, participants=b.get("agents"), direct_writer=direct, literal=literal, allow_handoff=b.get("allow_handoff") is True,
                                       ui_language=b.get("ui_language"),
                                       expected_approval=b.get("expected_approval"),
                                       expected_recipient=b.get("expected_recipient"),
@@ -3936,13 +4175,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True, "was_running": bool(t)})
             if rest == ["reset"] and method == "POST":
                 with LOCK:
-                    if project_turns(pid):
+                    if project_turns(pid) or team_busy(pid):
                         return self.send_json({"error": "有 agent 正在工作"}, 409)
                     d = room(pid)
                     if d.exists() and any((d / n).exists() for n in ("chat.jsonl", "state.json")):
                         arc = d / "archive" / time.strftime("%Y%m%d-%H%M%S")
                         arc.mkdir(parents=True, exist_ok=True)
-                        for n in ("chat.jsonl", "state.json"):
+                        for n in ("chat.jsonl", "state.json", "meetings.json"):
                             if (d / n).exists():
                                 os.replace(d / n, arc / n)
                 publish(pid, {"type": "reset"})
