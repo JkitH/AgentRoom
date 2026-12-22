@@ -974,6 +974,9 @@ code.pvlink:hover { color: var(--ink); }
   .who .meta { opacity: 1; }
   .proj .x { opacity: 1; width: 30px; line-height: 30px; }
 }
+@media (max-width: 760px) and (max-height: 760px) {
+  .fresh:has(#input:not(:placeholder-shown)) :is(.hello, #ideas) { display: none; }
+}
 @media (max-width: 760px) {
   #side { position: fixed; z-index: 30; inset: 0 auto 0 0; width: 268px; visibility: hidden; transform: translateX(-102%); transition: transform .28s var(--ease), visibility .28s; padding-top: max(16px, env(safe-area-inset-top)); }
   body.drawer #side { transform: none; visibility: visible; }
@@ -1014,24 +1017,25 @@ code.pvlink:hover { color: var(--ink); }
   .many .pill:not(.on) .nm { visibility: hidden; }
   .many .pill.on .nm { overflow: visible; }
   .how { padding: 0 4px; font-size: 13px; }
-  .fresh .bench { margin-top: 56px; }
   .fresh #switch { gap: 0; }
   .fresh .pill { width: 88px; flex-basis: 88px; }
   .fresh .pill .hold { width: 74px; }
   .fresh .many .pill .hold { width: 46px; }
   .fresh .pill .nm { font-size: 13px; }
-  .fresh :is(.bench, .wide) .how { bottom: auto; top: calc(100% + 84px); right: 50%; transform: translateX(50%); height: 44px; }
-  /* The SSH description can wrap to several lines below the input. */
-  .fresh #composer:has(#approvalHint [data-mode^="ssh_"]) .how { top: auto; bottom: calc(100% + 6px); }
-  /* A plan needs the height, and the mode button must stay above it. */
-  .fresh #composer:has(#plan:not([hidden])) .how { top: auto; bottom: calc(100% + 6px); }
+  /* Keep the mode control above the agents as the draft, plan or SSH hint grows. */
+  .fresh .bench .how { bottom: calc(100% + 6px); right: 50%; transform: translateX(50%); height: 44px; }
   .fresh:has(#plan:not([hidden])) .hello { display: none; }
-  .fresh #ideas { flex-direction: column; align-items: center; margin-top: 78px; }
+  .fresh #ideas { flex-direction: column; align-items: center; }
   .fresh #composer { padding-bottom: 24px; }
   .hello { font-size: 25px; }
   #ideas button { min-height: 44px; }
   #input, .first input, .sp-in, .sp-select { font-size: 16px; }
   #input { min-height: 44px; padding: 9px 4px; }
+  #input:placeholder-shown { field-sizing: content; }
+  @supports not (field-sizing: content) {
+    /* Reserve three lines for group status on older WebKit. */
+    #main:has(.group .live) #input:placeholder-shown { min-height: calc(4.8em + 18px); }
+  }
   #sendBtn, .go { width: 44px; height: 44px; }
   .first input { height: 44px; }
   #approvalHint { padding: 0 4px; }

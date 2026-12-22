@@ -386,6 +386,32 @@ class AssignBrowser(ProjectService):
         expect(self.page.locator("#switch [aria-pressed=true] .nm")).to_have_text(["Claude"])
         expect(self.draft).to_have_value("@Claude 只檢查 @hermes 找路徑 @Claude 整合")
 
+    def test_long_mobile_group_draft_and_reloaded_status_fit(self):
+        page = self.page
+        self.look_together()
+        mode = page.locator("#modeBtn")
+        for width, height in ((320, 568), (390, 780)):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": height})
+                self.draft.fill("＠Hermes、＠Antigravity、＠Claude、＠Codex：ANALYSIS_TEST " + "一起看這份報告。" * 6)
+                expect(mode).to_be_in_viewport(ratio=1)
+                expect(self.go).to_be_in_viewport(ratio=1)
+                mode.click(trial=True, timeout=3000)
+                if width == 320:
+                    expect(page.locator("#ideas")).to_be_hidden()
+                    self.draft.fill("")
+                    expect(page.locator("#ideas")).to_be_visible()
+        (self.project / "release").unlink()
+        self.go.click()
+        expect(page.locator(".live")).to_have_count(4, timeout=20_000)
+        page.reload()
+        expect(page.locator(".live")).to_have_count(4, timeout=20_000)
+        self.assertIn("正在忙", self.draft.get_attribute("placeholder"))
+        self.assertTrue(self.draft.evaluate("t => t.scrollHeight <= t.clientHeight + 1"))
+        (self.project / "release").touch()
+        self.wait_done(self.pid)
+        expect(page.locator(".err-box")).to_have_count(0)
+
     def test_three_readers_resume_after_reload_and_the_name_menu_fits(self):
         page = self.page
         self.look_together()
