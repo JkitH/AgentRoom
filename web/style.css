@@ -426,7 +426,7 @@ summary::-webkit-details-marker { display: none; }
 .approval-mode strong { font-weight: 600; }
 .approval-mode i { font-style: normal; }
 .approval-mode .why { color: var(--ink-2); }
-.approval-mode:is([data-mode=interactive], [data-mode=worktree], [data-mode=direct], [data-mode=legacy_handoff]) { color: var(--ink-2); }
+.approval-mode:is([data-mode=interactive], [data-mode=ssh_interactive], [data-mode=ssh_group], [data-mode=worktree], [data-mode=direct], [data-mode=legacy_handoff]) { color: var(--ink-2); }
 .sp-subrows > .approval-mode { padding: 12px 0; }
 #approvalHint { align-self: center; flex: none; padding: 0 8px; }
 #approvalHint .approval-mode { align-items: center; gap: 5px; font-size: 13px; line-height: 1.3; white-space: nowrap; }

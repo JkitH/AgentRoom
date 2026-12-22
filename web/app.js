@@ -899,24 +899,24 @@ function floatBy(el, at, end) {
 }
 
 const DIRECT = "會直接執行指令，不會先問你";
+// The name the person gave that computer. Its address is only for a computer nobody named.
+const hostLabel = (target) => (HN === "主機" ? target : HN);
 function approvalNotice(info, {agent, name, detail, policy} = {}) {
   if (!info || info.mode === "parallel") return "";
   const interactive = info.mode === "interactive" || info.mode === "ssh_interactive";
   let label, explanation;
   if (info.mode === "ssh_group") {
-    name = info.target;
-    label = info.group === "analysis" ? "SSH · 多人唯讀" : "SSH · 寫入者逐一核准";
-    explanation = info.group === "analysis" ? "只分析遠端專案，不會詢問改檔許可。"
-      : info.group === "direct" ? "同意後會直接修改遠端原專案。" : "同意後各自修改遠端副本，合併由你決定。";
+    name = hostLabel(info.target);
+    label = info.group === "analysis" ? "已連上，大家只看不改" : info.group === "direct" ? "動手的那位會先問你" : "每位動手前都會先問你";
+    explanation = info.group === "analysis" ? "只會讀那台電腦上的檔案。"
+      : info.group === "direct" ? "同意後，它會直接改那台電腦上的檔案。" : "同意後在那台電腦的副本裡改，做完再由你挑。";
   } else if (info.mode === "ssh_interactive" || info.mode === "ssh_unavailable") {
-    name = [name, info.target, info.route && "Profile " + info.route.profile].filter(Boolean).join(" · ");
-    label = interactive ? "SSH · 遠端逐筆核准" : "現在連不上";
+    name = [name, hostLabel(info.target), info.route?.profile].filter(Boolean).join(" · ");
+    label = interactive ? "已連上" : "現在連不上";
     if (!interactive && hostUpdating) explanation = "正在更新遠端電腦，請稍候。";
     else if (!interactive) explanation = "請先按「再檢查一次」。還是不行的話，按「重新連線」。";
-    else if (info.route?.scratch_id) explanation = "本機專案未同步。指令會在遠端暫存目錄執行，可能修改遠端檔案。";
-    else if (agent === "hermes") explanation = "只有 Hermes 詢問時才顯示卡片，已允許的操作可能直接改檔。";
-    else if (agent === "gemini") explanation = "只有 Antigravity 詢問時才顯示卡片，已允許的操作可能直接改檔。";
-    else explanation = "CLI 要求核准時才會顯示卡片。交接後會重新詢問。";
+    else if (info.route?.scratch_id) explanation = "這個資料夾沒有同步到另一台電腦，工作會在那邊的暫存資料夾進行，仍可能改到那台電腦的檔案。";
+    else explanation = "需要你同意時會先問你，其他操作會直接執行，可能改到檔案。";
   } else if (interactive) {
     label = policy ? "人工核准" : "需要你同意時會先問你";
     explanation = policy ? "需要你同意時會先問你。只有 CLI 要求核准時才會顯示卡片。" : "對話裡會出現卡片，按了同意才會繼續。";
