@@ -44,8 +44,10 @@
         <button type="button" id="modeBtn" class="how" aria-haspopup="menu" aria-expanded="false" hidden></button>
       </div>
       <div class="box">
-        <div id="slashMenu" role="listbox" aria-label="技能" hidden></div>
-        <div id="plan" role="group" aria-label="誰做什麼" hidden></div>
+        <div class="addressing">
+          <div id="slashMenu" role="listbox" aria-label="技能" hidden></div>
+          <div id="plan" role="group" aria-label="誰做什麼" hidden></div>
+        </div>
         <button id="attachBtn" class="icon" title="附加檔案，也可以直接貼上或拖進視窗" aria-label="附加檔案"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5 12.6 19.4a5 5 0 0 1-7.1-7.1l8.3-8.3a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg></button>
         <input type="file" id="fileInput" multiple hidden>
         <textarea id="input" rows="1" aria-label="訊息" aria-describedby="approvalHint"></textarea>

@@ -40,16 +40,16 @@ const Assign = (() => {
     .replace(/(^|[\s,，。.;；、!！?？])(?:(?:and|then|然後|然后|接著|接着|最後|最后|再)\s*)*(?:請|请|please)?$/i, "$1").replace(/[\s,，、;；]+$/, "");
   const link = /^(?:和|跟|與|与|及|、|and|&|\+)?$/i;
 
-  /* Split one message into steps. Returns null when it is not a list of different jobs:
-     fewer than two names, or only names side by side at the very start ("@a @b question"),
-     which asks everyone the same thing. A custom companion can't join that, so it gets a step. */
-  function split(text, names, plain = new Set()) {
+  /* Use the same matches for the group address and the per-agent jobs. In particular,
+     a full-width ＠ or Chinese text after the last name must not lose a recipient. */
+  function parse(text, names, plain = new Set()) {
     const all = scan(text, names);
     const known = all.filter((x) => x.name);
-    if (known.length < 2) return null;
+    const result = {known, unknown: all.filter((x) => !x.name && !plain.has(x.word))};
+    if (known.length < 2) return result;
     const between = known.map((x, i) => text.slice(x.end, known[i + 1]?.at ?? text.length));
-    const together = !text.slice(0, known[0].at).trim() && between.slice(0, -1).every((s) => !s.replace(/[\s,，:：]+/g, ""));
-    if (together && !known.some((x) => x.name.custom)) return null;
+    const together = !text.slice(0, known[0].at).trim() && between.slice(0, -1).every((s) => /^[\s,，:：、]*$/.test(s));
+    if (together && !known.some((x) => x.name.custom)) return result;
     let context = trimTask(text.slice(0, known[0].at));
     const steps = known.map((x, i) => ({ name: x.name, text: trimTask(between[i]) }));
     // "@a 和 @b 一起看": names joined without a job of their own share the next one.
@@ -61,13 +61,13 @@ const Assign = (() => {
       steps.forEach((s) => { s.text = context; });
       context = "";
     }
-    return { context, steps, unknown: all.filter((x) => !x.name && !plain.has(x.word)) };
+    return {...result, context, steps};
   }
 
   /* What the user typed, regardless of who the names point to right now. */
   function shape(text, names) {
-    const parts = split(text, names);
-    return (parts ? "steps" : "") + "\n" + scan(text, names).filter((x) => x.name).map((x) => x.name.name.toLowerCase()).join("\n");
+    const {steps, known} = parse(text, names);
+    return (steps ? "steps" : "") + "\n" + known.map((x) => x.name.name.toLowerCase()).join("\n");
   }
 
   /* The @word being typed at the caret, for the name menu. */
@@ -77,5 +77,5 @@ const Assign = (() => {
     return { at: caret - m[2].length - 1, query: m[2] };
   }
 
-  return { scan, split, shape, typing };
+  return { scan, parse, shape, typing };
 })();
