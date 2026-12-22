@@ -661,8 +661,8 @@ else:
         self.assertNotIn("codex", there["operations"]["analysis"])
         self.assertNotIn("codex", there["operations"]["direct"])
         self.assertCountEqual(there["operations"]["worktree"], ["claude", "codex", "gemini", "hermes"])
-        for pid, mode, reason in [(local, "worktree", "尚未就緒"), (host, "analysis", "遠端門衛"),
-                                  (host, "direct", "遠端門衛")]:
+        for pid, mode, reason in [(local, "worktree", "尚未就緒"), (host, "analysis", "另一台電腦"),
+                                  (host, "direct", "另一台電腦")]:
             with self.assertRaises(urllib.error.HTTPError) as err:
                 self.api(f"projects/{pid}/send", {"mode": mode, "agents": ["codex", "claude"],
                                                    "writer": "codex", "text": "should not launch"})
@@ -693,17 +693,17 @@ else:
         with self.assertRaises(urllib.error.HTTPError) as err:
             self.api(f"projects/{host}/send", {"agents": ["gemini", "hermes"], "text": "old analysis gate",
                                                "expected_remote_revision": there["group_revision"]})
-        self.assertIn("遠端門衛", json.load(err.exception)["error"])
+        self.assertIn("另一台電腦", json.load(err.exception)["error"])
         self.assertNotIn("codex", old_gate["worktree"])
         self.assertNotIn("hermes", old_gate["worktree"])
         with self.assertRaises(urllib.error.HTTPError) as err:
             self.api(f"projects/{host}/send", {"mode": "worktree", "agents": ["gemini", "hermes"], "text": "old gate",
                                                "expected_remote_revision": there["group_revision"]})
-        self.assertIn("遠端門衛", json.load(err.exception)["error"])
+        self.assertIn("另一台電腦", json.load(err.exception)["error"])
         with self.assertRaises(urllib.error.HTTPError) as err:
             self.api(f"projects/{host}/send", {"mode": "worktree", "agents": ["claude", "codex"], "text": "old gate",
                                                "expected_remote_revision": there["group_revision"]})
-        self.assertIn("遠端門衛", json.load(err.exception)["error"])
+        self.assertIn("另一台電腦", json.load(err.exception)["error"])
         self.assertEqual(self.api(f"projects/{host}/messages")["messages"], history)
 
     def test_four_way_analysis_stop_and_reconnect(self):
@@ -1245,7 +1245,7 @@ for line in sys.stdin:
         with self.assertRaises(urllib.error.HTTPError) as exc:
             self.send(pid, "hello")
         self.assertEqual(exc.exception.code, 409)
-        self.assertIn("重新配對", json.load(exc.exception)["error"])
+        self.assertIn("連不上", json.load(exc.exception)["error"])
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
 
     def test_legacy_antigravity_session_continues(self):
@@ -1407,7 +1407,7 @@ os.execv("/bin/sh", ["/bin/sh", "-c", forced])
         digest = hashlib.sha256()
         for name in pairing.GATE_FILES:
             digest.update(name.encode() + b"\0" + (ROOT / name).read_bytes() + b"\0")
-        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (3, "6ca2b098c99f01c8"))
+        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (4, "712681e96af47065"))
 
 
 if __name__ == "__main__":

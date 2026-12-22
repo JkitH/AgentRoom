@@ -158,7 +158,7 @@ async function api(path, opts = {}, pid = cur?.id) {
   });
   let j = {};
   try { j = await r.json(); } catch (e) {}
-  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), {status: r.status});
+  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), {status: r.status, recheck: j.recheck});
   return j;
 }
 
@@ -270,6 +270,7 @@ const toolKinds = [
   [/(edit|write|patch|create|delete|file_change|update_file)/i, "改", (n) => `改了 ${n} 次檔案`],
   [/(bash|shell|exec|command|terminal|run)/i, "跑", (n) => `跑了 ${n} 個指令`],
   [/(web|fetch|browser|url)/i, "查", (n) => `查了 ${n} 次網頁`],
+  [/^reconnect$/, "重新連線", (n) => `自動重新連線 ${n} 次`],
 ];
 function toolsHTML(tools, open) {
   if (!tools || !tools.length) return "";
@@ -441,11 +442,46 @@ function agentMsgHTML(m) {
     ${m.assignment ? `<details class="assignment"><summary>看它收到的交代</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
     <div class="body">${md(m.text)}</div>
     ${(m.approvals || []).map(approvalHTML).join("")}
-    ${m.error ? `<div class="err-box">${esc(m.error)}</div>` : ""}
+    ${m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
     ${m.limit_reached ? `<div class="stopped">接力到上限了（${esc(m.limit)} 次），先停下來等你。</div>` : ""}
     ${m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
     </div>
   </div>`;
+}
+
+// Every way out is a button beside the problem, so nobody has to look for a setting.
+const HELP = { retry: "再試一次", check: "再檢查一次", pair: "重新連線", folder: "換一個資料夾" };
+const helpButtons = (ways, id = "") => `<div class="err-help">${ways.map((w) =>
+  `<button type="button" class="btn soft sm" data-help="${w}" data-message="${esc(id)}">${HELP[w]}</button>`).join("")}</div>`;
+function helpHTML(m) {
+  const ways = { retry: ["retry"], check: ["check", "pair"], pair: ["pair", "retry"], folder: ["folder"] }[m.help];
+  return ways ? helpButtons(ways, m.id) : "";
+}
+function helpWith(button) {
+  const way = button.dataset.help;
+  if (way === "pair") return repairHost();
+  if (way === "folder") return openPicker("host");
+  if (way === "check") return checkHost(button);
+  // Put it back for a look. Sending again is the person's decision, to the agent they can see.
+  const at = msgs.findIndex((m) => m.id === button.dataset.message);
+  const asked = msgs.slice(0, at).reverse().find((m) => m.role === "user");
+  const input = $("#input");
+  if (!asked) return;
+  if (input.value.trim() && input.value !== asked.text) return toast("輸入框裡還有沒送出的字，先送出或清掉再試。");
+  const key = speakerId(msgs[at]);
+  if (!/^\s*@/.test(asked.text) && ORDER.includes(key)) pick(key);
+  input.value = asked.text;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.focus();
+  toast("訊息放回輸入框了，按送出就會再試一次。");
+}
+async function checkHost(button) {
+  button.disabled = true;
+  try {
+    await loadAgents(true);
+    toast(recipientApproval(selected)?.mode === "ssh_unavailable" ? "還是連不上，請按「重新連線」。" : "檢查好了，可以再送一次。");
+  } catch (e) { toast("還是連不上，請按「重新連線」。"); }
+  finally { button.disabled = false; }
 }
 
 async function selectWorktrees(initialize = false) {
@@ -688,6 +724,8 @@ function wayOut(a) {
 $("#approvalHint").addEventListener("click", (e) => {
   const host = e.target.closest("[data-hermes-host]");
   if (host) return chooseHermesHost(host);
+  const help = e.target.closest("[data-help]");
+  if (help) return helpWith(help);
   const b = e.target.closest("[data-pop-login], [data-pop-host-login]");
   if (b) login(b.dataset.popLogin || b.dataset.popHostLogin, b.hasAttribute("data-pop-host-login"));
 });
@@ -806,7 +844,7 @@ function renderModes() {
   const menu = $("#modeMenu"), now = !paired ? "one" : paired === "analysis" ? "analysis" : "worktree";
   const checking = checkingGroups === cur?.id;
   const needsUpdate = onHost() && !groupRevision && ORDER.some(a => stateOf(a) === "ok");
-  const reason = hostUpdating ? "正在更新遠端電腦，好了就能選。" : checking ? "正在檢查遠端夥伴…" : needsUpdate ? "請重新配對以更新遠端門衛。"
+  const reason = hostUpdating ? "正在更新遠端電腦，好了就能選。" : checking ? "正在檢查遠端夥伴…" : needsUpdate ? "另一台電腦需要更新，請按「重新連線」。"
     : onHost() && !groupRevision ? "無法確認遠端夥伴的狀態，請檢查連線。" : "";
   let html = MODES.map(([k, cls, name, about]) => {
     const can = k === "one" || k === now || hasGroup(k);
@@ -815,7 +853,7 @@ function renderModes() {
       `<small>${can ? about : reason || missing}</small></button>`;
   }).join("");
   if (onHost() && (!hasGroup("analysis") || !hasGroup("worktree")) && !checking && !hostUpdating) {
-    html += `<button type="button" role="menuitem" data-group-action="${needsUpdate ? "pair" : "check"}"><b>${needsUpdate ? "重新配對" : "再檢查一次"}</b></button>`;
+    html += `<button type="button" role="menuitem" data-group-action="${needsUpdate ? "pair" : "check"}"><b>${needsUpdate ? "重新連線" : "再檢查一次"}</b></button>`;
   }
   if (menu._html === html && !menu.hidden) return;
   const focus = menu.contains(document.activeElement) && document.activeElement.dataset.mode;
@@ -872,9 +910,9 @@ function approvalNotice(info, {agent, name, detail, policy} = {}) {
       : info.group === "direct" ? "同意後會直接修改遠端原專案。" : "同意後各自修改遠端副本，合併由你決定。";
   } else if (info.mode === "ssh_interactive" || info.mode === "ssh_unavailable") {
     name = [name, info.target, info.route && "Profile " + info.route.profile].filter(Boolean).join(" · ");
-    label = interactive ? "SSH · 遠端逐筆核准" : "SSH · 無法核准";
+    label = interactive ? "SSH · 遠端逐筆核准" : "現在連不上";
     if (!interactive && hostUpdating) explanation = "正在更新遠端電腦，請稍候。";
-    else if (!interactive) explanation = "請檢查遠端夥伴的登入狀態並重新配對更新門衛。";
+    else if (!interactive) explanation = "請先按「再檢查一次」。還是不行的話，按「重新連線」。";
     else if (info.route?.scratch_id) explanation = "本機專案未同步。指令會在遠端暫存目錄執行，可能修改遠端檔案。";
     else if (agent === "hermes") explanation = "只有 Hermes 詢問時才顯示卡片，已允許的操作可能直接改檔。";
     else if (agent === "gemini") explanation = "只有 Antigravity 詢問時才顯示卡片，已允許的操作可能直接改檔。";
@@ -1001,6 +1039,7 @@ function renderApprovalHint(draft, running) {
     else if (!running && draftApproval && draftApproval.revision !== chatPolicy?.revision) {
       html += '<div class="approval-mode changed policy-change">' + policyChanged + '</div>';
     }
+    if (!running && !hostUpdating && html.includes('data-mode="ssh_unavailable"')) html += helpButtons(["check", "pair"]);
   }
   const stuck = running || draft.mode ? "" : wayOut(agent);
   if (stuck) html = stuck + (changedRecipient(target) ? '<div class="approval-mode changed">' + recipientChanged + '</div>' : "");
@@ -1378,14 +1417,14 @@ function renderAgentPopoverContent(a) {
   }
   if (ok) body += approvalNotice(s.approval, {agent: a});
   if (s.approval?.mode === "ssh_unavailable" && HOST_SSH && (onHost() || cur?.hermes_ssh_target === HOST_SSH)) {
-    body += '<button type="button" class="btn soft sm" data-pop-pair>重新配對</button>';
+    body += '<button type="button" class="btn soft sm" data-pop-pair>重新連線</button>';
   }
   if (!hostAgent && cur?.host !== "local" && HOST_SSH && a !== "hermes" && s.host && s.host.state !== "ok") {
     body += `<div class="fld"><span>在${esc(HN)}上${esc(STATE_LABELS[s.host.state] || "連不上")}</span>` +
       (s.host.state === "login" ? `<button type="button" class="link" data-pop-host-login="${esc(a)}">登入</button>` : "") + `</div>`;
   }
   if (hostAgent && a === "claude" && ok && s.host?.can_delegate === false) {
-    body += `<p class="pop-hint">想讓它自動分工給 Codex，要先重新配對另一台電腦。</p>`;
+    body += `<p class="pop-hint">想讓它自動分工給 Codex，要先重新連線另一台電腦。</p>`;
   }
 
   pop.style.setProperty("--c", s.color);
@@ -1740,7 +1779,7 @@ function renderSettingsPage() {
     <div class="sp-subrow">
       <div class="sp-info"><b>另一台電腦</b><p class="sp-desc">${HOST_SSH ? `已經連上 <code>${esc(HOST_SSH)}</code>。` : "讓夥伴在別台 Mac 上工作。只用這台就不必設定。"}</p></div>
       <div class="sp-ctrl sp-inline">
-        <button type="button" class="sp-btn" id="spPairHost">${HOST_SSH ? "重新配對" : "連線"}</button>
+        <button type="button" class="sp-btn" id="spPairHost">${HOST_SSH ? "重新連線" : "連線"}</button>
         ${HOST_SSH ? `<button type="button" class="sp-btn ghost-danger" id="spUnpairHost">中斷連線</button>` : ""}
       </div>
     </div>
@@ -2515,7 +2554,7 @@ async function skInstall() {
   if (!sk.staged || sk.busy) return;
   sk.busy = true; skUpdateGo();
   const targets = [...sk.targets].filter((x) => (sk.places || []).some((p) => p.id === x));
-  skEl(".sk-result").innerHTML = `<div class="pk-msg">安裝中…${targets.some((t) => t.startsWith("host:")) ? `（${HN} 的部分要經門衛，稍等）` : ""}</div>`;
+  skEl(".sk-result").innerHTML = `<div class="pk-msg">安裝中…${targets.some((t) => t.startsWith("host:")) ? `（${HN} 的部分要稍等）` : ""}</div>`;
   try {
     const j = await api("/skills/install", { method: "POST", body: {
       id: sk.staged.id, skills: [...sk.picked].sort((a, b) => a - b), targets, category: skEl(".sk-cat input").value.trim() } });
@@ -2828,6 +2867,8 @@ async function stopRun(runId) {
 $("#msgs").addEventListener("click", e => {
   const decision = e.target.closest(".approval button[data-decision]");
   if (decision) return submitApproval(decision);
+  const help = e.target.closest("[data-help]");
+  if (help) return helpWith(help);
   const button = e.target.closest("[data-stop]");
   if (button) stopRun(button.dataset.stop);
 });
@@ -2978,7 +3019,7 @@ async function send() {
         renderComposer();
       }
       await loadAgents(false);
-      if ((e.message === modeChanged || e.message.startsWith("SSH ")) && saved.approval && draftApproval === saved.approval && input.value === saved.raw) {
+      if ((e.message === modeChanged || e.recheck) && saved.approval && draftApproval === saved.approval && input.value === saved.raw) {
         const current = draftTarget(addressedDraft(saved.raw.trim()));
         if (!changedRecipient(current)) {
           saved.approval.mode = current.mode;

@@ -144,6 +144,99 @@ class RemoteService(locations.ProjectService):
         return json.load(exc.exception)["error"]
 
 
+class Reconnect(RemoteService):
+    """The link breaks. Repair what is safe, and otherwise name the next step in plain words."""
+
+    def setUp(self):
+        super().setUp()
+        self.tries = self.root / "tries"
+        self.tries.touch()
+
+    def break_link(self, code, stderr="", times=99, *, after_start=False, verbs=("run-interactive", "run-group", "group-probe")):
+        relay = self.root / "relay"
+        if not relay.exists():
+            shutil.copy2(self.ssh, relay)
+        self.ssh.write_text(f"""#!{sys.executable}
+import os, sys, time
+verb = sys.argv[-1].split(" ")[0]
+if verb in {verbs!r}:
+    with open({str(self.tries)!r}, "a+") as f:
+        f.write(verb + "\\n")
+        f.seek(0)
+        count = sum(line.split()[0].startswith("run-") for line in f)
+    if count <= {times}:
+        if {after_start} and verb.startswith("run-"):
+            import subprocess
+            gate = subprocess.Popen([{str(relay)!r}, *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            sys.stdout.buffer.write(gate.stdout.readline())
+            sys.stdout.flush()
+            sys.stdin.buffer.readline()
+            gate.kill()
+        sys.stderr.write({stderr!r} + "\\n")
+        sys.exit({code})
+os.execv({str(relay)!r}, [{str(relay)!r}, *sys.argv[1:]])
+""")
+
+    def runs(self):
+        return self.tries.read_text().split().count("run-interactive")
+
+    def reply(self):
+        message = self.wait_done(self.pid, timeout=30)
+        for word in ("門衛", "協議", "通道", "SSH", "重新配對"):
+            self.assertNotIn(word, message.get("error", ""))
+        return message
+
+    def test_a_dropped_link_reconnects_without_asking(self):
+        self.break_link(255, "Connection reset by peer", times=1)
+        self.begin("one")
+        self.decide(self.cards()[0], "allow_once")
+        message = self.reply()
+        self.assertNotIn("error", message)
+        self.assertEqual(self.runs(), 2)
+        self.assertTrue((self.mini / "file-1").exists())
+        self.assertEqual(len(self.api(self.base + "messages")["messages"]), 2)
+
+    def test_a_link_that_stays_down_says_why_and_what_to_press(self):
+        for code, stderr, words, help_ in (
+                (255, "ssh: connect to host mini port 22: Operation timed out", "開著並連上網路", "retry"),
+                (255, "user@mini: Permission denied (publickey).", "重新登入", "pair"),
+                (255, "Host key verification failed.", "和上次不一樣", "pair"),
+                (1, "Traceback: broken install", "正在自動處理", "retry"),
+                (1, "Traceback: broken install", "重新登入", "pair")):  # Repairing happens once.
+            with self.subTest(stderr=stderr, help=help_):
+                self.tries.write_text("")
+                self.break_link(code, stderr)
+                self.begin("one")
+                message = self.reply()
+                self.assertIn(words, message["error"])
+                self.assertIn("還沒送出", message["error"])
+                self.assertEqual(message["help"], help_)
+                self.assertEqual(self.runs(), 3)
+        self.assertFalse((self.mini / "file-1").exists())
+        self.assertIn("broken install", (self.root / "service.log").read_text())
+
+    def test_a_link_lost_after_sending_is_never_retried(self):
+        self.break_link(255, "Broken pipe", after_start=True)
+        self.begin("one")
+        message = self.reply()
+        self.assertIn("已經送出", message["error"])
+        self.assertIn("結果未知", message["error"])
+        self.assertEqual(message["help"], "retry")
+        self.assertEqual(self.runs(), 1)
+
+    def test_a_group_reconnects_before_anything_is_sent(self):
+        self.break_link(255, "Connection reset by peer", times=2, verbs=("run-group",))
+        catalog = self.api("agents/refresh?pid=" + self.pid, {})
+        (self.mini / "analysis-input.txt").write_text("read me")
+        (self.mini / "release").touch()
+        self.api(self.base + "send", {"agents": ["gemini", "hermes"], "text": "ANALYSIS_TEST READCHECK",
+                                      "expected_remote_revision": catalog["group_revision"]})
+        self.wait_done(self.pid)
+        replies = self.api(self.base + "messages")["messages"][-2:]
+        self.assertFalse([m["error"] for m in replies if m.get("error")])
+        self.assertEqual(self.tries.read_text().split().count("run-group"), 4)
+
+
 class RemoteHermes(RemoteService):
     def setUp(self):
         super().setUp()
@@ -185,7 +278,7 @@ class RemoteHermes(RemoteService):
         allowed.unlink()
         self.start_hermes("one")
         message = self.wait_done(self.pid)
-        self.assertIn("不允許使用這個專案資料夾", message["error"])
+        self.assertIn("不開放這個資料夾", message["error"])
         self.assertNotIn("協議不相容", message["error"])
         self.assertIn(repr(str(hidden)), (self.gate / "gate.log").read_text())
 
@@ -277,7 +370,7 @@ class RemoteHermes(RemoteService):
                 self.assertFalse((self.mini / "allowed-a").exists())
         self.refused(self.base + "send", {"agent": "hermes", "text": "legacy client"})
         (self.gate / "hermes_approval_scope.py").unlink()
-        self.assertIn("重新配對", self.refused(self.base + "send", self.send))
+        self.assertIn("連不上", self.refused(self.base + "send", self.send))
         status = self.api("agents?pid=" + self.pid)["agents"]
         self.assertEqual(status["hermes"]["approval"]["mode"], "ssh_unavailable")
         self.assertEqual(status["claude"]["approval"]["mode"], "ssh_interactive")
@@ -578,7 +671,7 @@ class RemoteAntigravity(RemoteService):
         self.refused(self.base + "send", dict(self.send, expected_remote_revision=self.info["remote_revision"]))
         agy = self.peer.with_name("agy")
         agy.write_text('#!/bin/sh\nif [ "$1" = models ]; then echo test; else echo invalid; fi\n')
-        self.assertIn("重新配對", self.refused(self.base + "send", self.send))
+        self.assertIn("連不上", self.refused(self.base + "send", self.send))
         agents = self.api("agents/refresh?pid=" + self.pid, {})["agents"]
         self.assertEqual(agents["gemini"]["approval"]["mode"], "ssh_unavailable")
         self.assertEqual(agents["codex"]["approval"]["mode"], "ssh_interactive")
@@ -706,7 +799,7 @@ class RemoteCodex(RemoteService):
         self.refused(self.base + "send", {"agent": "codex", "text": "old"})
         self.refused(self.base + "send", dict(self.send, expected_remote_revision=self.info["remote_revision"]))
         self.peer.with_name("codex").write_text('#!/bin/sh\nexit 0\n')
-        self.assertIn("重新配對", self.refused(self.base + "send", self.send))
+        self.assertIn("連不上", self.refused(self.base + "send", self.send))
         agent = self.api("agents/refresh?pid=" + self.pid, {})["agents"]["codex"]
         self.assertEqual(agent["approval"]["mode"], "ssh_unavailable")
         self.assertEqual(self.api(self.base + "messages")["messages"], [])
@@ -850,7 +943,7 @@ class RemoteApprovals(RemoteService):
         self.assertIn("變更", self.refused(self.base + "send", self.body))
         self.assertNotEqual(self.refresh()["remote_revision"], self.info["remote_revision"])
         stamp.unlink()
-        self.assertIn("重新配對", self.refused(self.base + "send", self.body))
+        self.assertIn("連不上", self.refused(self.base + "send", self.body))
         self.assertEqual(self.refresh()["mode"], "ssh_unavailable")
         self.assertEqual(self.api("host/browse")["path"], str(self.mini.parent))
         stamp.write_text("2" * 32)
@@ -920,7 +1013,10 @@ class RemoteApprovals(RemoteService):
 
     def test_changed_directory_and_protocol_error_fail_closed(self):
         self.begin("malformed")
-        self.assertIn("核准通道", self.wait_done(self.pid)["error"])
+        message = self.wait_done(self.pid)
+        self.assertIn("停了下來", message["error"])
+        self.assertGreater(len(message["error"].splitlines()), 1)  # The other computer's own reason.
+        self.assertEqual(message["help"], "retry")
         self.begin("one")
         card, = self.cards()
         old = self.mini.with_name("old")
@@ -976,7 +1072,7 @@ class RemoteApprovals(RemoteService):
         time.sleep(1.2)
         self.assertEqual(self.cards()[0]["approval_id"], a["approval_id"])
         msg = self.wait_done(self.pid, timeout=12)
-        self.assertIn("核准等待逾時", msg["error"])
+        self.assertIn("逾時", msg["error"])
         self.assertEqual(msg["approvals"][0]["status"], "expired")
         self.assertFalse((self.mini / "file-1").exists())
 
@@ -994,7 +1090,7 @@ class RemoteApprovals(RemoteService):
         self.decide(a, "deny")
         self.assertEqual(self.wait_done(self.pid)["approvals"][0]["decision_source"], "manual")
         self.peer.write_text('#!/bin/sh\necho \'{"loggedIn":true}\'\n')
-        self.assertIn("重新配對", self.refused(self.base + "send", self.body))
+        self.assertIn("連不上", self.refused(self.base + "send", self.body))
         self.assertEqual(self.refresh()["mode"], "ssh_unavailable")
         self.assertEqual(len(self.api(self.base + "messages")["messages"]), 2)
         self.assertFalse((self.mini / "file-1").exists())

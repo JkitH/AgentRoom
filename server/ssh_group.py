@@ -34,14 +34,14 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req, preview):
             kind, body = packet
             if kind == "error" and body == {"reason": "editor"}:
                 require(stage == "output" and req["agent"] == "claude" and mode != "analysis")
-                acc.error = "遠端 Claude 的改檔工具未就緒，未送出任務。請檢查門衛與 Claude Code 版本。"
+                acc.error = "另一台電腦上的 Claude 改檔工具未就緒，工作還沒開始。請確認那台電腦的 Claude Code 是新版，再試一次。"
                 return
             if kind == "error" and body.get("reason") in ("changed", "timeout"):
                 require(set(body) == {"reason"} and stage in ("waiting", "receipt", "output"))
                 if aid and (stage == "receipt" or stage == "waiting" and body["reason"] == "changed"):
                     inbox.cancel(aid)
-                acc.error = ("SSH 等待核准逾時，請重新送出。" if body["reason"] == "timeout" else
-                             "SSH 執行目標、目錄或版本已變更，本輪未啟動。")
+                acc.error = ("等你同意等太久，請求已逾時，工作還沒開始。請再送一次。" if body["reason"] == "timeout" else
+                             "另一台電腦上的資料夾或設定已變更，工作還沒開始。請再送一次。")
                 return
             if stage == "hello":
                 require(kind == "hello" and body == identity(req))
@@ -67,7 +67,7 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req, preview):
                 if kind == "end":
                     require(set(body) == {"code"} and type(body["code"]) is int)
                     if body["code"]:
-                        acc.error = f"遠端工作結束碼 {body['code']}"
+                        acc.error = f"這位夥伴在另一台電腦上沒有做完（代碼 {body['code']}）。請再試一次。"
                     return
                 require(kind == "output" and set(body) == {"event"} and isinstance(body["event"], dict))
                 event = body["event"]

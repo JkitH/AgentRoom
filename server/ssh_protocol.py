@@ -36,10 +36,12 @@ class Link:
         os.set_blocking(writer, False)
         self.identity = [VERSION, run_id, channel]
         self.sent = self.received = 0
+        self.started = False
         self.buffer = bytearray()
         self.last_in = self.last_out = time.monotonic()
 
     def send(self, kind, **fields):
+        self.started = self.started or kind == "start"  # Set first: a failed write may still have arrived.
         self.sent += 1
         packet = [*self.identity, self.sent, kind, fields]
         buf = memoryview((json.dumps(packet, ensure_ascii=False, allow_nan=False) + "\n").encode())

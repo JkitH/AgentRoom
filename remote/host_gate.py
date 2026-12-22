@@ -713,8 +713,9 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
     os.makedirs(RUNS, exist_ok=True)
     if controlled:
         try:
-            sys.exit(interactive.run(req, argv, env, cwd, BASE, MAX_PROMPT, profile_current=profile_current))
-        except (EOFError, OSError, ValueError, TypeError, KeyError, RecursionError):
+            sys.exit(interactive.run(req, argv, env, cwd, BASE, MAX_PROMPT, profile_current=profile_current, log=log))
+        except (EOFError, OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+            log("interrupted " + agent + " run=" + req["run_id"] + " " + type(exc).__name__)
             fail("interactive session interrupted or invalid")
     fail("approval channel required")
 
@@ -1060,4 +1061,11 @@ if __name__ == "__main__":
     os.makedirs(BASE, exist_ok=True)
     if sys.argv[1:2] == ["--login-worker"] and sys.argv[2:3] in (["claude"], ["gemini"]):
         login_worker(sys.argv[2])  # started by login_start, never reachable over SSH (the key forces no arguments)
-    main()
+    try:
+        main()
+    except Exception as exc:
+        if os.environ.get("SSH_ORIGINAL_COMMAND", "").startswith("run-"):  # A turn that ended without a word.
+            import traceback
+            at = traceback.extract_tb(exc.__traceback__)[-1]
+            log(f"crashed: {type(exc).__name__} at {os.path.basename(at.filename)}:{at.lineno}")
+        raise

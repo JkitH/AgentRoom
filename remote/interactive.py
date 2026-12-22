@@ -189,7 +189,7 @@ class RpcResult:
         self.need_sep = True
 
 
-def run(req, argv, env, cwd, base, max_prompt, *, profile_current=None):
+def run(req, argv, env, cwd, base, max_prompt, *, profile_current=None, log=lambda _: None):
     """Bind the SDK subprocess to this one SSH connection and directory inode."""
     channel = req.get("channel")
     require(isinstance(channel, str) and re.fullmatch("[0-9a-f]{32}", channel))
@@ -232,6 +232,8 @@ def run(req, argv, env, cwd, base, max_prompt, *, profile_current=None):
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     pidfile = Path(base) / "runs" / (req["run_id"] + ".pid")
     result = Result()
+    name = req["agent"] + " run=" + req["run_id"]
+    log("start " + name)
     try:
         pidfile.write_text(str(proc.pid))
         if req["agent"] in ("codex", "gemini"):
@@ -256,11 +258,17 @@ def run(req, argv, env, cwd, base, max_prompt, *, profile_current=None):
         else:
             claude_stdio.run(proc, prompt, inbox, result, forward, 120, inbox.pump, [], None)
         if proc.returncode or result.error or inbox.pending or not current():
-            link.send("error", reason="timeout" if inbox.expired else "interrupted")
+            if inbox.expired:
+                link.send("error", reason="timeout")
+                return 1
+            why = "".join(c if c.isprintable() else " " for c in str(result.error or ""))[:300]
+            log(f"failed {name} exit={proc.returncode} current={current()}")  # The chat gets the reason.
+            link.send("error", reason="interrupted", detail="" if why == "interrupted" else why)
             return 1
         if isinstance(result, RpcResult):
             link.send(result.protocol + "_done", thread=result.session_id, model=result.model, answer=result.handoff_text)
         link.send("end")
+        log("done " + name)
         return 0
     finally:
         if proc.poll() is None:

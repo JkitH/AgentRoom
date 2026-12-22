@@ -24,7 +24,7 @@ class RemoteApprovalBrowser(RemoteService):
             expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
             page.locator("#modeBtn").click()
             expect(page.locator(".pair-toggle")).to_be_disabled()
-            expect(page.locator(".pair-toggle")).to_contain_text("更新遠端門衛", timeout=30_000)
+            expect(page.locator(".pair-toggle")).to_contain_text("另一台電腦需要更新", timeout=30_000)
             page.locator('[data-group-action="pair"]').click()
             expect(page.locator("#sshTarget")).to_have_value(self.target)
             page.keyboard.press("Escape")
