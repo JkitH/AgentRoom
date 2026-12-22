@@ -80,7 +80,7 @@ A request must offer both **Allow once** and **Allow for this run** to qualify. 
 | [Claude Code](docs/D1-acceptance.zh-TW.md) | Hover over Claude to choose a model and reasoning effort. Approval cards use bidirectional stream JSON and the stdio callback. Tested with 2.1.153. | `Read`, `Write`, `Edit` and `Bash`. |
 | [Codex](docs/D2-acceptance.zh-TW.md) | Choose a model and reasoning effort. Codex App Server uses a `workspace-write` sandbox. Review network destinations and additional permissions separately. Tested with 0.177.4. | Ordinary commands and file changes. |
 | [Antigravity](docs/D4-acceptance.zh-TW.md) | Install Google’s `agy` CLI even if you have the desktop app. Select a Gemini model. Single-agent turns use `agy acp --stdio` in default mode. Tested with 1.5.31. | Recognized `run_command`, `write_file` and `edit_file` requests. |
-| [Hermes](docs/D3-acceptance.zh-TW.md) | Native and Docker TUI gateways use each instance’s rules. Check the profile and working directory. The legacy local CLI skips per-command approvals. | Gateway commands that support approval for the run. |
+| [Hermes](docs/D3-acceptance.zh-TW.md) | Native and Docker TUI gateways use each instance’s rules. Check the profile and working directory. Next to other agents, Hermes 1.0 and later can read, search and edit files but not run commands, and AgentRoom refuses edits outside its copy. The legacy local CLI skips per-command approvals. | Gateway commands that support approval for the run. |
 
 Give Hermes instances nicknames in **Settings → Hermes profiles**. Mount the project directory in an existing Docker container. Change the model in Hermes, then click **Check agents again**. Unlinking an instance preserves its files and conversations.
 
@@ -96,7 +96,7 @@ Install AgentRoom.app on the Mac you work from. The four built-in agents run on 
 2. In AgentRoom, choose **Add folder → Another computer**. Enter the account and address, such as `alex@mac-mini.local`, and select **Connect and set up**.
 3. In the Terminal window that opens, verify the host fingerprint and enter your remote account password if prompted. AgentRoom sets up a dedicated SSH key and installs the host helper. Return to the picker and choose the remote folder.
 
-**Updating the remote Mac.** You never install AgentRoom there. After an app update, AgentRoom refreshes its remote helper over your SSH login. If SSH asks for a password, click **Pair again** in the remote folder picker and sign in once. Check the host, account, project and working directory before approving. After a disconnect, inspect the remote files before retrying. Disconnecting the host preserves project history, SSH key authorization and CLI sign-ins.
+**Updating the remote Mac.** You never install AgentRoom there. After an app update, AgentRoom refreshes its remote helper over your SSH login. If SSH asks for a password, click **Reconnect** in the remote folder picker and sign in once. Check the host, account, project and working directory before approving. After a disconnect, inspect the remote files before retrying. Disconnecting the host preserves project history, SSH key authorization and CLI sign-ins.
 
 SSH lets the app work on remote files. The web interface still listens on the local Mac. See [SSH tests and remaining external checks](docs/D8-acceptance.zh-TW.md) for what has been verified on a single Mac using OpenSSH loopback.
 

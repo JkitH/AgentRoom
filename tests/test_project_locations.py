@@ -19,6 +19,9 @@ import pairing
 from agent_capabilities import GATE_VERSION
 
 # Never consult the developer's installed CLIs, credentials or gate.
+for name in [name for name in os.environ if name.startswith("HERMES_")]:
+    del os.environ[name]  # A shell started by Hermes names the user's real home.
+
 CLI = '''#!/usr/bin/env python3
 import json, os, subprocess, sys, time
 from pathlib import Path
@@ -272,6 +275,9 @@ class ProjectService(unittest.TestCase):
         shutil.copy2(ROOT / "tests" / "codex_peer.py", self.root / "codex_peer.py")
         shutil.copy2(ROOT / "tests" / "acp_peer.py", self.root / "acp_peer.py")
         self.cli.chmod(0o700)
+        # Its Hermes runs its own tools, and has no TUI gateway.
+        (self.root / "python").write_text('#!/bin/sh\ncase "$*" in *hermes_cli.gateway_chat*) exit 4;; esac\nexit 1\n')
+        (self.root / "python").chmod(0o700)
         self.ssh = self.root / "ssh"
         self.ssh.write_text("#!/bin/sh\nexit 42\n")
         self.ssh.chmod(0o700)
@@ -658,8 +664,8 @@ else:
         self.assertNotIn("codex", there["operations"]["analysis"])
         self.assertNotIn("codex", there["operations"]["direct"])
         self.assertCountEqual(there["operations"]["worktree"], ["claude", "codex", "gemini", "hermes"])
-        for pid, mode, reason in [(local, "worktree", "尚未就緒"), (host, "analysis", "遠端門衛"),
-                                  (host, "direct", "遠端門衛")]:
+        for pid, mode, reason in [(local, "worktree", "尚未就緒"), (host, "analysis", "另一台電腦"),
+                                  (host, "direct", "另一台電腦")]:
             with self.assertRaises(urllib.error.HTTPError) as err:
                 self.api(f"projects/{pid}/send", {"mode": mode, "agents": ["codex", "claude"],
                                                    "writer": "codex", "text": "should not launch"})
@@ -690,17 +696,17 @@ else:
         with self.assertRaises(urllib.error.HTTPError) as err:
             self.api(f"projects/{host}/send", {"agents": ["gemini", "hermes"], "text": "old analysis gate",
                                                "expected_remote_revision": there["group_revision"]})
-        self.assertIn("遠端門衛", json.load(err.exception)["error"])
+        self.assertIn("另一台電腦", json.load(err.exception)["error"])
         self.assertNotIn("codex", old_gate["worktree"])
         self.assertNotIn("hermes", old_gate["worktree"])
         with self.assertRaises(urllib.error.HTTPError) as err:
             self.api(f"projects/{host}/send", {"mode": "worktree", "agents": ["gemini", "hermes"], "text": "old gate",
                                                "expected_remote_revision": there["group_revision"]})
-        self.assertIn("遠端門衛", json.load(err.exception)["error"])
+        self.assertIn("另一台電腦", json.load(err.exception)["error"])
         with self.assertRaises(urllib.error.HTTPError) as err:
             self.api(f"projects/{host}/send", {"mode": "worktree", "agents": ["claude", "codex"], "text": "old gate",
                                                "expected_remote_revision": there["group_revision"]})
-        self.assertIn("遠端門衛", json.load(err.exception)["error"])
+        self.assertIn("另一台電腦", json.load(err.exception)["error"])
         self.assertEqual(self.api(f"projects/{host}/messages")["messages"], history)
 
     def test_four_way_analysis_stop_and_reconnect(self):
@@ -923,6 +929,8 @@ else:
         runtime = self.root / "hermes-python"
         runtime.write_text(f"#!{sys.executable}\n" + """import json, os, sys
 from pathlib import Path
+if sys.argv[-1].startswith('import importlib.util as u,sys;'):
+    sys.exit(4)  # It runs its own tools.
 key = Path(os.environ['HERMES_HOME']).name
 def send(obj):
     print(json.dumps(obj), flush=True)
@@ -1242,7 +1250,7 @@ for line in sys.stdin:
         with self.assertRaises(urllib.error.HTTPError) as exc:
             self.send(pid, "hello")
         self.assertEqual(exc.exception.code, 409)
-        self.assertIn("重新配對", json.load(exc.exception)["error"])
+        self.assertIn("連不上", json.load(exc.exception)["error"])
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
 
     def test_legacy_antigravity_session_continues(self):
@@ -1404,7 +1412,7 @@ os.execv("/bin/sh", ["/bin/sh", "-c", forced])
         digest = hashlib.sha256()
         for name in pairing.GATE_FILES:
             digest.update(name.encode() + b"\0" + (ROOT / name).read_bytes() + b"\0")
-        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (1, "61fc16cc4d6e33ba"))
+        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (5, "c3f6b2ac968c3f51"))
 
 
 if __name__ == "__main__":
