@@ -123,7 +123,7 @@ class Assigned(ProjectService):
         self.assertIn("收件對象", self.refused(fine, step("codex", "x", expected_recipient="claude")))
         self.assertIn("核准方式", self.refused(fine, step("codex", "x", expected_approval="readonly")))
         self.assertIn("核准方式", self.refused(fine, step("codex", "x", True, expected_approval="interactive")))
-        self.assertIn("SSH", self.refused(fine, step("codex", "x", expected_remote_revision="a" * 64)))
+        self.assertIn("已變更", self.refused(fine, step("codex", "x", expected_remote_revision="a" * 64)))
         self.assertIn("暱稱", self.refused(fine, step("hermes", "x", mention="沒有這位")))
         self.assertIn("只看", self.refused(fine, step("plain", "x", True)))
         self.cfg["agents"]["codex"]["enabled"] = False

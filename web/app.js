@@ -3017,7 +3017,7 @@ function planDraft({context, steps, unknown}, text) {
       : !task ? "還沒寫要做什麼。"
       : read && AG[agent].custom ? "自己加的夥伴不能限制為只看。"
       : read && !eligible("analysis").includes(agent) ? "這位現在不能限制為只看。"
-      : mode === "ssh_unavailable" ? "SSH 無法核准，請檢查登入狀態或重新配對。" : "";
+      : mode === "ssh_unavailable" ? "現在連不上，請檢查那台電腦的連線後再試。" : "";
     return {agent, key, slot, access, mode, error, text: task, called: name.name, nickname: name.nickname,
       name: name.nickname || aname(agent) || name.name, revision: read ? (onHost() ? groupRevision : undefined) : info?.remote_revision};
   })};

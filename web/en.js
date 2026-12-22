@@ -471,7 +471,7 @@ const englishUI = (() => {
     "還沒寫要做什麼。": "Nothing to do yet. Write a task after the name.",
     "自己加的夥伴不能限制為只看。": "Custom agents can’t be limited to read only.",
     "這位現在不能限制為只看。": "This agent can’t be limited to read only right now.",
-    "SSH 無法核准，請檢查登入狀態或重新配對。": "SSH approval is unavailable. Check the sign-in or pair again.",
+    "現在連不上，請檢查那台電腦的連線後再試。": "Can’t connect right now. Check that computer’s connection, then try again.",
     "現在是多人模式，選到的每一位都會收到這句話。": "You’re in a group mode. Every selected agent gets this message.",
     "停止這次分派": "Stop all steps",
     "依序分派：": "In order: ",
