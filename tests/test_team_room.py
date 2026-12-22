@@ -415,6 +415,31 @@ class MeetingService(ProjectService):
             browser.close()
 
     @BROWSER
+    def test_multiple_pm_names_clear_the_mode_menu_on_phones(self):
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport=dict(width=390, height=844), is_mobile=True)
+            page.goto(self.url + "/?lang=zh-TW")
+            loc = page.locator
+            expect(loc("#pname")).to_have_text("demo", timeout=30000)
+            loc("#modeBtn").click()
+            loc(".team-toggle").click()
+            for row in loc(".tmember").all():
+                row.locator("[name=joined]").check()
+                row.locator("[name=pm]").check()
+            loc("[data-action=save]").click()
+            loc("#input").fill("請大家分工檢查結帳流程。")
+            expect(loc("#teamBar span")).to_contain_text("Claude")
+            for width, height in ((320, 568), (390, 844)):
+                page.set_viewport_size(dict(width=width, height=height))
+                bar = loc("#teamBar").bounding_box()
+                mode = loc("#modeBtn").bounding_box()
+                self.assertLessEqual(bar["y"] + bar["height"], mode["y"])
+                expect(loc("#modeBtn")).to_be_in_viewport(ratio=1)
+                expect(loc("#sendBtn")).to_be_in_viewport(ratio=1)
+            browser.close()
+
+    @BROWSER
     def test_chat_journal(self):
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="chrome")
