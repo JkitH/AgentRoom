@@ -101,8 +101,8 @@ const WORDS = {
     task: { wait: "等前一位做完", run: "進行中…", done: "做完了", pass: "做完了，結果交給下一位" },
     look: { claude: "問題在 session 過期時沒有處理。", codex: "測試沒有固定時間，午夜前後才會壞。", gemini: "我會先檢查 middleware 的順序。", hermes: "上週也壞過一次，原因一樣。" },
     lookNote: "每則回覆各自串流、各有停止鍵，重新整理也接得回來。",
-    makeNote: "每位在自己的 Git worktree，從同一個 commit 開始。看完差異選一版合併，其他的收進可復原的備份。",
-    verdict: { once: "已允許一次，Claude 繼續工作。", deny: "已拒絕，Claude 帶著拒絕繼續。", run: "這次執行的後續請求都會放行。" },
+    makeNote: "每位夥伴各改一份副本，包含已存檔但還沒提交的變更。看過差異再選一版套用，其他版本可留作備份。",
+    verdict: { once: "已允許一次，Claude 繼續工作。", deny: "已拒絕，Claude 帶著拒絕繼續。", run: "這次都允許，下一則訊息會重新問你。" },
   },
   en: {
     title: "AgentRoom — Four AI agents, one room", lang: "中文", langLabel: "切換成中文", readme: "README.md",
@@ -112,8 +112,8 @@ const WORDS = {
     task: { wait: "Waiting for the one before", run: "Working…", done: "Done", pass: "Done. Result handed on" },
     look: { claude: "Expired sessions aren't handled.", codex: "The test doesn't pin the clock, so it fails near midnight.", gemini: "I'd check the middleware order first.", hermes: "This broke last week for the same reason." },
     lookNote: "Each reply streams on its own, has its own Stop button, and reconnects after a refresh.",
-    makeNote: "Each starts in its own Git worktree at the same commit. Review the changes, merge one, and set the rest aside with a recoverable backup.",
-    verdict: { once: "Allowed once. Claude carries on.", deny: "Denied. Claude continues with the refusal.", run: "Later requests in this run are allowed." },
+    makeNote: "Each agent edits a copy of your saved files, including uncommitted changes. Review the differences, choose one version to apply and keep the others as backups.",
+    verdict: { once: "Allowed once. Claude carries on.", deny: "Denied. Claude continues with the refusal.", run: "Allowed for this run. Your next message asks again." },
   },
 };
 let lang = "zh";
@@ -133,7 +133,7 @@ function setLang(l, hop) {
   $("#lang").textContent = W().lang;
   $("#lang").setAttribute("aria-label", W().langLabel);
   $("#readme").href = "https://github.com/JkitH/AgentRoom/blob/main/" + W().readme;
-  typeAsk(); taskText(); roomText(); verdictText();
+  typeAsk(); taskText(); roomText(); verdictText(); knob();
   try { localStorage.setItem("agentroom-lang", l); } catch {}
   if (hop) $$(".mate .face, .peek .face").forEach((f, i) => setTimeout(() => cheer(f), i * 60));
   window.ScrollTrigger?.refresh();
@@ -227,7 +227,7 @@ function roomText(animate = false) {
     const a = s.dataset.agent, p = $(".say p", s), f = $(".face", s);
     if (mode === "make") {
       const [add, del] = DIFF[a].split(" ");
-      p.innerHTML = `<span class="diff">worktree/${a}<br><span class="add">${add}</span> <span class="del">${del}</span></span>`;
+      p.innerHTML = `<span class="diff">worktree/<wbr>${a}<br><span class="add">${add}</span> <span class="del">${del}</span></span>`;
       mood(f, "busy");
       if (animate && !calm()) roomTimer.push(setTimeout(() => moodFor(f, "happy", 1500), 1600 + i * 450));
       return;
@@ -262,7 +262,9 @@ $$(".seg button").forEach((b) => b.addEventListener("click", () => {
   $$(".seg button").forEach((x) => x.setAttribute("aria-selected", x === b));
   knob(); roomText(true);
 }));
-addEventListener("resize", knob);
+// Either label can change the selected tab's position when fonts or translations load.
+const modeSizes = new ResizeObserver(knob);
+$$(".seg button").forEach(b => modeSizes.observe(b, { box: "border-box" }));
 
 /* the SSH ferry follows the wire, scaled to the drawing */
 function ferry() {
@@ -299,7 +301,6 @@ let saved = null; try { saved = localStorage.getItem("agentroom-lang"); } catch 
 const first = asked ? (asked.startsWith("zh") ? "zh" : "en") : saved || ((navigator.languages?.[0] || navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en");
 choose("claude", false); delete stage.dataset.has;
 setLang(first);
-knob();
 
 if (window.gsap && window.ScrollTrigger) {
   gsap.registerPlugin(ScrollTrigger);
@@ -310,7 +311,7 @@ if (window.gsap && window.ScrollTrigger) {
     /* hero: words rise, mates pop up behind the box one after another */
     const tl = gsap.timeline({ defaults: { ease: "power3.out" } });
     tl.from("#h1 .mask > span", { yPercent: 110, duration: .9, stagger: .12 })
-      .from(".hero .lead, .hero .cta", { y: 24, opacity: 0, duration: .8, stagger: .08 }, "-=.55")
+      .from(".hero .lead, .hero .cta, .hero .fine", { y: 24, opacity: 0, duration: .8, stagger: .08 }, "-=.55")
       .from(".box", { y: 40, opacity: 0, duration: .9 }, "-=.6")
       .from(".mate .face", { yPercent: 105, duration: .9, ease: "back.out(1.6)", stagger: .11 }, "-=.45")
       .from(".hint", { opacity: 0, duration: .6 }, "-=.2");
