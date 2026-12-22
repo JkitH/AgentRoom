@@ -1050,7 +1050,7 @@ function renderApprovalHint(draft, running) {
 }
 
 /* Who does what, in order, and who may change files. Shown before anything is sent. */
-const askText = {interactive: "需要你同意時會先問你", ssh_interactive: "SSH · 遠端逐筆核准", legacy_handoff: "接手前會先問你"};
+const askText = {interactive: "需要你同意時會先問你", ssh_interactive: "需要你同意時會先問你", legacy_handoff: "接手前會先問你"};
 const planMode = {analysis: "目前是「大家一起看」，所以先設成只看。", direct: "目前是多人模式，所以先設成只看。"};
 function renderPlan(draft) {
   const node = $("#plan");
