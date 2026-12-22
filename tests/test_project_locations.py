@@ -76,6 +76,8 @@ if sys.argv[1:] == ["app-server"]:
             emit({"method":"item/agentMessage/delta", "params":dict(delta, delta="Codex started")})
             await_release()
             emit({"method":"item/agentMessage/delta", "params":dict(delta, delta=" and finished")})
+            emit({"method":"item/completed","params":{"threadId":thread,"item":{
+                "id":"item","type":"agentMessage","phase":"final_answer","text":"Codex started and finished"}}})
             emit({"method":"turn/completed","params":{"threadId":thread,"turn":{"status":"completed"}}})
             break
         else:
@@ -1412,7 +1414,7 @@ os.execv("/bin/sh", ["/bin/sh", "-c", forced])
         digest = hashlib.sha256()
         for name in pairing.GATE_FILES:
             digest.update(name.encode() + b"\0" + (ROOT / name).read_bytes() + b"\0")
-        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (5, "c3f6b2ac968c3f51"))
+        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (6, "511336ac9c5b3754"))
 
 
 if __name__ == "__main__":

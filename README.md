@@ -63,6 +63,9 @@ Select **Teamwork**. Check **PM** to authorize a manager, **Do work** to let the
 
 - Without a PM, only agents with assignments work. Leave every job blank to send the goal to all workers. Members can ask questions and suggest changes. Only PMs can propose assignments.
 - PMs preserve your assignments. They may volunteer or assign authorized workers. Multiple PMs propose and vote in parallel. Conflicting assignments become alternative plans. By default you review the first plan and resolve deadlocks. Jobs run in sequence.
+- “Wait for” shows prerequisites. Plans with missing or circular dependencies are excluded. If a PM sends an invalid reply, only that PM retries once. Edits are never replayed.
+- When an agent flags an edit conflict or a later local writer changes previously edited lines, the queue waits for your decision. Check the meeting log, then keep the current version or reassign. For edits already on disk the log shows the available pre-handoff copy. Files are never automatically rolled back.
+- This check tracks regular project files reported by local editors, up to 1 MiB each and 128 files or 8 MiB per turn. Remote edits, symlinks and commands without reported paths may escape detection. Multiple edits to one file are checked as a single range and can trigger an extra review.
 - Open the meeting card to comment, pause, decide, or call another meeting during work. Revoking a PM stops the task and clears saved roles. Completed work stays in place.
 - After completion, click the card or **Meeting log** in the chat. Filter by meeting or click a count to jump to the matching event. Starting a new chat archives the log with its conversation.
 

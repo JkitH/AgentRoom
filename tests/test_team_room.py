@@ -1,5 +1,7 @@
 """Team protocol, server dispatch and room-scoped meeting journal."""
 import json
+from pathlib import Path
+import tempfile
 import shutil
 import time
 import unittest
@@ -11,6 +13,7 @@ from test_assign import BROWSER, sync_playwright
 if sync_playwright:
     from playwright.sync_api import expect
 import team_room as tr
+from team_files import Handoff
 
 
 def member(key, **roles):
@@ -26,11 +29,60 @@ def setup(*members, **options):
 
 def reply(team, **data):
     item = team.t["pending"].pop(0)
-    team.complete(item, json.dumps(dict(say="idea", **data)))
+    team.complete(item, json.dumps({"say": "idea", **data}))
     team.advance()
 
 
 class Rules(unittest.TestCase):
+    def test_review_after_both_pm_implementations(self):
+        t = self.managers(review="auto")
+        reply(t, jobs=[dict(to="claude", task="filter"),
+                       dict(to="gemini", task="review", after=["claude", "codex"])])
+        reply(t, jobs=[dict(to="codex", task="sort"),
+                       dict(to="gemini", task="review", after=["codex", "claude"])])
+        self.assertEqual(len(t.t["choices"]), 1)
+        for _ in range(2):
+            reply(t, choice=1)
+        self.assertEqual([j["actor"] for j in t.t["pending"]], ["claude", "codex", "gemini"])
+        reply(t, say="x" * 2000 + "HANDOFF-RECEIPT")
+        self.assertIn("HANDOFF-RECEIPT", t.prompt(t.t["pending"][0]))
+
+    def test_cycle_or_unassigned_dependency_never_dispatches(self):
+        for after in ["claude", "gemini"]:
+            t = self.managers(review="auto")
+            reply(t, jobs=[dict(to="claude", task="filter", after=["codex"])])
+            reply(t, jobs=[dict(to="codex", task="sort", after=[after])])
+            self.assertEqual(t.t["status"], "decision")
+            self.assertFalse(t.t["pending"] or t.t["choices"])
+
+    def test_retry_only_invalid_pm_never_extract_jobs_from_prose(self):
+        t = self.managers(review="auto")
+        t.complete(t.t["pending"].pop(0), 'not final {"say":"plan","jobs":[{"to":"gemini","task":"wrong"}]}')
+        reply(t, jobs=[dict(to="codex", task="one")])
+        self.assertEqual([j["actor"] for j in t.t["pending"]], ["claude"])
+        reply(t, jobs=[])
+        self.assertEqual([j["actor"] for j in t.t["choices"][0]], ["codex"])
+        reply(t, choice=1)
+        for _ in range(2):
+            t.complete(t.t["pending"].pop(0), 'progress {"say":"yes","choice":1}')
+            t.advance()
+        self.assertEqual({e["actor"]: e["choice"] for e in t.t["events"] if e["kind"] == "vote"},
+                         {"claude": 1, "codex": 0})
+        self.assertEqual(t.t["round"], 2)
+        self.assertFalse(any("progress" in e["text"] for e in t.t["events"]))
+
+    def test_conflict_freezes_pending_owner_assignments_without_repeating(self):
+        for op in ("keep", "assign"):
+            t = setup(member("a", job="first", write=True), member("b", job="second"))
+            reply(t, conflict="Changed file", jobs=[dict(to="b", task="untrusted")])
+            self.assertEqual(t.t["status"], "decision")
+            bad = dict(action="choose", choice=1, version=t.t["version"])
+            with self.assertRaises(tr.Invalid):
+                t.change(bad)
+            t.change(dict(action=op, version=t.t["version"], actor="a", text="fix"))
+            self.assertEqual([j["text"] for j in t.t["pending"]],
+                             ["second"] if op == "keep" else ["fix", "second"])
+
     def managers(self, **options):
         return setup(member("claude", pm=True), member("codex", pm=True),
                      member("gemini"), **options)
@@ -134,6 +186,56 @@ class Rules(unittest.TestCase):
         self.assertEqual(team.t["pending"][0]["text"], "two")
 
 
+class FileHandoffs(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.file = self.root / "food.js"
+        self.file.write_text("header\nbase\nsort\n")
+        self.previous = {}
+        self.backup = self.root / "copies"
+
+    def edit(self, content):
+        guard = Handoff(self.root, self.previous)
+        guard.capture(self.file)
+        self.file.write_text(content)
+        return guard.finish(self.previous, self.backup)
+
+    def test_disjoint_ranges_do_not_block_but_same_line_keeps_previous(self):
+        self.assertEqual(self.edit("header\nfilter\nsort\n"), (["food.js"], []))
+        old = "header\nfilter\norder\n"
+        self.assertEqual(self.edit(old), (["food.js"], []))
+        self.assertFalse(self.backup.exists())
+        paths, issues = self.edit("header\nother\norder\n")
+        self.assertEqual(paths, ["food.js"])
+        copy = Path(issues[0]["backup"])
+        self.assertEqual(copy.read_text(), old)
+        self.assertEqual(copy.stat().st_mode & 0o077, 0)
+        self.assertNotIn("filter", json.dumps(self.previous))
+
+    def test_manual_edit_invalidates_pending_approval(self):
+        g = Handoff(self.root, [])
+        g.requested(dict(approval_id="one", operation_type="edit", tool_input=dict(file_path=str(self.file))))
+        self.assertTrue(g.current("one"))
+        self.file.write_text("manual")
+        self.assertFalse(g.current("one"))
+
+    def test_delete_during_handoff_preserves_copy(self):
+        self.edit("first")
+        g = Handoff(self.root, self.previous)
+        self.file.unlink()
+        _, issues = g.finish(self.previous, self.backup)
+        self.assertEqual(Path(issues[0]["backup"]).read_text(), "first")
+
+    def test_no_capture_outside_project_symlinks_or_oversized(self):
+        (self.root / "alias").symlink_to(self.file)
+        (self.root / "huge").write_bytes(b"x" * (1024 * 1024 + 1))
+        g = Handoff(self.root, ["alias", "../outside", "huge", ".git/config"])
+        self.assertFalse(g.before)
+        self.assertEqual(len(g.skipped), 4)
+
+
 class MeetingService(ProjectService):
     def setUp(self):
         super().setUp()
@@ -156,6 +258,26 @@ class MeetingService(ProjectService):
 
     def snapshot(self):
         return self.api(self.base+"messages")
+
+    def test_codex_pm_streamed_progress_is_not_a_vote(self):
+        self.cli.write_text(self.cli.read_text().replace(
+            'delta = {"threadId":thread, "itemId":"item"}', '''
+            prompt = params["input"][0]["text"]
+            for phase, text in [("commentary", 'pending'), ("final_answer", json.dumps(
+                    dict(say="reviewed", choice=1) if "請評估並協商" in prompt else
+                    dict(say="inspect", jobs=[dict(to="codex",task="inspect")])))]:
+                emit({"method":"item/completed","params":{"threadId":thread,"item":{
+                    "id":phase,"type":"agentMessage","phase":phase,"text":text}}})
+            emit({"method":"turn/completed","params":{"threadId":thread,"turn":{"status":"completed"}}})
+            break
+            delta = {"threadId":thread, "itemId":"item"}'''))
+        self.request["team"]["members"][1]["pm"] = True
+        self.api(self.base+"team", self.request)
+        t = self.until_idle()
+        self.assertEqual(t["votes"], {"claude": 1, "codex": 1})
+        self.assertFalse(any(e["kind"] == "retry" for e in t["events"]))
+        self.assertEqual([e["text"] for e in t["events"] if e["kind"] == "vote"
+                          and e["actor"] == "codex"], ["reviewed"])
 
     def until_idle(self):
         for _ in range(300):

@@ -4,6 +4,22 @@
 const englishUI = (() => {
   const labels = {
     // Team roles, meetings and decisions
+    "重新回覆": "Retry",
+    "等待完成": "Wait for",
+    "檔案變更": "Files changed",
+    "改檔衝突": "Edit conflict",
+    "交接前副本": "Pre-handoff copy",
+    "沒有可用副本": "No backup available",
+    "部分檔案無法檢查改檔衝突，請自行核對。": "Some files could not be checked for conflicts. Review them manually.",
+    "前置工作設定不正確，已略過這份提案。": "This proposal has invalid prerequisites and was skipped.",
+    "這次修改碰到先前的改動，請核對目前版本和交接前副本。": "Edits overlap. Compare the current file with the pre-handoff copy.",
+    "已核對，保留目前版本並繼續": "Keep reviewed files and continue",
+    "請核對檔案，保留目前版本或重新指派。": "Check the files, then keep the current version or reassign.",
+    "已確認目前版本，繼續原定工作。": "Current files confirmed. Continuing the plan.",
+    "會議回覆格式不符，請這位 PM 重新回覆一次。": "Invalid meeting reply. Asking this PM once more.",
+    "無法辨識會議回覆，未採用。": "Invalid meeting reply ignored.",
+    "前置工作缺漏或互相等待，已排除這個方案。": "Missing or circular dependencies. This plan was excluded.",
+    "等待核准時檔案已變更，已拒絕過期的修改。請重新確認。": "File changed during approval. Stale edit denied. Review again.",
     "團隊協作": "Teamwork",
     "自行指派工作，或授權 PM 協商與分工。": "Assign tasks yourself or let project managers agree on a plan.",
     "這次依預覽的順序和權限分派工作？取消會保留草稿。": "Use the order and permissions in the preview for this message? Cancel to keep your draft.",

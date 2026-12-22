@@ -74,6 +74,9 @@
 .tjobs li + li { border-top:1px solid var(--line); }
 .tjobs b { max-width:32%; flex:none; }
 .tjobs small { color:var(--ink-2); flex:none; margin-left:auto; }
+.tjobs span small { display:block; }
+.tentry code { overflow-wrap:anywhere; }
+.tentry[data-kind=conflict] { font-weight:600; }
 .tjobs span, .tentry p { white-space:pre-wrap; }
 .tdecision, .tintervene { border-top:1px solid var(--line); padding:12px 0; }
 .tdecision button, .tintervene button { margin:4px 6px 6px 0; }

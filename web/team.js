@@ -7,7 +7,7 @@ const Teams = (() => {
   const kinds = {goal:"目標", meeting:"召開會議", propose:"提案", round:"協商", vote:"表決", plan:"直接指派",
     decision:"決議", decision_needed:"等你決定", work:"工作回報", answer:"答覆", return:"補充", note:"插話",
     question:"詢問", suggest:"建議", stopped:"停止", limit:"討論上限", blocked:"未授權", revoke:"撤銷指揮權",
-    pause:"暫停", resume:"繼續", done:"完成", error:"未完成"};
+    pause:"暫停", resume:"繼續", done:"完成", error:"未完成", retry:"重新回覆", conflict:"改檔衝突"};
   const crown = '<svg class="tcrown" viewBox="0 0 24 18" aria-label="PM"><path d="M3 13 1 3l6 4 5-6 5 6 6-4-2 10zM4 16h16"/></svg>';
   let tasks = [], defaults = {}, draft = null, view = "", selectedMeeting = 0, sending = false;
   const current = () => tasks.at(-1)?.ended ? null : tasks.at(-1);
@@ -176,7 +176,9 @@ const Teams = (() => {
 
   function jobs(t, list) {
     return `<ol class="tjobs">${list.map(j=>`<li><b class="no-i18n">${name(t,j.actor)}</b>
-      <span class="no-i18n">${esc(j.text)}</span><small>${t.members[j.actor]?.write && j.kind==="work"?"可改檔":"只看"}</small></li>`).join("")}</ol>`;
+      <span class="no-i18n">${esc(j.text)}${j.after?.length ?
+        `<small>${I18N.t("等待完成")} · ${j.after.map(k=>name(t,k)).join("、")}</small>` : ""}</span>
+      <small>${t.members[j.actor]?.write && j.kind==="work"?"可改檔":"只看"}</small></li>`).join("")}</ol>`;
   }
 
   function event(t,e) {
@@ -188,6 +190,10 @@ const Teams = (() => {
         ${e.topic ? `<h4>${esc(e.text)}</h4>` : ""}
         ${e.topic === t.goal ? "" : `<p class="${member || e.topic || e.kind==="note"?"no-i18n":""}">${esc(e.topic||e.text)}</p>`}
         ${e.jobs?.length ? jobs(t,e.jobs) : ""}
+        ${e.changed?.length ? `<p><b>檔案變更</b> · <span class="no-i18n">${esc(e.changed.join("、"))}</span></p>` : ""}
+        ${e.unchecked?.length ? `<p class="no-i18n">${esc(e.unchecked.join("、"))}</p>` : ""}
+        ${(e.conflicts||[]).map(c=>`<p><b>改檔衝突</b> · <span class="no-i18n">${esc(c.path)}</span><br>
+          ${c.backup ? `<span>交接前副本</span> · <code class="no-i18n">${esc(c.backup)}</code>` : "<span>沒有可用副本</span>"}</p>`).join("")}
         ${e.choices ? `<details data-event="plans-${e.meeting}-${e.ts}"><summary>查看本輪方案</summary>
           ${e.choices.map((list,i)=>`<h4>方案 ${i+1}</h4>${jobs(t,list)}`).join("")}</details>` : ""}
       </div></li>`;
@@ -220,7 +226,7 @@ const Teams = (() => {
     if (deciding) {
       html += `<section class="tdecision"><h3>等你決定</h3><p>${esc(t.events.findLast(e=>e.kind==="decision_needed")?.text||"")}</p>
         ${t.choices.map((list,i)=>`<div><h4>方案 ${i+1}</h4>${jobs(t,list)}${button("choose","採用方案 "+(i+1),t.selected===i+1,`data-choice="${i+1}"`)}</div>`).join("")}
-        ${t.meetings>1 ? button("skip","維持原計畫"):""}
+        ${t.conflict ? button("keep","已核對，保留目前版本並繼續") : t.meetings>1 ? button("skip","維持原計畫"):""}
         <details data-event="custom"><summary>改由我指派</summary>${select("actor","指派給",
           Object.fromEntries(Object.entries(t.members).filter(([,m])=>m.work).map(([k,m])=>[k,m.name])))}
           <textarea name="job" maxlength="2000" placeholder="保留原本指定的工作，再加上這一項"></textarea>${button("assign","確認指派")}</details></section>`;
@@ -304,7 +310,7 @@ const Teams = (() => {
       if (pid!==cur?.id) return;
       if (op==="forget") { draft=null;defaults={};edit(); }
       if (request.text && field("note")?.value.trim()===request.text) field("note").value="";
-      if (["choose","assign","resume","skip"].includes(op)) box.close();
+      if (["choose","assign","resume","skip","keep"].includes(op)) box.close();
     } finally { b.disabled=false; }
   }
 

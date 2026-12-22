@@ -54,6 +54,7 @@ import hermes_instances
 import hermes_worktree
 import handoff
 import team_room
+import team_files
 import pairing
 import project_folders as folders
 import skillpack as sp  # noqa: E402
@@ -1807,6 +1808,7 @@ class Turn:
         self.steps = []  # one message split between several agents, in order (see step_turn)
         self.step = 0
         self.team_item = None
+        self.team_files = None
         self.allow_handoff = False
         self.results = []  # (name, reply) of the steps before this one
         self.folder_missing = False  # the project folder never showed up on the host
@@ -1997,6 +1999,8 @@ class Turn:
         return {"index": self.step, "count": len(self.steps), "text": step["text"], "readonly": step["readonly"]}
 
     def approval_event(self, kind, record):
+        if self.team_files and kind == "approval_requested":
+            self.team_files.requested(record)
         receipt = {**self.identity, "run_id": self.run_id, "agent": self.agent,
                    "request_id": self.user_msg["id"], "approvals": [approval_summary(a) for a in self.approvals.snapshot()]}
         if self.phase:
@@ -2033,6 +2037,8 @@ class Turn:
             publish(self.pid, {"type": "delta", "run_id": self.run_id, "text": s})
 
     def emit_tool(self, t):
+        if self.team_files and not t.get("error") and t["name"] in ("Edit", "Write", "修改檔案"):
+            self.team_files.capture(t.get("detail"), done=True)
         if self.controlled:
             t = {**t, "detail": ""}
         if self.remote and not self.host and t.get("detail"):
@@ -2279,6 +2285,8 @@ class Turn:
     def run_process(self, argv, prompt, stdin_text, session, env, *, driver_request=None, execution_cwd=None):
         cfg = self.cfg
         acc = Acc(self.emit_text, self.emit_tool)
+        if self.team_files:
+            acc.before_change = self.team_files.capture
         stderr_tail = []
         name = self.custom["name"] if self.custom else AGENTS[self.agent]["name"]
         capability = self.approval()
@@ -2455,6 +2463,8 @@ class Turn:
 
     def run(self):
         cfg = self.cfg
+        if self.team_item and not self.parallel and not self.controlled:
+            self.team_files = team_files.Handoff(self.cwd, self.team_previous)
         if self.remote_path and not self.host:
             self.wait_sync(f"到 {HN()}")
         if self.folder_missing:
@@ -2498,6 +2508,8 @@ class Turn:
             acc.error = HOST_LOGIN[self.agent].format(host=HN())
             STATUS.setdefault(self.agent, {})["host"] = {"state": "login"}
         text = acc.final if acc.final is not None else acc.text
+        if self.team_item and acc.handoff_text is not None:
+            text = acc.handoff_text
         if self.stopped and not text:
             text = self.live_text
         if self.remote and not self.host and text:
@@ -3181,6 +3193,7 @@ def plan_team_batch(project, task):
         turn.text = team.prompt(item)
         cost += team_room.estimate(turn.text)
         turn.team_item = item
+        turn.team_previous = tuple(task.get("protected", {}))
         turn.user_msg = {"id": task["id"], "text": task["goal"]}
         turn.english_replies = task["english"]
         turn.files = task.get("files", []) if work else []
@@ -3222,12 +3235,21 @@ def finish_team(turn, msg, acc):
         turn.approvals.close()
         msg["approvals"] = turn.approvals.snapshot()
     failure = msg.get("error") or ""
+    changes, conflicts = [], []
+    guard = turn.team_files
+    if guard:
+        changes, conflicts = guard.finish(task.setdefault("protected", {}), room(pid) / "conflicts")
+        if guard.stale:
+            failure = "等待核准時檔案已變更，已拒絕過期的修改。請重新確認。"
     if not failure and any(a["status"] in ("denied", "expired", "unknown") for a in msg.get("approvals", [])):
         failure = "有操作未取得核准，已停止後續分工。"
     if not failure and (not turn.proc or turn.proc.returncode or not acc.completed):
         failure = "本輪未正常完成。"
     team = team_room.Team(task)
-    team.complete(item, msg["text"], failure, turn.stopped, run_id=turn.run_id, ms=msg.get("ms"))
+    team.complete(item, msg["text"], failure, turn.stopped, run_id=turn.run_id, ms=msg.get("ms"),
+                  changed=changes, conflicts=conflicts)
+    if guard and guard.skipped:
+        team.log("limit", "room", "部分檔案無法檢查改檔衝突，請自行核對。", unchecked=sorted(guard.skipped))
     if item["kind"] in ("work", "return") or failure:
         msg.update(turn.identity, request_id=task["id"], run_id=turn.run_id, team_result=True)
         if turn.stopped:
@@ -3917,7 +3939,14 @@ class Handler(BaseHTTPRequestHandler):
                         if turn.controlled and not turn.ssh_current():
                             turn.stop()
                             raise DecisionError(ssh_approvals.CHANGED)
-                        turn.approvals.decide(rest[3], body["decision"])
+                        decision = body["decision"]
+                        if (decision in ("allow_once", "allow_run") and turn.team_files
+                                and rest[3] in turn.approvals.waiters
+                                and not turn.team_files.current(rest[3])):
+                            # Resolve the original card. No stale grant survives a refresh.
+                            turn.approvals.decide(rest[3], "deny")
+                            raise DecisionError("等待核准時檔案已變更，已拒絕過期的修改。請重新確認。")
+                        turn.approvals.decide(rest[3], decision)
                 except DecisionError as exc:
                     return self.send_json({"error": str(exc)}, exc.status)
                 return self.send_json({"ok": True})
