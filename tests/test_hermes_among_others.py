@@ -5,7 +5,9 @@ from pathlib import Path
 import shutil
 import unittest
 
-from test_companions_browser import expect, sync_playwright
+from test_companions_browser import sync_playwright
+if sync_playwright:
+    from playwright.sync_api import expect
 from test_remote_approvals import RemoteService
 import test_project_locations as locations
 

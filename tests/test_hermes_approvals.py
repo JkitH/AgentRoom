@@ -37,9 +37,9 @@ class HermesApprovals(ProjectService):
         self.pid = setup_hermes(self)
         self.base = f"projects/{self.pid}/"
 
-    def start(self, mode, instance=""):
+    def start(self, mode, instance="", allow_handoff=False):
         (self.project / "d3-mode").write_text(mode)
-        self.api(self.base + "send", {"agent": "hermes", "instance": instance, "text": "check"})
+        self.api(self.base + "send", {"agent": "hermes", "instance": instance, "text": "check", "allow_handoff":allow_handoff})
 
     def pending(self, index=0):
         for _ in range(200):
@@ -150,7 +150,7 @@ class HermesApprovals(ProjectService):
         self.assertEqual(self.api(self.base + "messages")["messages"], [])
 
     def test_nickname_handoff_and_return_require_fresh_decisions(self):
-        self.start("handoff")
+        self.start("handoff", allow_handoff=True)
         runs = set()
         for hop, expected in enumerate(("hermes", "hermes:box", "hermes")):
             a = self.pending()

@@ -40,8 +40,9 @@ Use the **One agent** menu above the message box. Each project has one active re
 
 | Mode | What happens |
 | --- | --- |
-| **One agent** | Pick an agent or start with `@nickname`. Put several names in one message to give each agent its own job. Switch agents on the next message to continue in the same chat. |
+| **One agent** | Pick an agent or start with `@nickname`. Mention multiple agents to preview a one-off assignment and confirm before sending. Switch agents on the next message to continue in the same chat. |
 | **Read only** | Ask two to four built-in agents the same question. Replies stream independently. Stop one reply or refresh the page without losing the others. |
+| **Teamwork** | Choose 2 to 8 built-in agents that support read-only work. Assign jobs yourself or authorize one or more PMs to negotiate a plan. Open **Meeting log** in the same chat to review it. |
 | **Separate copies** | Give two to four built-in agents the same task. Each works from the same commit in its own Git worktree. Review each diff before merging. |
 
 You can paste screenshots, attach files, type `/` to use installed skills, or open **Preview** beside the chat.
@@ -56,13 +57,16 @@ Before you send, AgentRoom lists each agent’s job and lets you choose **Read o
 
 Agents work in order and each one gets the previous result. If one fails, returns nothing or is stopped, the remaining jobs don’t start. Your approval settings still apply. If a name doesn’t match an agent, pick one or keep it as text before sending. To send the same question to everyone, put all the names first, such as `@claude @antigravity review this plan`.
 
-### Ask Claude to delegate to Codex
+### Assign work and review meetings
 
-Sign in to both agents on the Mac that holds the project. Select **Claude** and send a request like this one.
+Select **Teamwork**. Check **PM** to authorize a manager, **Do work** to let them contribute, or both. Roles default to this task. Edit access always expires with the task, even if you remember roles. Edits affect the original project. Review each permission request the CLI sends.
 
-> Ask Codex to fix the failing checkout test and rerun it. Then review the diff and tell me whether the fix addresses the failure.
+- Without a PM, only agents with assignments work. Leave every job blank to send the goal to all workers. Members can ask questions and suggest changes. Only PMs can propose assignments.
+- PMs preserve your assignments. They may volunteer or assign authorized workers. Multiple PMs propose and vote in parallel. Conflicting assignments become alternative plans. By default you review the first plan and resolve deadlocks. Jobs run in sequence.
+- Open the meeting card to comment, pause, decide, or call another meeting during work. Revoking a PM stops the task and clears saved roles. Completed work stays in place.
+- After completion, click the card or **Meeting log** in the chat. Filter by meeting or click a count to jump to the matching event. Starting a new chat archives the log with its conversation.
 
-The chat shows Claude’s assignment, Codex’s result and Claude’s review. Automatic handoffs also support Antigravity and linked Hermes instances. Each message allows three handoffs by default, including returns for review. Change the limit in **Settings** or use **Stop handoff** to cancel the remaining steps.
+Legacy API clients must explicitly set `allow_handoff: true` on each single-agent `/send` request that permits automatic handoffs. The handoff limit in Settings applies to these requests. Set it to zero to disable them.
 
 ### Review competing changes
 

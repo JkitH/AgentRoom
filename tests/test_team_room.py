@@ -1,0 +1,352 @@
+"""Team protocol, server dispatch and room-scoped meeting journal."""
+import json
+import shutil
+import time
+import unittest
+import urllib.error
+
+from test_project_locations import ProjectService
+from test_remote_approvals import RemoteService
+from test_assign import BROWSER, sync_playwright
+if sync_playwright:
+    from playwright.sync_api import expect
+import team_room as tr
+
+
+def member(key, **roles):
+    return dict(id=key, key=key, **roles)
+
+
+def setup(*members, **options):
+    people, opts = tr.settings(dict(members=list(members), **options))
+    for k, person in people.items():
+        person["name"] = k
+    return tr.Team(tr.create("m_test", "goal", people, opts))
+
+
+def reply(team, **data):
+    item = team.t["pending"].pop(0)
+    team.complete(item, json.dumps(dict(say="idea", **data)))
+    team.advance()
+
+
+class Rules(unittest.TestCase):
+    def managers(self, **options):
+        return setup(member("claude", pm=True), member("codex", pm=True),
+                     member("gemini"), **options)
+
+    def test_same_work_requires_one_execution_and_explicit_agreement(self):
+        team = self.managers()
+        for _ in range(2):
+            reply(team, jobs=[dict(to="gemini", task="inspect")])
+        self.assertEqual(len(team.t["choices"][0]), 1)
+        reply(team, choice=1)
+        reply(team, choice=1)
+        self.assertEqual(team.t["status"], "decision")
+        action = dict(action="choose", version=team.t["version"], choice=1)
+        team.change(action)
+        with self.assertRaises(tr.Invalid):
+            team.change(action)
+        self.assertEqual(len(team.t["pending"]), 1)
+        reply(team, jobs=[dict(to="claude", task="ignored")])
+        self.assertEqual(team.t["status"], "done")
+        self.assertEqual(team.t["events"][-2]["kind"], "blocked")
+
+    def test_disagreement_escalates_without_running_either_job(self):
+        team = self.managers(review="auto", rounds=1)
+        for job in ("light", "dark"):
+            reply(team, jobs=[dict(to="gemini", task=job)])
+        reply(team, choice=1)
+        reply(team, choice=2)
+        self.assertEqual(team.t["status"], "decision")
+        self.assertFalse(team.t["pending"])
+        team.change(dict(action="choose", version=team.t["version"], choice=2))
+        self.assertEqual(team.t["pending"][0]["text"], "dark")
+
+    def test_scope_and_fixed_assignments(self):
+        team = setup(member("claude", pm=True, work=False, scope=[]),
+                     member("codex", job="owner"), member("hermes"))
+        reply(team, jobs=[dict(to=k, task="wrong") for k in team.members])
+        self.assertEqual([j["text"] for j in team.t["choices"][0]], ["owner"])
+        self.assertEqual(team.allowed("claude"), [])
+
+    def test_no_pm_no_dispatch_and_bounded_questions(self):
+        team = setup(member("claude", job="read"), member("codex"), rounds=1)
+        reply(team, ask="codex", question="format?", jobs=[dict(to="codex", task="wrong")])
+        self.assertEqual(team.t["pending"][0]["kind"], "answer")
+        reply(team, ask="claude", question="another?")
+        self.assertEqual(team.t["pending"][0]["kind"], "return")
+        reply(team)
+        self.assertEqual(team.t["status"], "done")
+        self.assertFalse(tr.packet('@Claude\n{"say":"ignored","jobs":[]}'))
+
+    def test_suggestion_opens_second_meeting_and_preserves_handoff(self):
+        team = setup(member("claude", pm=True, work=False), member("codex"), member("gemini"))
+        reply(team, jobs=[dict(to="codex", task="read")])
+        team.change(dict(action="choose", choice=1, version=team.t["version"]))
+        reply(team, suggest="check the finding")
+        self.assertEqual(team.t["meetings"], 2)
+        self.assertIn("idea", team.prompt(team.t["pending"][0]))
+        reply(team, jobs=[dict(to="gemini", task="review")])
+        self.assertEqual(team.t["pending"][0]["actor"], "gemini")
+        reply(team)
+        self.assertEqual(team.t["status"], "done")
+        self.assertEqual([e["meeting"] for e in team.t["events"] if e["kind"] == "decision"], [1, 2])
+
+    def test_invalid_and_duplicate_proposals_and_no_pm_suggestions(self):
+        team = setup(member("claude", pm=True), member("codex"), review="auto")
+        reply(team, jobs=[dict(to="codex", task="one"), dict(to="codex", task="two")])
+        self.assertEqual([j["text"] for j in team.t["pending"]], ["one"])
+        self.assertEqual([e["jobs"] for e in team.t["events"] if e["kind"] == "propose"], [team.t["pending"]])
+        plain = setup(member("claude", job="review"), member("codex"))
+        reply(plain, suggest="test more")
+        self.assertEqual(plain.t["events"][-2]["to"], "user")
+        self.assertEqual(plain.t["status"], "done")
+        self.assertFalse(tr.packet('{"say":"ok"}```'))
+        self.assertTrue(tr.packet('```json\n{"say":"ok"}\n```'))
+
+    def test_pause_during_work_and_manual_meeting(self):
+        team = setup(member("a", pm=True), member("b"), member("c"), review="auto")
+        reply(team, jobs=[dict(to="b", task="first"), dict(to="c", task="second")])
+        team.change(dict(action="pause", version=team.t["version"]))
+        reply(team)
+        self.assertEqual(team.t["status"], "paused")
+        team.change(dict(action="meet", version=team.t["version"], text="new issue"))
+        team.change(dict(action="resume", version=team.t["version"]))
+        team.advance()
+        reply(team, jobs=[])
+        self.assertEqual(team.t["status"], "decision")
+        team.change(dict(action="skip", version=team.t["version"]))
+        self.assertEqual([j["text"] for j in team.t["pending"]], ["second"])
+
+    def test_majority_and_lead_tie_break(self):
+        team = setup(*(member(a, pm=True) for a in ("a", "b", "c")), rule="majority", review="auto")
+        for a in team.members:
+            reply(team, jobs=[dict(to=a, task="own")])
+        for choice in (1, 1, 0):
+            reply(team, choice=choice)
+        self.assertEqual(len(team.t["pending"]), 3)
+        team = self.managers(rule="lead", lead="codex", rounds=1, review="auto")
+        for task in ("one", "two"):
+            reply(team, jobs=[dict(to="gemini", task=task)])
+        reply(team, choice=1)
+        reply(team, choice=2)
+        self.assertEqual(team.t["pending"][0]["text"], "two")
+
+
+class MeetingService(ProjectService):
+    def setUp(self):
+        super().setUp()
+        # The real stdio adapters get explicit proposals and votes from disposable peers.
+        source = self.cli.read_text()
+        self.cli.write_text(source.replace('delta("Claude started")', '''if "AgentRoom 團隊" in prompt and "請評估並協商" in prompt:
+        emit({"type":"result","result":json.dumps(dict(say="approved",choice=1))})
+        sys.exit(0)
+    if "AgentRoom 團隊" in prompt and "獨立提出" in prompt:
+        emit({"type":"result","result":json.dumps(dict(say="plan",jobs=[dict(to="codex",task="inspect <b>literal</b>")]))})
+        sys.exit(0)
+    delta("Claude started")'''))
+        (self.project / "release").touch()
+        self.pid = self.api("projects", dict(host="local", path=str(self.project)))["project"]["id"]
+        self.base = "projects/" + self.pid + "/"
+        self.api("agents/refresh?pid=" + self.pid, {})
+        self.request = dict(action="start", text="ANALYSIS_TEST",
+                            expected_policy_revision=self.api(self.base+"messages")["policy"]["revision"],
+                            team=dict(members=[member("claude", pm=True, work=False), member("codex")]))
+
+    def snapshot(self):
+        return self.api(self.base+"messages")
+
+    def until_idle(self):
+        for _ in range(300):
+            s = self.snapshot()
+            if not s["runs"]:
+                return s["teams"]["tasks"][-1]
+            time.sleep(.08)
+        self.fail("team still active")
+
+    def rejected(self, body):
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.api(self.base+"team", body)
+        self.assertEqual(err.exception.code, 409)
+
+    def test_review_reload_duplicate_and_reset(self):
+        self.api(self.base+"team", self.request)
+        task = self.until_idle()
+        self.assertEqual(task["status"], "decision", task["events"])
+        self.rejected(self.request)
+        self.stop_service()
+        self.start_service()
+        self.assertEqual(self.snapshot()["teams"]["tasks"][-1], task)
+        self.api("agents/refresh?pid=" + self.pid, {})
+        choose = dict(action="choose", id=task["id"], choice=1, version=task["version"])
+        self.api(self.base+"team", choose)
+        self.rejected(choose)
+        done = self.until_idle()
+        self.assertEqual(done["status"], "done", done["events"])
+        self.assertEqual(self.snapshot()["messages"][-1]["text"], "Codex started and finished")
+        self.api(self.base+"reset", {})
+        self.assertEqual(self.snapshot()["teams"]["tasks"], [])
+        self.rejected(choose)
+
+    def test_solo_blocks_an_implicit_handoff(self):
+        for i, flags in enumerate(({}, {"allow_handoff": "true"}), 1):
+            self.api(self.base+"send", dict(agent="claude", text="HANDOFF_LEGACY_TEST", **flags))
+            msg = self.wait_done(self.pid, timeout=10)
+            self.assertIn("@Hermes", msg["text"])
+            self.assertFalse((self.project / "legacy-started").exists())
+            self.assertEqual(len(self.snapshot()["messages"]), 2*i)
+
+    def test_manual_writer_and_expiry_of_project_defaults(self):
+        self.request["team"] = dict(term="project", members=[
+            member("claude", job="SSH_APPROVAL_CHAIN", write=True, approval="interactive"),
+            member("codex")])
+        self.api(self.base+"team", self.request)
+        for _ in range(200):
+            state = self.snapshot()
+            cards = [a for r in state["runs"] for a in r["approvals"] if a["status"] == "pending"]
+            if cards:
+                break
+            time.sleep(.05)
+        self.assertEqual(len(cards), 1, state)
+        card = cards[0]
+        self.assertEqual(card["agent"], "claude")
+        self.api(self.base+"runs/{run_id}/approvals/{approval_id}".format(**card), dict(decision="allow_once"))
+        task = self.until_idle()
+        self.assertEqual(task["status"], "done", task["events"])
+        self.assertEqual([e["actor"] for e in task["events"] if e["kind"] == "work"], ["claude"])
+        self.assertEqual(self.snapshot()["messages"][-1]["approvals"][0]["status"], "allowed")
+        self.api(self.base+"reset", {})
+        book = self.snapshot()["teams"]
+        self.assertFalse(book["tasks"])
+        saved = book["defaults"]["members"]["claude"]
+        self.assertNotIn("write", saved)
+        self.assertNotIn("job", saved)
+        self.api(self.base+"team", dict(action="forget"))
+        self.assertFalse(self.snapshot()["teams"]["defaults"])
+
+    def test_denied_tool_cannot_launch_the_next_worker(self):
+        self.cli.write_text(self.cli.read_text().replace(
+            'assert reply["behavior"] == ("deny" if "--resume" in sys.argv else "allow")',
+            'assert reply["behavior"] == "deny"'))
+        self.request["team"] = dict(members=[
+            member("claude", job="SSH_APPROVAL_CHAIN", write=True, approval="interactive"),
+            member("codex", job="review")])
+        self.api(self.base+"team", self.request)
+        for _ in range(200):
+            state = self.snapshot()
+            cards = [a for r in state["runs"] for a in r["approvals"] if a["status"] == "pending"]
+            if cards:
+                break
+            time.sleep(.05)
+        self.assertEqual(len(cards), 1, state)
+        self.api(self.base+"runs/{run_id}/approvals/{approval_id}".format(**cards[0]), dict(decision="deny"))
+        self.assertEqual(self.until_idle()["status"], "error")
+        msgs = self.snapshot()["messages"]
+        self.assertEqual(len(msgs), 2)
+        self.assertIn("未取得核准", msgs[-1]["error"])
+
+    def test_reject_unknown_identity_or_writer(self):
+        for key, value in (("key", "other"), ("write", True), ("pm", "yes")):
+            test = json.loads(json.dumps(self.request))
+            test["team"]["members"][0][key] = value
+            self.rejected(test)
+        self.assertFalse(self.snapshot()["messages"])
+
+    @BROWSER
+    def test_chat_journal(self):
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport=dict(width=1180, height=850))
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(self.url + "/?lang=zh-TW")
+            loc = page.locator
+            expect(loc("#pname")).to_have_text("demo", timeout=30000)
+            loc("#modeBtn").click()
+            expect(loc("#modeMenu [data-mode]")).to_have_count(4)
+            loc(".team-toggle").click()
+            expect(loc("#teamBox")).to_be_visible()
+            for row in loc(".tmember").all():
+                row.locator("[name=joined]").set_checked(row.get_attribute("data-id") in ("claude", "codex"))
+            loc(".tmember[data-id=claude] [name=pm]").check()
+            loc(".tmember[data-id=claude] [name=work]").uncheck()
+            loc("[data-action=save]").click()
+            loc("#input").fill("ANALYSIS_TEST")
+            loc("#sendBtn").click()
+            expect(loc(".tcard [data-status=decision]")).to_be_visible(timeout=20000)
+            page.reload()
+            loc(".tcard").click()
+            expect(loc(".tdecision .tjobs span")).to_have_text("inspect <b>literal</b>")
+            loc("[data-action=choose]").click()
+            expect(loc(".tcard [data-status=done]")).to_be_visible(timeout=20000)
+            page.reload()
+            loc("#journalBtn").click()
+            loc("#teamBody .tcard").click()
+            expect(loc(".tentry[data-kind=decision]")).to_have_count(1)
+            expect(loc(".tentry[data-kind=work]")).to_contain_text("Codex started and finished")
+            loc("[data-jump=work]").click()
+            expect(loc(".tentry[data-kind=work]")).to_be_focused()
+            for width in (390, 320):
+                page.set_viewport_size(dict(width=width, height=650))
+                self.assertTrue(loc("#teamBody").evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
+            page.keyboard.press("Escape")
+            expect(loc("#teamBox")).to_be_hidden()
+            page.set_viewport_size(dict(width=1180, height=850))
+            loc("#input").fill("@codex ANALYSIS_TEST @claude 整理 @未綁定")
+            loc("#modeBtn").click()
+            loc(".team-toggle").click()
+            expect(loc("[name=ignore]")).to_be_visible()
+            expect(loc(".tmember [name=pm]:checked")).to_have_count(0)
+            expect(loc(".tmember [name=job]").first).to_have_value("ANALYSIS_TEST")
+            loc("[data-action=save]").click()
+            expect(loc("#teamBox")).to_be_visible()
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_team_cannot_interleave_with_other_requests(self):
+        self.api(self.base+"team", self.request)
+        task = self.until_idle()
+        for endpoint, body in (("reset", {}), ("send", dict(agent="claude", text="another"))):
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.api(self.base+endpoint, body)
+            self.assertEqual(err.exception.code, 409)
+        self.api(self.base+"team", dict(action="stop", version=task["version"], id=task["id"]))
+        self.assertEqual(self.until_idle()["status"], "stopped")
+        self.api(self.base+"reset", {})
+        self.assertFalse(self.snapshot()["messages"])
+
+    def test_budget_pause_and_revoke(self):
+        self.request.update(text="ANALYSIS_TEST " * 500)
+        self.request["team"].update(budget=1000, term="chat")
+        self.api(self.base+"team", self.request)
+        task = self.until_idle()
+        self.assertEqual(task["status"], "paused")
+        self.api(self.base+"team", dict(id=task["id"], action="revoke", actor="claude", version=task["version"]))
+        self.assertEqual(self.until_idle()["status"], "stopped")
+        self.assertFalse(self.snapshot()["teams"]["defaults"])
+
+
+class RemoteTeam(RemoteService):
+    def test_remote_team_binds_both_reader_and_writer_permissions(self):
+        shutil.copyfile(self.cli, self.peer)
+        (self.mini / "release").touch()
+        catalog = self.api("agents?pid=" + self.pid)
+        rev = catalog["group_revision"]
+        editor = member("claude", job="SSH_APPROVAL_CHAIN", write=True, approval="ssh_interactive",
+                        revision=rev, write_revision="stale")
+        body = dict(action="start", text="ANALYSIS_TEST",
+                    expected_policy_revision=self.api(self.base+"messages")["policy"]["revision"],
+                    team=dict(members=[member("codex", job="read", revision=rev), editor]))
+        self.refused(self.base+"team", body)
+        self.assertFalse(self.api(self.base+"messages")["messages"])
+        editor["write_revision"] = catalog["agents"]["claude"]["approval"]["remote_revision"]
+        self.api(self.base+"team", body)
+        card, = self.cards()
+        self.assertEqual((card["agent"], card["remote_target"]), ("claude", self.target))
+        self.decide(card, "allow_once")
+        self.wait_done(self.pid)
+        state = self.api(self.base+"messages")
+        task = state["teams"]["tasks"][-1]
+        self.assertEqual(task["status"], "done", task["events"])
+        self.assertEqual([m["agent"] for m in state["messages"] if m.get("team_result")], ["codex", "claude"])
