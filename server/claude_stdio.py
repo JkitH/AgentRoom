@@ -151,8 +151,13 @@ def exchange(channel, acc, parse, limit, stopped, stderr_tail, raw_log):
             poller.modify(stdin, select.POLLOUT if channel.outgoing else select.POLLIN)
         events = poller.poll(100)
         if not events and proc.poll() is not None:
-            break   # descendants can inherit stdout
-        for fd, flags in events:
+            # The peer can flush a final frame and exit between the two polls.
+            # Do not wait for descendants that inherited a still-open pipe.
+            events = poller.poll(0)
+            if not events:
+                break
+        # A closed input pipe must not hide a response already on stdout.
+        for fd, flags in sorted(events, key=lambda pair: pair[0] != stdout):
             if fd == stdin:
                 if proc.stdin.closed:
                     continue
