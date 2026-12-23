@@ -4,7 +4,7 @@ import threading
 import time
 import uuid
 
-from agent_capabilities import AUTO_OPERATIONS
+from agent_capabilities import AUTO_OPERATIONS, LAUNCH_APPROVALS
 
 
 class DecisionError(ValueError):
@@ -37,12 +37,12 @@ def summary(record):
 
 class RunApprovals:
     def __init__(self, project_id, run_id, agent, agent_instance, cwd, decisions, emit, lock=None,
-                 policy_revision=None):
+                 policy=None):
         self.context = dict(project_id=project_id, run_id=run_id, agent=agent,
                             agent_instance=agent_instance, cwd=cwd)
         self.decisions = tuple(decisions)
         self.emit = emit
-        self.policy_revision = policy_revision
+        self.policy = policy  # the folder's setting while it still applies to this run: {"mode", "revision"}
         self.lock = lock or threading.RLock()
         self.records = {}
         self.waiters = {}
@@ -76,27 +76,37 @@ class RunApprovals:
             self.records[aid] = record
             future = self.waiters[aid] = Future()
             eligible = "allow_run" in choices and not require_confirmation
-            # Manual grants retain their original semantics, including delivery
-            # races. Never turn a policy decision into a grant for the whole run.
-            if (eligible and "allow_once" in choices and self.policy_revision
-                    and not self.allow_run and not self.grants_in_flight
-                    and operation_type in AUTO_OPERATIONS.get(record["agent"], ())):
-                revision = self.policy_revision()
-                if revision:
-                    record.update(decision_source="project_policy", policy_revision=revision)
-                    future.set_result("allow_once")
-                    self.emit("approval_responding", dict(summary(record), status="responding"))
-                    return aid, future
+            # Manual grants retain their original semantics, including delivery races.
             if self.allow_run and eligible:
                 future.set_result("allow_run")
             elif self.grants_in_flight and eligible:
                 # Only grants chosen before this request may cover it.
                 self.deferred[aid] = self.grants_in_flight.copy()
+            elif answer := self.policy_answer(record, choices, eligible):
+                future.set_result(answer)
             else:
                 self.emit("approval_requested", record)
                 return aid, future
             self.emit("approval_responding", dict(summary(record), status="responding"))
             return aid, future
+
+    def policy_answer(self, record, choices, eligible):
+        """The folder's setting answers this one request, or None asks the person.
+        It never says yes for the rest of the run, and never starts a writer by itself."""
+        operation = record["operation_type"]
+        policy = self.policy() if self.policy and operation not in LAUNCH_APPROVALS else None
+        if not policy:
+            return None
+        if policy["mode"] == "allow":
+            answer = next((d for d in ("allow_once", "allow_permissions") if d in choices), None)
+        elif (policy["mode"] == "auto" and eligible and "allow_once" in choices
+              and operation in AUTO_OPERATIONS.get(record["agent"], ())):
+            answer = "allow_once"
+        else:
+            answer = None
+        if answer:
+            record.update(decision_source="project_policy", policy_revision=policy["revision"], policy_mode=policy["mode"])
+        return answer
 
     def decide(self, aid, decision):
         with self.lock:

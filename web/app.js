@@ -289,6 +289,16 @@ function toolsHTML(tools, open) {
   return `<details class="tools"${open ? " open" : ""}><summary>${label}</summary>${rows}</details>`;
 }
 
+/* What it said on the way folds into one line: its newest note, with everything one tap away. */
+const plainLine = (t) => t.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+  .replace(/^\s*(#{1,6}|[-*+>]|\d+[.)])\s+/, "").replace(/[*_`~]+/g, "").trim();
+function thoughtLine(text) {
+  const lines = text.split("\n").map(plainLine).filter(Boolean);
+  return lines[lines.length - 1] || "";
+}
+const thoughtHTML = (text) => !text.trim() ? "" :
+  `<details class="thought"><summary><b>思考</b><span class="no-i18n">${esc(thoughtLine(text))}</span></summary><div class="body">${md(text)}</div></details>`;
+
 function prettyModel(id) {
   if (!id) return "";
   const m = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(id);  // claude-opus-5-5 → Opus 5.5
@@ -529,6 +539,8 @@ function skippedHTML(m, done) {
 }
 
 function agentMsgHTML(m) {
+  // What it said on the way: the start of its text, or kept apart when only its last words are the reply (Claude).
+  const end = m.thought_end > 0 ? m.thought_end : 0, said = end ? m.text.slice(0, end) : typeof m.thought === "string" ? m.thought : "";
   const meta = [m.profile ? profileName(m.profile) : "", prettyModel(m.model), hhmm(m.ts), m.ms ? dur(m.ms) : ""].filter(Boolean).join(" · ");
   return `<div class="m agent" style="--c:${color(speakerId(m))}">
     <div class="av">${portrait(speakerId(m))}</div>
@@ -537,7 +549,8 @@ function agentMsgHTML(m) {
     ${stepHTML(m.step)}
     ${toolsHTML(m.tools, false)}
     ${m.assignment ? `<details class="assignment"><summary>看它收到的交代</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
-    <div class="body">${md(m.text)}</div>
+    ${thoughtHTML(said)}
+    <div class="body">${md(m.text.slice(end).trimStart())}</div>
     ${(m.approvals || []).map((a) => approvalHTML(a)).join("")}
     ${m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
     ${m.limit_reached ? `<div class="stopped">接力到上限了（${esc(m.limit)} 次），先停下來等你。</div>` : ""}
@@ -781,7 +794,7 @@ function liveHTML(r) {
     <div class="who"><b class="no-i18n">${esc(speaker(r))}</b><span class="elapsed"></span>
     ${r.analysis ? `<button type="button" class="stop-reply" data-stop="${esc(r.run_id)}" aria-label="停止 ${esc(speaker(r))}">停止 <span class="no-i18n">${esc(speaker(r))}</span></button>` : ""}</div>
     ${stepHTML(r.step)}
-    <div class="live-tools"></div><div class="body"></div><div class="live-approvals">${(r.approvals || []).map((a) => approvalHTML(a, r)).join("")}</div>
+    <div class="live-tools"></div><div class="live-thought"></div><div class="body"></div><div class="live-approvals">${(r.approvals || []).map((a) => approvalHTML(a, r)).join("")}</div>
     </div>
   </div>`;
 }
@@ -805,9 +818,19 @@ function renderLive() {
       el.querySelector(".live-tools").innerHTML = toolsHTML(r.tools, true);
       el.toolCount = r.tools.length;
     }
-    if (el.liveText !== r.text) {
-      el.querySelector(".said > .body").innerHTML = md(r.text) + '<span class="cursor"></span>';
-      el.liveText = r.text;
+    // Words before its latest step fold into the thought line. The box below shows only its newest words.
+    const end = Math.min(r.thought_end > 0 ? r.thought_end : 0, r.text.length), key = r.text.length + ":" + end;
+    if (el.liveKey !== key) {
+      const said = r.text.slice(0, end), fold = el.querySelector(".live-thought"), open = fold.querySelector("details");
+      if (!said.trim()) fold.innerHTML = "";
+      else if (!open) fold.innerHTML = thoughtHTML(said);
+      else if (el.thoughtEnd !== end) {  // keep it open if someone is reading it
+        open.querySelector("summary span").textContent = thoughtLine(said);
+        open.querySelector(".body").innerHTML = md(said);
+      }
+      el.thoughtEnd = end;
+      el.querySelector(".said > .body").innerHTML = md(r.text.slice(end).trimStart()) + '<span class="cursor"></span>';
+      el.liveKey = key;
     }
   }
   if (nearBottom) box.scrollTop = box.scrollHeight;
@@ -1042,6 +1065,8 @@ function floatBy(el, at, end) {
 }
 
 const DIRECT = "會直接執行指令，不會先問你";
+// What this folder's companions do before they act. The same names appear beside the message box and in settings.
+const POLICY_NAMES = {manual: "一律詢問", auto: "自動", allow: "一律同意"};
 // The paired computer goes by the name the person gave it. An address only shows for a computer that is no longer paired.
 const hostLabel = (target) => (target && target !== HOST_SSH ? target : HN);
 const onPlace = (target) => `<span>${esc(at(hostLabel(target)))}</span>`;
@@ -1054,9 +1079,11 @@ function approvalNotice(info, {agent, name, detail, policy, short} = {}) {
   // The top of the chat already says so when the folder itself is on the other computer.
   if (info.target && !(short && onHost())) name = [...new Set([name, hostLabel(info.target)])].filter(Boolean).join(" · ");
   if (info.route?.profile && info.route.profile !== "default") name = [name, info.route.profile].filter(Boolean).join(" · ");
+  // This folder's own setting can be switched right here.
+  const switchable = short && policy && mode === "interactive" && !onHost();
   let label = "會先問你", why = "", note = "";
   if (mode === "interactive" || mode === "ssh_interactive") {
-    if (policy === "auto") label = "一般的事不問你";
+    if (switchable) label = POLICY_NAMES[policy] || POLICY_NAMES.manual;
     else why = short ? "有些小動作它會直接做，不會每次都問。" : "對話裡會出現卡片，按了同意才會繼續。";
     if (info.route?.scratch_id) note = "這個資料夾沒有同步過去，會在那台電腦的暫存資料夾做。";
   } else if (mode === "team") {
@@ -1078,11 +1105,11 @@ function approvalNotice(info, {agent, name, detail, policy, short} = {}) {
   if (detail) why = detail;
   // Beside the message box, a warning keeps its reason one tap away. In settings it is always in sight.
   if (warn && !short) { note ||= why; why = ""; }
-  // This folder's own setting can be switched right here.
-  const text = short && policy && mode === "interactive" && !onHost()
+  const text = switchable
     ? `<button type="button" class="ask" aria-haspopup="menu" aria-expanded="false" title="要不要先問你">${label}${DOWN_SVG}</button>` : `<strong>${label}</strong>${why ? explain(why) : ""}`;
-  return `<div class="approval-mode${mode === "team" || note || (name && info.target) ? " own-line" : ""}${policy === "auto" && mode === "interactive" ? " auto" : ""}" data-mode="${esc(mode)}">
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">${warn || mode === "legacy_handoff" ? WARN_ICON : TICK_ICON}</svg>
+  const loose = switchable && policy !== "manual" ? " " + policy : "";  // auto or allow: it may act without asking
+  return `<div class="approval-mode${mode === "team" || note || (name && info.target) ? " own-line" : ""}${loose}" data-mode="${esc(mode)}">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">${warn || mode === "legacy_handoff" || loose === " allow" ? WARN_ICON : TICK_ICON}</svg>
     <div>${name ? `<span class="no-i18n">${esc(name)}</span> · ` : ""}${text}${note ? ` <span class="why">${note}</span>` : ""}</div></div>`;
 }
 
@@ -1195,6 +1222,7 @@ $("#approvalHint").onclick = (e) => { if (e.target.closest(".ask")) policyManage
 
 /* Who does what, in order, and who may change files. Shown before anything is sent. */
 const askText = {interactive: "會先問你", ssh_interactive: "會先問你", legacy_handoff: "接手前會先問你"};
+const policyAsks = {auto: "一般的事不問你", allow: "都不會先問你"};
 const planMode = {analysis: "目前是「大家一起看」，所以先設成只看。", direct: "目前是多人模式，所以先設成只看。"};
 function renderPlan(draft) {
   const node = $("#plan");
@@ -1202,10 +1230,10 @@ function renderPlan(draft) {
   if ((draft.steps || draft.unknown?.length) && !runs.length && !hostOffline(cur)) {
     let remote = false;
     const rows = (draft.steps || []).map((s, i) => {
-      const auto = s.mode === "interactive" && chatPolicy?.mode === "auto" && !remote;
+      const own = s.mode === "interactive" && !remote ? policyAsks[chatPolicy?.mode] : "";  // this folder's setting
       remote ||= s.mode === "ssh_interactive";
       const how = s.error ? `<small class="bad">${s.error}</small>` : s.access === "read" ? ""
-        : `<small${askText[s.mode] && !auto ? "" : ' class="bad"'}>${auto ? "一般的事不問你" : askText[s.mode] || DIRECT}</small>`;
+        : `<small${askText[s.mode] && !own ? "" : ' class="bad"'}>${own || askText[s.mode] || DIRECT}</small>`;
       const access = [["read", "只看"], ["write", "可以改檔案"]].map(([k, label]) =>
         `<button type="button" data-step="${i}" data-access="${k}" aria-pressed="${s.access === k}">${label}</button>`).join("");
       return `<li style="--c:${color(s.agent)}"><span class="tiny">${portrait(s.agent)}</span>
@@ -3114,11 +3142,13 @@ function connect(id) {
       if (!r) return;
       if (ev.type === "delta") r.text += ev.text;
       else r.tools.push(ev.tool);
+      if (ev.thought_end != null) r.thought_end = ev.thought_end;
       queueLive();
     } else if (["approval_requested", "approval_responding", "approval_resolved", "approval_cancelled"].includes(ev.type)) {
       const run = runs.find(r => r.run_id === ev.run_id);
       if (!run) return;
       const a = ev.approval;
+      if (ev.thought_end != null) run.thought_end = ev.thought_end;
       const index = run.approvals.findIndex(old => old.approval_id === a.approval_id);
       if (index < 0) run.approvals.push(a);
       else run.approvals[index] = a;

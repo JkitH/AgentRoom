@@ -29,7 +29,7 @@ class PolicyDecisions(unittest.TestCase):
         ):
             with self.subTest(agent=agent, op=op):
                 box = RunApprovals("p", "r", agent, agent, "/tmp", decisions, lambda *_: None,
-                                   policy_revision=lambda: "rev")
+                                   policy=lambda: {"mode": "auto", "revision": "rev"})
                 _, answer = box.request("test", op, {}, "", require_confirmation=revised)
                 self.assertFalse(answer.done())
                 box.close()
@@ -39,7 +39,7 @@ class PolicyDecisions(unittest.TestCase):
 
         events = []
         box = RunApprovals("p", "r", "codex", "codex", "/tmp", both, lambda *e: events.append(e),
-                           policy_revision=lambda: "rev")
+                           policy=lambda: {"mode": "auto", "revision": "rev"})
         aid, answer = box.request("cmd", "bash", {"command": "private"}, "private")
         self.assertEqual(answer.result(timeout=1), "allow_once")
         self.assertEqual(events[0][0], "approval_responding")
@@ -50,6 +50,33 @@ class PolicyDecisions(unittest.TestCase):
         box.cancel(aid)
         self.assertEqual(box.snapshot()[0]["status"], "cancelled")
         self.assertFalse(box.allow_run)
+
+
+    def test_always_allow_answers_each_request_but_never_starts_a_writer(self):
+        both = ("deny", "allow_once", "allow_run")
+        allow = lambda: {"mode": "allow", "revision": "rev"}
+        for agent, op, decisions, revised, expected in (
+            ("claude", "mcp", both, False, "allow_once"), ("claude", "tool", both, False, "allow_once"),
+            ("codex", "file_change", both, True, "allow_once"), ("codex", "network", both[:2], False, "allow_once"),
+            ("codex", "permissions", ("deny", "allow_permissions"), False, "allow_permissions"),
+            ("gemini", "tool", both[:2], False, "allow_once"), ("hermes", "hermes", both[:2], False, "allow_once"),
+        ):
+            with self.subTest(agent=agent, op=op):
+                box = RunApprovals("p", "r", agent, agent, "/tmp", decisions, lambda *_: None, policy=allow)
+                _, answer = box.request("test", op, {}, "", require_confirmation=revised)
+                self.assertEqual(answer.result(timeout=1), expected)
+                receipt, = box.snapshot()
+                self.assertEqual((receipt["decision_source"], receipt["policy_mode"]), ("project_policy", "allow"))
+                self.assertFalse(box.allow_run)  # one request at a time, never the rest of the run
+        # Starting a writer, nothing to agree with, or a setting that no longer applies: the person decides.
+        for op, decisions, policy in (("worktree", ("deny", "allow_run"), allow), ("direct", ("deny", "allow_run"), allow),
+                                      ("legacy_handoff", ("deny", "allow_run"), allow), ("bash", ("deny",), allow),
+                                      ("mcp", both, lambda: None)):
+            with self.subTest(op=op):
+                box = RunApprovals("p", "r", "claude", "claude", "/tmp", both, lambda *_: None, policy=policy)
+                _, answer = box.request("test", op, {}, "", decisions=decisions, require_confirmation=op in ("worktree", "direct", "legacy_handoff"))
+                self.assertFalse(answer.done())
+                box.close()
 
 
 class ProjectPolicies(ProjectService):
@@ -242,6 +269,14 @@ class ProjectPolicies(ProjectService):
         self.assertEqual([a["decision_source"] for a in self.wait_done(self.pid)["approvals"]], ["manual"] * 2)
         self.assertFalse((self.project / "file-2").exists())
 
+    def test_claude_keeps_what_it_said_on_the_way_above_its_answer(self):
+        self.claude("thought")
+        self.api(self.base + "send", dict(agent="claude", text="check"))
+        self.decide(self.pending(), "allow_once")
+        reply = self.wait_done(self.pid)
+        self.assertEqual((reply["text"], reply["thought"]), ("答案是 42。", "先看一下資料夾。"))
+        self.assertNotIn("thought_end", reply)
+
     def test_revocation_even_after_auto_enabled_again(self):
         self.claude("wait_between")
         rev = self.policy()
@@ -289,6 +324,30 @@ class ProjectPolicies(ProjectService):
         self.assertFalse(msg.get("error"), msg)
         self.assertEqual([a["decision_source"] for a in msg["approvals"]], ["project_policy"] * 2 + ["manual"])
         self.assertEqual(msg["approvals"][1]["tool_outcome"], "failed")
+
+    def test_always_allow_needs_a_yes_and_folds_what_it_said_on_the_way(self):
+        p = self.api(self.route)
+        self.post_error(400, dict(mode="allow", expected_revision=p["revision"]))
+        self.assertEqual(self.api(self.route)["mode"], "manual")
+        rev = self.policy("allow")
+        self.assertEqual(self.api(self.route)["mode"], "allow")
+        (self.project / "d4-mode").write_text("thought")
+        self.api(self.base + "send", dict(agent="gemini", text="check", expected_policy_revision=rev))
+        msg = self.wait_done(self.pid, 15)
+        self.assertFalse(msg.get("error"), msg)
+        receipt, = msg["approvals"]
+        self.assertEqual((receipt["operation_type"], receipt["decision"], receipt["policy_mode"]), ("tool", "allow_once", "allow"))
+        self.assertEqual(msg["text"], "先看一下資料夾。\n\n再確認一次。\n\n找到了，**答案是 42**。")
+        self.assertEqual(msg["text"][:msg["thought_end"]], "先看一下資料夾。\n\n再確認一次。")
+        # "Auto" leaves this action to you. Back on "always ask", everything waits for you.
+        for mode in ("auto", "manual"):
+            with self.subTest(mode=mode):
+                rev = self.policy(mode)
+                self.api(self.base + "send", dict(agent="gemini", text="check", expected_policy_revision=rev))
+                card = self.pending()
+                self.assertEqual(card["operation_type"], "tool")
+                self.api(self.base + "stop", {})
+                self.wait_done(self.pid, 15)
 
     def test_hermes_instance_handoff_and_restricted_request(self):
         self.assertEqual(setup_hermes(self), self.pid)

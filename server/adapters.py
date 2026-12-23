@@ -59,9 +59,10 @@ def _looks_blocked(text: str) -> bool:
 class Acc:
     """Accumulates one run's results while events stream in."""
 
-    def __init__(self, emit_text, emit_tool):
+    def __init__(self, emit_text, emit_tool, mark_thought=None):
         self._emit_text = emit_text
         self._emit_tool = emit_tool
+        self._mark_thought = mark_thought  # tells the live view where the newest words start
         self.session_id = None
         self.final = None
         self.handoff_text = None  # A phase-aware adapter can restrict nickname dispatch to a terminal answer.
@@ -84,8 +85,11 @@ class Acc:
     def text_delta(self, s: str):
         if not s:
             return
-        if self.need_sep and self.text and not self.text.endswith("\n\n"):
-            s = "\n\n" + s.lstrip("\n")
+        if self.need_sep and self.text:
+            if self._mark_thought:  # a new message after a tool or an earlier message: what came before was on the way
+                self._mark_thought()
+            if not self.text.endswith("\n\n"):
+                s = "\n\n" + s.lstrip("\n")
         self.need_sep = False
         self.text += s
         self.activity = True
@@ -255,6 +259,11 @@ def gemini_parse(ev: dict, acc: Acc):
         if kind == "step_update":
             step = body.get("step_type")
             if step == "agent_response" and body.get("text_delta"):
+                # Each response step is its own message, like the progress notes before the answer.
+                index = body.get("step_index")
+                if index is not None and acc.__dict__.get("response_step", index) != index:
+                    acc.need_sep = True
+                acc.response_step = index
                 acc.text_delta(body["text_delta"])
             elif step == "tool":
                 seen = acc.__dict__.setdefault("steps", set())

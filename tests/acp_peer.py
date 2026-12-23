@@ -120,6 +120,17 @@ def run():
             update("tool_call_update", toolCallId="edit", status="failed")
             update("tool_call_update", toolCallId="other", status="completed")
         text("done")
+    elif mode == "thought":
+        # Notes on the way, an action only "always allow" answers by itself, then the reply.
+        text("先看一下資料夾。")
+        ask("look", dict(toolCallId="look", name="mcp_example", title="External action", rawInput={"a": 1}))
+        decision("look", "yes-7")
+        update("tool_call_update", toolCallId="look", status="completed")
+        text("再確認")
+        text("一次。")
+        update("tool_call", toolCallId="read", name="read_file", kind="read", title="File a.txt", status="completed")
+        text("找到了，")
+        text("**答案是 42**。")
     else:
         cmd = "echo '<img src=x onerror=window.injected=true>' 繁體檔名"
         cwd = Path.cwd() if mode in ("remote-grant", "remote-deny") else Path.cwd() / "sub"

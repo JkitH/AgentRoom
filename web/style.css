@@ -295,6 +295,17 @@ summary::-webkit-details-marker { display: none; }
 .tool span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 13px/1.7 ui-monospace, "SF Mono", Menlo, monospace; }
 .tool.err :is(b, span) { color: var(--danger); }
 .assignment .body { white-space: pre-wrap; padding: 4px 0 8px; }
+/* what it said on the way: one quiet line, the whole of it one tap away */
+.thought { margin: 0 0 6px; min-width: 0; }
+.thought > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; max-width: 100%; width: fit-content; padding: 3px 8px; margin-left: -8px; border-radius: 8px; color: var(--ink-3); font-size: 13.5px; line-height: 1.5; }
+.thought > summary:hover { background: var(--hover); color: var(--ink-2); }
+.thought > summary b { flex: none; font-weight: 500; color: var(--ink-2); }
+.thought > summary span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thought > summary::after { content: ""; flex: none; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.6px 1.6px 0; transform: rotate(-45deg); transition: transform .2s; margin: 0 2px; }
+.thought[open] > summary::after { transform: rotate(45deg) translate(-1px, -1px); }
+.thought[open] > summary span { display: none; }
+.thought > .body { margin: 2px 0 4px; padding: 2px 0 2px 12px; border-left: 2px solid var(--line); color: var(--ink-2); font-size: 13.5px; line-height: 1.65; }
+.thought > .body p { margin-bottom: 8px; }
 .err-box { color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, transparent); border-radius: 12px; padding: 10px 14px; font-size: 14px; margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .side-errors .err-box { font-size: 13px; }
 .err-help { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; white-space: normal; }
@@ -459,7 +470,7 @@ summary::-webkit-details-marker { display: none; }
 .ask { display: inline-flex; align-items: center; gap: 4px; height: 30px; margin: 0 -5px; padding: 0 5px; border-radius: 9px; color: inherit; white-space: nowrap; }
 .ask:hover, .ask[aria-expanded=true] { background: var(--hover); color: var(--ink); }
 #approvalHint .ask svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.approval-mode[data-mode].auto { color: var(--danger); }
+.approval-mode[data-mode]:is(.auto, .allow) { color: var(--danger); }
 /* a name or a note needs a line of its own */
 .box:has(#approvalHint .own-line) { flex-wrap: wrap; }
 #approvalHint:has(.own-line) { order: 1; flex: 1 0 100%; min-width: 0; padding-block: 4px; }

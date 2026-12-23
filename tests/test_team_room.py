@@ -387,7 +387,7 @@ class MeetingService(ProjectService):
             loc("#approvalHint .ask").click()
             loc('#askMenu [data-ask="auto"]').click()
             loc("#policyConfirm [value=enable]").click()
-            expect(loc("#approvalHint .ask")).to_contain_text("一般的事不問你")
+            expect(loc("#approvalHint .ask")).to_contain_text("自動")
             loc("#modeBtn").click()
             loc(".team-toggle").click()
             for row in loc(".tmember").all():
