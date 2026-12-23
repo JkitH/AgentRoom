@@ -30,6 +30,7 @@ const policyManager = (() => {
       if (chatPolicy.revision === now.revision) chatPolicy = result;
       renderComposer();
       refreshAgentPopover();
+      refreshSettingsAsk();
     }
     toast(DONE[mode]);
     return result;

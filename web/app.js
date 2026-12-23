@@ -1076,7 +1076,7 @@ function floatBy(el, at, end) {
 const DIRECT = "會直接執行指令，不會先問你";
 // What this folder's companions do before they act. The same names appear beside the message box and in settings.
 const POLICY_NAMES = {manual: "一律詢問", auto: "自動", allow: "一律同意"};
-// Behind ? where the setting shows but cannot be switched (the companion's card).
+// Behind ? where the setting shows but cannot be switched (the companion's card, and its settings).
 const POLICY_WHY = {
   manual: "要權限時會在對話裡跳出卡片，你同意了才繼續。它本來就能做的小事不會問。",
   auto: "常見的事直接做，少見的才跳出卡片問你。",
@@ -1089,8 +1089,9 @@ const hostLabel = (target) => (target && target !== HOST_SSH ? target : HN);
 const onPlace = (target) => `<span>${esc(at(hostLabel(target)))}</span>`;
 const TICK_ICON = '<path d="M5 8l2 2 4-4"/><circle cx="8" cy="8" r="6"/>';
 const WARN_ICON = '<path d="M7 2.7a1.15 1.15 0 0 1 2 0l5.3 9.2a1.15 1.15 0 0 1-1 1.7H2.7a1.15 1.15 0 0 1-1-1.7zM8 6v3m0 2v.2"/>';
-/* How this companion asks before it acts. In the message box (short) only the label shows, and the reason waits behind ? */
-function approvalNotice(info, {agent, name, detail, policy, short} = {}) {
+/* How this companion asks before it acts. In the message box (short) only the label shows, and the reason waits behind ?
+   Away from the chat (apart), the reason also says the setting belongs to the open folder. */
+function approvalNotice(info, {agent, name, detail, policy, short, apart} = {}) {
   if (!info || info.mode === "parallel") return "";
   const {mode, group} = info, warn = ["legacy_hermes", "custom_cli", "ssh", "ssh_unavailable"].includes(mode);
   // The top of the chat already says so when the folder itself is on the other computer.
@@ -1101,7 +1102,7 @@ function approvalNotice(info, {agent, name, detail, policy, short} = {}) {
   const switchable = short && ruled;
   let label = "會先問你", why = "", note = "";
   if (mode === "interactive" || mode === "ssh_interactive") {
-    if (ruled) { label = POLICY_NAMES[ruled]; if (!short) why = POLICY_WHY[ruled]; }
+    if (ruled) { label = POLICY_NAMES[ruled]; if (!short) why = (apart ? "目前資料夾的設定。" : "") + POLICY_WHY[ruled]; }
     else why = short ? "有些小動作它會直接做，不會每次都問。" : "對話裡會出現卡片，按了同意才會繼續。";
     if (info.route?.scratch_id) note = "這個資料夾沒有同步過去，會在那台電腦的暫存資料夾做。";
   } else if (mode === "team") {
@@ -1892,6 +1893,20 @@ function settingsModelBlock(a, labelPrefix, sObj, hostMode) {
   return html;
 }
 
+/* How a companion asks in the open folder, as its settings card says it. Its card in the chat says the same.
+   A Hermes routed to the other computer for this folder doesn't use the one on this Mac, so that one keeps its own words. */
+function settingsAsk(a) {
+  const st = allAgents[a] || {}, policy = policyFor(runOf(a));
+  return a === "hermes"
+    ? approvalNotice(st.local?.approval, {agent: a, name: LN, policy: st.approval?.route ? "" : policy, apart: true})
+    : approvalNotice(st.approval, {agent: a, name: onHost() ? HN : LN, policy, apart: true});
+}
+/* When the folder's setting changes, only that line in settings is redrawn, so nothing half-typed there is lost. */
+function refreshSettingsAsk() {
+  const line = $("#settingsPage").hidden ? null : document.getElementById("sp-agent-" + settingsAgent)?.querySelector(".approval-mode");
+  if (line) line.outerHTML = settingsAsk(settingsAgent);
+}
+
 function renderSettingsPage() {
   const page = $("#settingsPage");
   if (!page || page.hidden || !settingsData) return;
@@ -1941,7 +1956,7 @@ function renderSettingsPage() {
         if (!ORDER.includes("hermes") && hermesHostButton()) {
           cfgRows += `<div class="sp-subrow"><b class="no-i18n">${esc(cur.name)}</b>${hermesHostButton()}</div>`;
         }
-        cfgRows += approvalNotice(st.local?.approval, {agent: a, name: LN});
+        cfgRows += settingsAsk(a);
         if (dual) cfgRows += approvalNotice(st.approval?.route ? st.approval : st.host_approval, {agent: a, name: HN});
         const mod = st.model || st.local?.model || "由 Hermes 決定";
         if (dual && st.local.state !== "ok") {
@@ -1962,7 +1977,7 @@ function renderSettingsPage() {
             `</select></div></div>`;
         }
       } else {
-        cfgRows += approvalNotice(st.approval, {agent: a, name: onHost() ? HN : LN});
+        cfgRows += settingsAsk(a);
         cfgRows += settingsModelBlock(a, HOST_SSH && (a === "claude" || a === "codex") ? `${LN} ` : "", st, "local");
         if (HOST_SSH && (a === "claude" || a === "codex") && st.host) {
           cfgRows += settingsModelBlock(a, `${HN} `, st.host, "host");
@@ -3144,11 +3159,13 @@ function connect(id) {
       reviewCache.clear();
       msgs = ev.messages; runs = ev.runs; render();
       refreshAgentPopover();
+      refreshSettingsAsk();
     } else if (ev.type === "policy_changed") {
       chatPolicy = ev.policy;
       policyManager.sync(id, ev.policy);
       renderComposer();
       refreshAgentPopover();
+      refreshSettingsAsk();
     } else if (ev.type === "agents_changed") {
       loadAgents(false);
       if (!$("#settingsPage").hidden) customManager.refresh();

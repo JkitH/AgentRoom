@@ -234,6 +234,44 @@ class ProjectPolicyBrowser(ProjectService):
         expect(ask).to_have_text("自動", timeout=20_000)
         expect(look()).to_contain_text("自動")
 
+    def test_settings_card_shows_the_setting_in_force(self):
+        page = self.view()
+        policy = self.api(self.route)
+        self.api(self.route, dict(mode="allow", expected_revision=policy["revision"], confirmed=True))
+        expect(page.locator("#approvalHint .ask")).to_have_text("一律同意", timeout=20_000)
+        # Opened from the companion's card, settings says what the chat says, and never promises to ask.
+        card = page.locator("#agentPopover")
+        page.mouse.move(1, 1)
+        if card.is_visible():
+            page.keyboard.press("Escape")
+        expect(card).to_be_hidden()
+        page.locator('[data-a="gemini"]').hover()
+        expect(card.locator("h3")).to_have_text("Antigravity")
+        card.locator("[data-pop-settings]").click()
+        line = page.locator("#sp-agent-gemini .approval-mode")
+        expect(line).to_contain_text("一律同意")
+        expect(line).not_to_contain_text("會先問你")
+        expect(line).to_have_class(re.compile(r"\ballow\b"))
+        expect(line.locator(".explain")).to_have_attribute("aria-label", "目前資料夾的設定。要權限時都直接同意，不會跳出卡片。")
+        # Changed in another tab while settings is open: only that line follows, so a half-typed field stays.
+        page.locator("#spExtraHosts").evaluate("(e) => { e.value = 'still typing'; }")
+        policy = self.api(self.route)
+        self.api(self.route, dict(mode="auto", expected_revision=policy["revision"], confirmed=True))
+        expect(line).to_contain_text("自動", timeout=15_000)
+        expect(page.locator("#spExtraHosts")).to_have_value("still typing")
+        # Changed in settings itself, then back to the companion.
+        page.locator('[data-sp-jump="sp-policy"]').click()
+        page.locator('#sp-policy input[value="manual"]').click()
+        expect(page.locator('#sp-policy input[value="manual"]')).to_be_checked(timeout=20_000)
+        page.locator('[data-sp-jump="sp-agents"]').click()
+        expect(line).to_contain_text("一律詢問")
+        expect(line).not_to_have_class(re.compile(r"\b(auto|allow)\b"))
+        page.reload()
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        page.locator("#settingsBtn").click()
+        page.locator('.cast [data-cast="gemini"]').click()
+        expect(line).to_contain_text("一律詢問", timeout=20_000)
+
     def test_replayed_guide_keeps_first_message_when_policy_changes(self):
         page = self.view()
         page.locator("#settingsBtn").click()

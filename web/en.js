@@ -1060,6 +1060,7 @@ const englishUI = (() => {
     [/^(.+) 不支援「(大家一起看|各做一版|直接改檔)」。$/, (_, agent, mode) => agent + " doesn’t support “" + label(mode) + "”."],
     [/^(.+) 在這個資料夾所在的電腦上尚未就緒。(.*)$/, (_, agent, hint) => (agent + " isn’t ready on the Mac that has this folder. " + message(hint)).trim()],
     [/^(.+) 已在設定中關閉，請先到設定開啟。$/, "$1 is turned off. Enable it in Settings first."],
+    [/^目前資料夾的設定。(.+)$/, (_, why) => "The open folder’s setting. " + message(why)],
   ];
 
   function message(key) {
