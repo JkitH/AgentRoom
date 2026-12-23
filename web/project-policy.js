@@ -6,9 +6,9 @@ const policyManager = (() => {
   const dialog = document.getElementById("policyConfirm"), menu = document.getElementById("askMenu");
   // From the most careful to the least. The names match the switch beside the message box.
   const CHOICES = [
-    ["manual", "一律詢問", "動手前，都先跳出卡片問你。"],
+    ["manual", "一律詢問", "夥伴要權限時，每次都先問你。"],
     ["auto", "自動", "一般的事直接做，少見的才問你。"],
-    ["allow", "一律同意", "全部直接做，不會再問你。"],
+    ["allow", "一律同意", "夥伴要權限時，都直接同意。"],
   ];
   // Asking less needs one more yes: [title, what can happen, the button that agrees]
   const CONFIRM = {
@@ -29,6 +29,7 @@ const policyManager = (() => {
       if (draftApproval?.revision === now.revision) draftApproval.revision = result.revision;
       if (chatPolicy.revision === now.revision) chatPolicy = result;
       renderComposer();
+      refreshAgentPopover();
     }
     toast(DONE[mode]);
     return result;

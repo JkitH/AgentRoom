@@ -131,6 +131,13 @@ def run():
         update("tool_call", toolCallId="read", name="read_file", kind="read", title="File a.txt", status="completed")
         text("找到了，")
         text("**答案是 42**。")
+    elif mode == "emoji":
+        # Emoji take two places in the page's strings and one in the service's: nothing may slip across the fold.
+        text("🔎 Checking sample. 🙂👍")
+        ask("look", dict(toolCallId="look", name="mcp_example", title="External action", rawInput={"a": 1}))
+        decision("look", "yes-7")
+        update("tool_call_update", toolCallId="look", status="completed")
+        text("AR37-456a3b ✅")
     else:
         cmd = "echo '<img src=x onerror=window.injected=true>' 繁體檔名"
         cwd = Path.cwd() if mode in ("remote-grant", "remote-deny") else Path.cwd() / "sub"

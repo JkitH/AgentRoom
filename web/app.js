@@ -298,6 +298,15 @@ function thoughtLine(text) {
 }
 const thoughtHTML = (text) => !text.trim() ? "" :
   `<details class="thought"><summary><b>思考</b><span class="no-i18n">${esc(thoughtLine(text))}</span></summary><div class="body">${md(text)}</div></details>`;
+/* Where the first n characters of text end. The server counts an emoji as one character; here it takes two. */
+function charsEnd(text, n) {
+  let end = 0;
+  for (const ch of text) {
+    if (n-- <= 0) break;
+    end += ch.length;
+  }
+  return end;
+}
 
 function prettyModel(id) {
   if (!id) return "";
@@ -540,7 +549,7 @@ function skippedHTML(m, done) {
 
 function agentMsgHTML(m) {
   // What it said on the way: the start of its text, or kept apart when only its last words are the reply (Claude).
-  const end = m.thought_end > 0 ? m.thought_end : 0, said = end ? m.text.slice(0, end) : typeof m.thought === "string" ? m.thought : "";
+  const end = m.thought_end > 0 ? charsEnd(m.text, m.thought_end) : 0, said = end ? m.text.slice(0, end) : typeof m.thought === "string" ? m.thought : "";
   const meta = [m.profile ? profileName(m.profile) : "", prettyModel(m.model), hhmm(m.ts), m.ms ? dur(m.ms) : ""].filter(Boolean).join(" · ");
   return `<div class="m agent" style="--c:${color(speakerId(m))}">
     <div class="av">${portrait(speakerId(m))}</div>
@@ -819,7 +828,7 @@ function renderLive() {
       el.toolCount = r.tools.length;
     }
     // Words before its latest step fold into the thought line. The box below shows only its newest words.
-    const end = Math.min(r.thought_end > 0 ? r.thought_end : 0, r.text.length), key = r.text.length + ":" + end;
+    const end = r.thought_end > 0 ? charsEnd(r.text, r.thought_end) : 0, key = r.text.length + ":" + end;
     if (el.liveKey !== key) {
       const said = r.text.slice(0, end), fold = el.querySelector(".live-thought"), open = fold.querySelector("details");
       if (!said.trim()) fold.innerHTML = "";
@@ -1067,6 +1076,14 @@ function floatBy(el, at, end) {
 const DIRECT = "會直接執行指令，不會先問你";
 // What this folder's companions do before they act. The same names appear beside the message box and in settings.
 const POLICY_NAMES = {manual: "一律詢問", auto: "自動", allow: "一律同意"};
+// Behind ? where the setting shows but cannot be switched (the companion's card).
+const POLICY_WHY = {
+  manual: "要權限時會在對話裡跳出卡片，你同意了才繼續。它本來就能做的小事不會問。",
+  auto: "常見的事直接做，少見的才跳出卡片問你。",
+  allow: "要權限時都直接同意，不會跳出卡片。",
+};
+/* The folder's setting as a run feels it: a run keeps the setting it started with, and asks again once that changes. */
+const policyFor = (run) => !cur || !chatPolicy ? "" : run && run.auto_revision !== chatPolicy.revision ? "manual" : chatPolicy.mode || "manual";
 // The paired computer goes by the name the person gave it. An address only shows for a computer that is no longer paired.
 const hostLabel = (target) => (target && target !== HOST_SSH ? target : HN);
 const onPlace = (target) => `<span>${esc(at(hostLabel(target)))}</span>`;
@@ -1079,11 +1096,12 @@ function approvalNotice(info, {agent, name, detail, policy, short} = {}) {
   // The top of the chat already says so when the folder itself is on the other computer.
   if (info.target && !(short && onHost())) name = [...new Set([name, hostLabel(info.target)])].filter(Boolean).join(" · ");
   if (info.route?.profile && info.route.profile !== "default") name = [name, info.route.profile].filter(Boolean).join(" · ");
-  // This folder's own setting can be switched right here.
-  const switchable = short && policy && mode === "interactive" && !onHost();
+  // This folder's own setting decides for a companion whose cards show in this chat. Beside the message box it can be switched.
+  const ruled = policy && mode === "interactive" && !onHost() ? (POLICY_NAMES[policy] ? policy : "manual") : "";
+  const switchable = short && ruled;
   let label = "會先問你", why = "", note = "";
   if (mode === "interactive" || mode === "ssh_interactive") {
-    if (switchable) label = POLICY_NAMES[policy] || POLICY_NAMES.manual;
+    if (ruled) { label = POLICY_NAMES[ruled]; if (!short) why = POLICY_WHY[ruled]; }
     else why = short ? "有些小動作它會直接做，不會每次都問。" : "對話裡會出現卡片，按了同意才會繼續。";
     if (info.route?.scratch_id) note = "這個資料夾沒有同步過去，會在那台電腦的暫存資料夾做。";
   } else if (mode === "team") {
@@ -1107,7 +1125,7 @@ function approvalNotice(info, {agent, name, detail, policy, short} = {}) {
   if (warn && !short) { note ||= why; why = ""; }
   const text = switchable
     ? `<button type="button" class="ask" aria-haspopup="menu" aria-expanded="false" title="要不要先問你">${label}${DOWN_SVG}</button>` : `<strong>${label}</strong>${why ? explain(why) : ""}`;
-  const loose = switchable && policy !== "manual" ? " " + policy : "";  // auto or allow: it may act without asking
+  const loose = ruled && ruled !== "manual" ? " " + ruled : "";  // auto or allow: it may act without asking
   return `<div class="approval-mode${mode === "team" || note || (name && info.target) ? " own-line" : ""}${loose}" data-mode="${esc(mode)}">
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">${warn || mode === "legacy_handoff" || loose === " allow" ? WARN_ICON : TICK_ICON}</svg>
     <div>${name ? `<span class="no-i18n">${esc(name)}</span> · ` : ""}${text}${note ? ` <span class="why">${note}</span>` : ""}</div></div>`;
@@ -1201,8 +1219,7 @@ function renderApprovalHint(draft, running) {
         html = approvalNotice({mode: draft.mode}, {short: true});
       }
     } else if (!running?.analysis && (running || ORDER.includes(agent))) {
-      const policy = running && running.auto_revision !== chatPolicy?.revision ? "manual" : chatPolicy?.mode;
-      html = approvalNotice(info, {agent, name, policy: policy || "manual", short: true});
+      html = approvalNotice(info, {agent, name, policy: policyFor(running), short: true});
     }
     if (!running && changedRecipient(target)) html += '<div class="approval-mode changed">' + recipientChanged + '</div>';
     else if (!running && draftApproval && draftApproval.revision !== chatPolicy?.revision) {
@@ -1666,7 +1683,7 @@ function renderAgentPopoverContent(a) {
     if (s.efforts?.length) body += pickList("data-pop-effort", reasoningOptions(s, "effort"), reasoningOption(s, "effort"), "想多深");
     if (s.supports_ultracode) body += pickList("data-pop-ultra", ultraOptions, reasoningOption(s, "ultracode"), "Ultracode");
   }
-  if (ok) body += approvalNotice(s.approval, {agent: a});
+  if (ok) body += approvalNotice(s.approval, {agent: a, policy: policyFor(run)});
   if ((s.approval?.mode === "ssh_unavailable" || why?.includes("重新連線")) && HOST_SSH && (onHost() || cur?.hermes_ssh_target === HOST_SSH)) {
     body += '<button type="button" class="btn soft sm" data-pop-pair>重新連線</button>';
   }
@@ -1728,13 +1745,16 @@ function renderAgentStatus() {
   el.querySelector(".side-errors").innerHTML = customAgentErrors.map(error => `<div class="err-box">${esc(error)}</div>`).join("");
   renderCrew();
   Setup.draw();
+  refreshAgentPopover();
+}
 
-  if (popState.agent) {
-    if (!AG[popState.agent] || !popState.at?.isConnected) closeAgentPopover();
-    else if (!$("#agentPopover").contains(document.activeElement)) {
-      renderAgentPopoverContent(popState.agent);
-      floatBy($("#agentPopover"), popState.at);
-    }
+/* An open companion card follows what it describes, unless someone is using it. */
+function refreshAgentPopover() {
+  if (!popState.agent) return;
+  if (!AG[popState.agent] || !popState.at?.isConnected) closeAgentPopover();
+  else if (!$("#agentPopover").contains(document.activeElement)) {
+    renderAgentPopoverContent(popState.agent);
+    floatBy($("#agentPopover"), popState.at);
   }
 }
 
@@ -3123,10 +3143,12 @@ function connect(id) {
       policyManager.sync(id, ev.policy);
       reviewCache.clear();
       msgs = ev.messages; runs = ev.runs; render();
+      refreshAgentPopover();
     } else if (ev.type === "policy_changed") {
       chatPolicy = ev.policy;
       policyManager.sync(id, ev.policy);
       renderComposer();
+      refreshAgentPopover();
     } else if (ev.type === "agents_changed") {
       loadAgents(false);
       if (!$("#settingsPage").hidden) customManager.refresh();

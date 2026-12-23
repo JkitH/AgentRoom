@@ -163,14 +163,76 @@ class ProjectPolicyBrowser(ProjectService):
         cli.chmod(0o700)
         self.cfg["agents"]["claude"]["bin"] = str(cli)
         self.configure()
-        (self.project / "scenario").write_text("thought")
         page = self.view()
-        self.api(self.base + "send", dict(agent="claude", text="check"))
+        # Its reply stays whole, even when it starts with the same word as the note before it.
+        replies = (("thought", "答案是 42。", "先看一下資料夾。"), ("status", "Status: AR37 written.", "Status"))
+        for scenario, text, note in replies:
+            with self.subTest(scenario):
+                (self.project / "file-1").unlink(missing_ok=True)  # the stand-in CLI creates it on every run
+                (self.project / "scenario").write_text(scenario)
+                self.api(self.base + "send", dict(agent="claude", text="check"))
+                card = self.pending_card()
+                self.api(self.base + f'runs/{card["run_id"]}/approvals/{card["approval_id"]}', {"decision": "allow_once"})
+                expect(page.locator(".m.live")).to_have_count(0, timeout=15_000)
+                reply = page.locator(".m.agent").last
+                expect(reply.locator(".said > .body")).to_have_text(text, timeout=15_000)
+                expect(reply.locator(".thought > summary")).to_have_text(re.compile(rf"^思考\s*{note}$"))
+        page.reload()
+        reply = page.locator(".m.agent").last
+        expect(reply.locator(".said > .body")).to_have_text("Status: AR37 written.", timeout=30_000)
+        expect(reply.locator(".thought > summary")).to_have_text(re.compile(r"^思考\s*Status$"))
+
+    def test_emoji_stay_whole_on_both_sides_of_the_fold(self):
+        (self.project / "d4-mode").write_text("emoji")
+        page = self.view()
+        page.locator('[data-a="gemini"]').click()
+        self.api(self.base + "send", dict(agent="gemini", text="check", expected_policy_revision=self.api(self.route)["revision"]))
+        note = re.compile(r"^思考\s*🔎 Checking sample\. 🙂👍$")
+        live = page.locator(".m.live")
+        expect(live.locator(".thought > summary")).to_have_text(note, timeout=15_000)
+        expect(live.locator(".said > .body")).to_have_text("")  # nothing of the note slips below it while it waits
         card = self.pending_card()
         self.api(self.base + f'runs/{card["run_id"]}/approvals/{card["approval_id"]}', {"decision": "allow_once"})
-        reply = page.locator(".m.agent").last
-        expect(reply.locator(".said > .body")).to_have_text("答案是 42。", timeout=15_000)
-        expect(reply.locator(".thought > summary")).to_have_text(re.compile(r"^思考\s*先看一下資料夾。$"))
+        for view in ("done", "reloaded"):
+            with self.subTest(view):
+                if view == "reloaded":
+                    page.reload()
+                reply = page.locator(".m.agent").last
+                expect(reply.locator(".said > .body")).to_have_text("AR37-456a3b ✅", timeout=30_000)
+                expect(reply.locator(".thought > summary")).to_have_text(note)
+
+    def test_companion_card_shows_the_setting_in_force(self):
+        page = self.view()
+        pill, card = page.locator('[data-a="gemini"]'), page.locator("#agentPopover")
+
+        def look():
+            page.mouse.move(1, 1)
+            if card.is_visible():
+                page.keyboard.press("Escape")
+            expect(card).to_be_hidden()
+            pill.hover()  # resting on a companion opens its card
+            expect(card).to_be_visible()
+            return card.locator(".approval-mode")
+
+        expect(look()).to_contain_text("一律詢問")
+        # Switched beside the message box: the card says the same, and never promises to ask.
+        ask = page.locator("#approvalHint .ask")
+        ask.click()
+        page.locator('#askMenu [data-ask="allow"]').click()
+        page.locator("#policyConfirm [value=enable]").click()
+        expect(ask).to_have_text("一律同意", timeout=20_000)
+        mode = look()
+        expect(mode).to_contain_text("一律同意")
+        expect(mode).not_to_contain_text("會先問你")
+        expect(card.locator(".approval-mode.allow")).to_be_visible()
+        # Changed in another tab while the card is open: it follows.
+        policy = self.api(self.route)
+        self.api(self.route, dict(mode="auto", expected_revision=policy["revision"], confirmed=True))
+        expect(mode).to_contain_text("自動", timeout=15_000)
+        page.reload()
+        expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+        expect(ask).to_have_text("自動", timeout=20_000)
+        expect(look()).to_contain_text("自動")
 
     def test_replayed_guide_keeps_first_message_when_policy_changes(self):
         page = self.view()

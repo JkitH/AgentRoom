@@ -1484,12 +1484,47 @@ POLICY_CHANGED = "「要不要先問你」剛剛改過，看一下旁邊的提�
 POLICY_MODES = ("manual", "auto", "allow")
 
 
+def squash(text):
+    """Only the words: some final texts space the messages differently from the stream."""
+    return "".join((text or "").split())
+
+
 def thought_end(text, thought):
-    """Where the reply itself starts in text, after what it said on the way. 0 when it is all reply."""
-    thought, body = (thought or "").strip(), (text or "").lstrip()
-    if not thought or not body.startswith(thought) or not body[len(thought):].strip():
+    """Where the reply starts in text, right after the words of thought. 0 when no reply is left after them.
+
+    Counts characters the way Python does, one per code point; the page converts before it cuts."""
+    words, i = squash(thought), 0
+    if not words:
         return 0
-    return len(text) - len(body) + len(thought)
+    for n, ch in enumerate(text or ""):
+        if ch.isspace():
+            continue
+        if ch != words[i]:
+            return 0
+        i += 1
+        if i == len(words):
+            return n + 1 if text[n + 1:].strip() else 0
+    return 0
+
+
+def fold_thought(text, thought, said, whole=None):
+    """What a finished reply keeps of the words it said on the way. said is everything it streamed.
+
+    whole says whether the final text repeats all of that or holds only its last words (Claude), when the
+    adapter knows. A whole text starts with the thought: {"thought_end": n}. A reply alone stays whole, even
+    when it begins with the same words, and the thought is kept apart: {"thought": words}. Otherwise a text
+    that repeats the stream counts as whole, and one that repeats the thought anywhere is left as it is."""
+    thought = (thought or "").strip()
+    if not thought:
+        return {}
+    if whole is None and squash(text).startswith(squash(said)):
+        whole = True
+    if whole:
+        end = thought_end(text, thought)
+        return {"thought_end": end} if end else {}
+    if whole is None and squash(thought) in squash(text):
+        return {}
+    return {"thought": thought} if squash(text) != squash(thought) else {}
 
 
 def policy_local(project):
@@ -2537,19 +2572,18 @@ class Turn:
             acc.error = HOST_LOGIN[self.agent].format(host=HN())
             STATUS.setdefault(self.agent, {})["host"] = {"state": "login"}
         text = acc.final if acc.final is not None else acc.text
-        thought = self.live_text[:self.live_thought_end]  # folds only where the reply still starts with it
+        whole = acc.whole if acc.final is not None else None
+        said = self.live_text
+        thought = said[:self.live_thought_end]
         if self.team_item and acc.handoff_text is not None:
-            text = acc.handoff_text
+            text, whole = acc.handoff_text, False  # its terminal answer only
         if self.stopped and not text:
-            text = self.live_text
-        if self.remote and not self.host and text:
-            text, thought = to_local(text, cfg), to_local(thought, cfg)
+            text, whole = said, True
+        if self.remote and not self.host:
+            text, thought, said = (to_local(s, cfg) if s else s for s in (text, thought, said))
         msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": self.agent,
                "text": text if self.custom else (text or "").strip(), "tools": self.tools, "ms": now_ms() - self.started}
-        if end := thought_end(msg["text"], thought):
-            msg["thought_end"] = end
-        elif (thought := thought.strip()) and thought not in msg["text"]:
-            msg["thought"] = thought  # Claude keeps only its last words: what it said on the way folds above them
+        msg.update(fold_thought(msg["text"], thought, said, whole))
         chosen = self.configured.get("model", "") if self.agent == "hermes" else cfg["agents"].get(self.agent, {}).get("model") or ""
         if self.agent == "gemini" and self.parallel and self.proc and not acc.model and not self.host:
             acc.model = gemini_model_from_log(self.started / 1000)

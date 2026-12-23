@@ -270,12 +270,17 @@ class ProjectPolicies(ProjectService):
         self.assertFalse((self.project / "file-2").exists())
 
     def test_claude_keeps_what_it_said_on_the_way_above_its_answer(self):
-        self.claude("thought")
-        self.api(self.base + "send", dict(agent="claude", text="check"))
-        self.decide(self.pending(), "allow_once")
-        reply = self.wait_done(self.pid)
-        self.assertEqual((reply["text"], reply["thought"]), ("答案是 42。", "先看一下資料夾。"))
-        self.assertNotIn("thought_end", reply)
+        # Its reply stays whole, even when it starts with the same word as the note before it.
+        for scenario, text, thought in (("thought", "答案是 42。", "先看一下資料夾。"),
+                                        ("status", "Status: AR37 written.", "Status")):
+            with self.subTest(scenario):
+                (self.project / "file-1").unlink(missing_ok=True)  # the stand-in CLI creates it on every run
+                self.claude(scenario)
+                self.api(self.base + "send", dict(agent="claude", text="check"))
+                self.decide(self.pending(), "allow_once")
+                reply = self.wait_done(self.pid)
+                self.assertEqual((reply["text"], reply["thought"]), (text, thought))
+                self.assertNotIn("thought_end", reply)
 
     def test_revocation_even_after_auto_enabled_again(self):
         self.claude("wait_between")

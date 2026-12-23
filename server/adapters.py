@@ -65,6 +65,7 @@ class Acc:
         self._mark_thought = mark_thought  # tells the live view where the newest words start
         self.session_id = None
         self.final = None
+        self.whole = None   # final repeats everything it said (True) or holds only its last words (False), when known
         self.handoff_text = None  # A phase-aware adapter can restrict nickname dispatch to a terminal answer.
         self.completed = False
         self.handoff_requests = {}
@@ -88,8 +89,9 @@ class Acc:
         if self.need_sep and self.text:
             if self._mark_thought:  # a new message after a tool or an earlier message: what came before was on the way
                 self._mark_thought()
-            if not self.text.endswith("\n\n"):
-                s = "\n\n" + s.lstrip("\n")
+            ends = len(self.text) - len(self.text.rstrip("\n"))
+            if ends < 2:  # one blank line between messages, counting the line break it already ended with
+                s = "\n" * (2 - ends) + s.lstrip("\n")
         self.need_sep = False
         self.text += s
         self.activity = True
@@ -166,7 +168,7 @@ def claude_parse(ev: dict, acc: Acc):
             if res and "Not logged in" in res:
                 acc.error = "Claude 還沒登入：請在終端機執行 claude，輸入 /login 用訂閱帳號登入。"
         else:
-            acc.final = res or ""
+            acc.final, acc.whole = res or "", False  # the result is its last message only
             acc.completed = True
 
 
@@ -292,10 +294,11 @@ def gemini_parse(ev: dict, acc: Acc):
                 err = body.get("error")
                 acc.error = (err.get("message") if isinstance(err, dict) else err) or resp or f"Antigravity 結束狀態 {status}"
                 if resp:
-                    acc.final = resp
+                    acc.final, acc.whole = resp, True
             else:
                 acc.completed = True
-                acc.final = resp if resp is not None else acc.final
+                if resp is not None:  # every response step again, one line apart
+                    acc.final, acc.whole = resp, True
         elif kind == "error":
             acc.error = body.get("message") or json.dumps(body, ensure_ascii=False)[:400]
         return
