@@ -134,7 +134,7 @@ class CustomManagementBrowser(ProjectService):
         text = page.locator("#input")
         expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
         page.locator('[data-a="claude"]').click()
-        expect(hint.locator("strong, .ask")).to_have_text("会先问你")
+        expect(hint.locator("strong, .ask")).to_have_text("一律询问")
         text.fill("@阿紫 check")
         expect(hint).to_contain_text("不会先问你")
         expect(hint).to_contain_text("阿紫")
@@ -152,7 +152,7 @@ class CustomManagementBrowser(ProjectService):
         page.locator('[data-a="hermes"]').click()
         expect(hint).to_contain_text("不会先问你")
         page.locator('[data-a="codex"]').click()
-        expect(hint.locator("strong, .ask")).to_have_text("会先问你")
+        expect(hint.locator("strong, .ask")).to_have_text("一律询问")
 
     def test_approval_change_preserves_draft_before_legacy_execution(self):
         pid = setup_hermes(self)
@@ -161,7 +161,7 @@ class CustomManagementBrowser(ProjectService):
         expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
         page.locator('[data-a="hermes"]').click()
         hint = page.locator("#approvalHint")
-        expect(hint.locator("strong, .ask")).to_have_text("會先問你")
+        expect(hint.locator("strong, .ask")).to_have_text("一律詢問")
         draft = page.locator("#input")
         draft.fill("HERMES_ENV_TEST")
         # The local gateway disappears before the client refreshes its catalog.
@@ -174,7 +174,7 @@ class CustomManagementBrowser(ProjectService):
         expect(draft).to_have_value("HERMES_ENV_TEST")
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
         draft.fill("@小紫 check")
-        expect(hint.locator("strong, .ask")).to_have_text("會先問你")
+        expect(hint.locator("strong, .ask")).to_have_text("一律詢問")
         draft.fill("HERMES_ENV_TEST")
         expect(hint).to_contain_text("不會先問你")
         with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
@@ -194,7 +194,7 @@ class CustomManagementBrowser(ProjectService):
         hint, draft = page.locator("#approvalHint"), page.locator("#input")
         expect(hint).to_contain_text("不會先問你")
         draft.fill("@小紫 HERMES_ENV_TEST")
-        expect(hint.locator("strong, .ask")).to_have_text("會先問你")
+        expect(hint.locator("strong, .ask")).to_have_text("一律詢問")
         self.api("agents/hermes/nickname", {"key": "instance:box", "nickname": "小藍"})
         page.evaluate('window.dispatchEvent(new Event("focus"))')
         expect(hint).to_contain_text("收件的夥伴變了", timeout=20_000)
@@ -207,7 +207,7 @@ class CustomManagementBrowser(ProjectService):
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
         (self.project / "d3-mode").write_text("restricted")
         draft.fill("@小藍 HERMES_ENV_TEST")
-        expect(hint.locator("strong, .ask")).to_have_text("會先問你")
+        expect(hint.locator("strong, .ask")).to_have_text("一律詢問")
         with page.expect_response(f"{self.url}/api/projects/{pid}/send") as sent:
             draft.press("Enter")
         self.assertEqual(sent.value.status, 200)
@@ -347,7 +347,7 @@ class CustomManagementBrowser(ProjectService):
         expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
         page.locator('[data-a="hermes"]').click()
         hint, draft = page.locator("#approvalHint"), page.locator("#input")
-        expect(hint.locator("strong, .ask")).to_have_text("會先問你")
+        expect(hint.locator("strong, .ask")).to_have_text("一律詢問")
         draft.fill("HERMES_ENV_TEST")
         del self.cfg["agents"]["hermes"]["native_gateway"]
         self.configure()

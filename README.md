@@ -82,11 +82,11 @@ The DMG uses its own Git for local reviews. For source installations or SSH proj
 
 ## Permissions
 
-Each folder starts with **Ask me first**. The current setting is shown beside the send button. In a single-agent chat, a card appears when the CLI asks for permission. Its own rules may already allow an operation. Review the command or proposed changes, then choose **Allow once** or **Deny**. Where offered, **Allow this run** expires when that run ends. Handoffs and reviews start with fresh permissions.
+Each folder starts with **Always ask**. The current setting is shown beside the send button. In a single-agent chat, a card appears when the CLI asks for permission. Its own rules may already allow an operation. Review the command or proposed changes, then choose **Allow once** or **Deny**. Where offered, **Allow this run** expires when that run ends. Handoffs and reviews start with fresh permissions.
 
-For a trusted local folder, click **Asks first** beside the send button, or open **Settings → Ask you first?**, then choose **Don’t ask about everyday things** and confirm. It applies from the next message, and the chat records what was done. Extra permissions, Claude MCP tools, and separate copies still ask. Teamwork continues to show each permission request. Folders on another computer can’t use this setting.
+For a trusted local folder, click **Always ask** beside the send button, or open **Settings → Ask you first?**, then choose **Auto** or **Always allow** and confirm. It applies from the next message, and the chat records what was done. With **Auto**, less common actions such as extra permissions and Claude MCP tools still ask. **Always allow** lets every request go ahead. Both still ask before agents make separate copies, and Teamwork continues to show each permission request. Folders on another computer can’t use this setting.
 
-**Commands can modify or delete files outside the project.** The setting survives restarts. Switch back to **Ask me first** at any time. Stop the current run if necessary. A decision already delivered cannot be recalled.
+**Commands can modify or delete files outside the project.** The setting survives restarts. Switch back to **Always ask** at any time. Stop the current run if necessary. A decision already delivered cannot be recalled.
 
 <details>
 <summary>Agent settings and which local operations qualify for auto-approval</summary>

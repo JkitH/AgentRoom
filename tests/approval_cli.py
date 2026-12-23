@@ -65,6 +65,11 @@ if __name__ == "__main__":
         time.sleep(20)
     if mode == "outcomes":
         emit({"type": "assistant", "message": {"content": [{"type": "text", "text": '{"type":"delivered"}'}]}})
+    # A note before it acts, then its reply. "status" replies with the same first word as its note.
+    note, reply = {"thought": ("先看一下資料夾。", "答案是 42。"), "status": ("Status", "Status: AR37 written.")}.get(mode, ("", "finished"))
+    if note:
+        emit({"type": "assistant", "message": {"content": [{"type": "text", "text": note}]}})
+        emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tool-1", "name": "Write", "input": {}}]}})
     inputs = {"1": request(1)}
     if mode in ("partial_reply", "slow_grant"):
         assert os.read(0, 1) == b"{"
@@ -103,5 +108,8 @@ if __name__ == "__main__":
         emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tool-1", "is_error": False}]}})
         complete({"2": request(2)})
         emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tool-2", "is_error": True}]}})
-    emit({"type": "result", "result": "finished", "session_id": "fixture"})
+    if note:
+        emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tool-1", "is_error": False}]}})
+        emit({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}})
+    emit({"type": "result", "result": reply, "session_id": "fixture"})
     assert sys.stdin.readline() == ""

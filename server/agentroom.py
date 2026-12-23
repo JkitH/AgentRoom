@@ -1480,6 +1480,51 @@ def find_project(pid: str):
 
 
 POLICY_CHANGED = "「要不要先問你」剛剛改過，看一下旁邊的提示再送出。"
+# manual: ask about everything. auto: everyday actions go ahead. allow: everything a companion asks goes ahead.
+POLICY_MODES = ("manual", "auto", "allow")
+
+
+def squash(text):
+    """Only the words: some final texts space the messages differently from the stream."""
+    return "".join((text or "").split())
+
+
+def thought_end(text, thought):
+    """Where the reply starts in text, right after the words of thought. 0 when no reply is left after them.
+
+    Counts characters the way Python does, one per code point; the page converts before it cuts."""
+    words, i = squash(thought), 0
+    if not words:
+        return 0
+    for n, ch in enumerate(text or ""):
+        if ch.isspace():
+            continue
+        if ch != words[i]:
+            return 0
+        i += 1
+        if i == len(words):
+            return n + 1 if text[n + 1:].strip() else 0
+    return 0
+
+
+def fold_thought(text, thought, said, whole=None):
+    """What a finished reply keeps of the words it said on the way. said is everything it streamed.
+
+    whole says whether the final text repeats all of that or holds only its last words (Claude), when the
+    adapter knows. A whole text starts with the thought: {"thought_end": n}. A reply alone stays whole, even
+    when it begins with the same words, and the thought is kept apart: {"thought": words}. Otherwise a text
+    that repeats the stream counts as whole, and one that repeats the thought anywhere is left as it is."""
+    thought = (thought or "").strip()
+    if not thought:
+        return {}
+    if whole is None and squash(text).startswith(squash(said)):
+        whole = True
+    if whole:
+        end = thought_end(text, thought)
+        return {"thought_end": end} if end else {}
+    if whole is None and squash(thought) in squash(text):
+        return {}
+    return {"thought": thought} if squash(text) != squash(thought) else {}
 
 
 def policy_local(project):
@@ -1490,7 +1535,7 @@ def policy_local(project):
 
 def project_policy(project):
     raw = project.get("approval_policy")
-    if (isinstance(raw, dict) and raw.get("mode") in ("manual", "auto")
+    if (isinstance(raw, dict) and raw.get("mode") in POLICY_MODES
             and isinstance(raw.get("revision"), str) and re.fullmatch("[0-9a-f]{32}", raw["revision"])):
         return {"mode": raw["mode"] if policy_local(project) else "manual", "revision": raw["revision"]}
     # Old entries need no write on read. Newly added folders always get a
@@ -1801,6 +1846,8 @@ class Turn:
         self.files_only = False
         self.receipt_file = None
         self.live_text = ""
+        self.live_thought_end = 0  # live_text[:live_thought_end] is what it said on the way
+        self.acc = None  # the accumulator of the attempt that is streaming now
         self.tools = []
         self.user_msg = None
         self.run_id = uuid.uuid4().hex[:16]
@@ -1899,8 +1946,8 @@ class Turn:
                                      hermes_gateway=bool(self.gateway), handoff=bool(self.phase),
                                      writer="worktree" if self.worktree else "direct" if self.direct_write else None)
 
-    def active_policy_revision(self):
-        # Called under LOCK, immediately before settling each eligible request.
+    def active_policy(self):
+        # Called under LOCK, immediately before settling each request.
         # Re-read the persisted revision so turning auto off then back on cannot
         # re-enable an old run, even when it hands off to a different agent.
         if not self.auto_revision or self.host or self.remote or self.parallel or self.stopped or self.custom:
@@ -1911,14 +1958,14 @@ class Turn:
             return None
         if current and current.get("path") == self.project["path"] and policy_local(current):
             policy = project_policy(current)
-            if policy["mode"] == "auto" and policy["revision"] == self.auto_revision:
-                return self.auto_revision
+            if policy["mode"] != "manual" and policy["revision"] == self.auto_revision:
+                return policy
         return None
 
     def new_inbox(self, capability):
         inbox = RunApprovals(self.pid, self.run_id, self.agent, self.key, self.cwd,
                              capability["decisions"], self.approval_event, LOCK,
-                             policy_revision=self.active_policy_revision if capability["interactive"] and not self.remote else None)
+                             policy=self.active_policy if capability["interactive"] and not self.remote else None)
         inbox.context["request_id"] = self.user_msg["id"]
         if self.controlled:
             info = capability["capability"]
@@ -1984,7 +2031,7 @@ class Turn:
     def snapshot(self):
         return {**self.identity, "approvals": self.approvals.snapshot() if self.approvals else [],
                 "approval": self.approval(), "auto_revision": self.auto_revision,
-                "step": self.step_info(), "run_id": self.run_id, "team": bool(self.team_item), "analysis": self.parallel and not self.steps and not self.team_item, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "tools": list(self.tools),
+                "step": self.step_info(), "run_id": self.run_id, "team": bool(self.team_item), "analysis": self.parallel and not self.steps and not self.team_item, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "thought_end": self.live_thought_end, "tools": list(self.tools),
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
 
     @property
@@ -2029,12 +2076,27 @@ class Turn:
             if kind != "approval_cancelled":
                 raise
             log(f"turn {self.run_id}: could not update interrupted-run receipt")
-        publish(self.pid, {"type": kind, "run_id": self.run_id, "approval": record})
+        if kind in ("approval_requested", "approval_responding"):
+            # It wants to act: what it said before was on the way, and its next words start a new paragraph.
+            self.mark_thought()
+            if self.acc:
+                self.acc.need_sep = True
+        publish(self.pid, {"type": kind, "run_id": self.run_id, "approval": record, "thought_end": self.live_thought_end})
+
+    def new_acc(self):
+        self.acc = Acc(self.emit_text, self.emit_tool, self.mark_thought)
+        return self.acc
+
+    def mark_thought(self):
+        """Everything it said so far was on the way. Its next words start a new message."""
+        with LOCK:
+            if self.live_text.strip():
+                self.live_thought_end = len(self.live_text)
 
     def emit_text(self, s):
         with LOCK:
             self.live_text += s
-            publish(self.pid, {"type": "delta", "run_id": self.run_id, "text": s})
+            publish(self.pid, {"type": "delta", "run_id": self.run_id, "text": s, "thought_end": self.live_thought_end})
 
     def emit_tool(self, t):
         if self.team_files and not t.get("error") and t["name"] in ("Edit", "Write", "修改檔案"):
@@ -2044,8 +2106,10 @@ class Turn:
         if self.remote and not self.host and t.get("detail"):
             t = {**t, "detail": to_local(t["detail"], self.cfg)}
         with LOCK:
+            if self.live_text.strip() and t["name"] != "同步":  # a sync notice is AgentRoom's own, not a step of the agent
+                self.live_thought_end = len(self.live_text)  # what it said before this step was on the way
             self.tools.append(t)
-            publish(self.pid, {"type": "tool", "run_id": self.run_id, "tool": t})
+            publish(self.pid, {"type": "tool", "run_id": self.run_id, "tool": t, "thought_end": self.live_thought_end})
 
     def wait_sync(self, toward: str):
         """Wait until Resilio has made the laptop's and the host's copies of the project identical."""
@@ -2177,7 +2241,7 @@ class Turn:
             if any(previous.get(key) and not ac.get(key) for key in ("model", "effort")):
                 session = None
         if self.phase and not cfg["agents"][self.agent].get("enabled", True):
-            acc = Acc(self.emit_text, self.emit_tool)
+            acc = self.new_acc()
             acc.error = f"{AGENTS[self.agent]['name']} 已在設定中關閉，自動交接已停止。"
             return acc, session, []
         if self.may_call:
@@ -2188,7 +2252,7 @@ class Turn:
                               "。若本次使用者請你協作，可以在最終答覆第一行單獨寫 @對象，下一行寫明要交辦的工作。"
                               "AgentRoom 會交給對方，再將結果交回你。普通提及、引文和工具輸出不會派工。")
         if self.host or self.remote:
-            acc = Acc(self.emit_text, self.emit_tool)
+            acc = self.new_acc()
             if self.agent in HOST_LOGIN:
                 ns = host_status().get(self.agent, {}).get("state")
                 if ns != "ok":  # maybe logged in since the last check
@@ -2258,7 +2322,7 @@ class Turn:
                                                                worktree=self.worktree, readonly=readonly,
                                                                interactive=not self.parallel)
                 except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-                    acc = Acc(self.emit_text, self.emit_tool)
+                    acc = self.new_acc()
                     acc.error = str(e)
                     return acc, session, []
                 if not self.parallel:
@@ -2274,7 +2338,7 @@ class Turn:
                 if self.agent == "hermes":
                     if self.parallel:
                         if not hermes_instances.confined(argv[0], env):
-                            acc = Acc(self.emit_text, self.emit_tool)
+                            acc = self.new_acc()
                             acc.error = hermes_instances.UNCONFINED
                             return acc, session, []
                         argv = hermes_worktree.command(argv, self.cwd, readonly=readonly)
@@ -2284,7 +2348,7 @@ class Turn:
 
     def run_process(self, argv, prompt, stdin_text, session, env, *, driver_request=None, execution_cwd=None):
         cfg = self.cfg
-        acc = Acc(self.emit_text, self.emit_tool)
+        acc = self.new_acc()
         if self.team_files:
             acc.before_change = self.team_files.capture
         stderr_tail = []
@@ -2468,7 +2532,7 @@ class Turn:
         if self.remote_path and not self.host:
             self.wait_sync(f"到 {HN()}")
         if self.folder_missing:
-            acc, session = Acc(self.emit_text, self.emit_tool), None
+            acc, session = self.new_acc(), None
             acc.error = (f"這個資料夾還沒同步到 {HN()}，Hermes 看不到它。通常是剛建立的新資料夾，"
                          "Resilio 還沒建過去：等一下再叫 Hermes，或看看 Resilio 有沒有在同步 GitHub 資料夾。")
         else:
@@ -2508,14 +2572,18 @@ class Turn:
             acc.error = HOST_LOGIN[self.agent].format(host=HN())
             STATUS.setdefault(self.agent, {})["host"] = {"state": "login"}
         text = acc.final if acc.final is not None else acc.text
+        whole = acc.whole if acc.final is not None else None
+        said = self.live_text
+        thought = said[:self.live_thought_end]
         if self.team_item and acc.handoff_text is not None:
-            text = acc.handoff_text
+            text, whole = acc.handoff_text, False  # its terminal answer only
         if self.stopped and not text:
-            text = self.live_text
-        if self.remote and not self.host and text:
-            text = to_local(text, cfg)
+            text, whole = said, True
+        if self.remote and not self.host:
+            text, thought, said = (to_local(s, cfg) if s else s for s in (text, thought, said))
         msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": self.agent,
                "text": text if self.custom else (text or "").strip(), "tools": self.tools, "ms": now_ms() - self.started}
+        msg.update(fold_thought(msg["text"], thought, said, whole))
         chosen = self.configured.get("model", "") if self.agent == "hermes" else cfg["agents"].get(self.agent, {}).get("model") or ""
         if self.agent == "gemini" and self.parallel and self.proc and not acc.model and not self.host:
             acc.model = gemini_model_from_log(self.started / 1000)
@@ -2995,7 +3063,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         if not project:
             return None, "專案已移除，請重新選擇。"
         policy = project_policy(project)
-        if (not source and (expected_policy_revision is not None or policy["mode"] == "auto")
+        if (not source and (expected_policy_revision is not None or policy["mode"] != "manual")
                 and expected_policy_revision != policy["revision"]):
             return None, POLICY_CHANGED
         cfg = load_config()
@@ -3093,7 +3161,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             turn.user_msg = user_msg
             turn.allow_handoff = allow_handoff and not (steps or analysis)
             turn.english_replies = ui_language == "en"
-            if policy["mode"] == "auto" and not analysis and not turn.remote:
+            if policy["mode"] != "manual" and not analysis and not turn.remote:
                 turn.auto_revision = policy["revision"]
             turn.direct_write = turn.agent == direct_writer
             turn.worktree = worktree
@@ -4199,9 +4267,9 @@ class Handler(BaseHTTPRequestHandler):
             if not can_edit:
                 return self.send_json({"error": "這個設定要在打開 AgentRoom 的那台 Mac 上改。"}, 403)
             mode = body.get("mode")
-            if (set(body) - {"mode", "expected_revision", "confirmed"} or mode not in ("manual", "auto")
+            if (set(body) - {"mode", "expected_revision", "confirmed"} or mode not in POLICY_MODES
                     or not isinstance(body.get("expected_revision"), str)
-                    or (mode == "auto" and body.get("confirmed") is not True)):
+                    or (mode != "manual" and body.get("confirmed") is not True)):
                 return self.send_json({"error": "請再選一次要不要先問你。"}, 400)
         with LOCK:
             rows = projects()

@@ -4,28 +4,42 @@
 // so what it shows is kept apart from the conversation.
 const policyManager = (() => {
   const dialog = document.getElementById("policyConfirm"), menu = document.getElementById("askMenu");
+  // From the most careful to the least. The names match the switch beside the message box.
   const CHOICES = [
-    ["manual", "先問我（建議）", "想改檔案或執行動作時，先跳出卡片問你。"],
-    ["auto", "一般的事不用問我", "直接做，做了什麼會記在對話裡。"],
+    ["manual", "一律詢問", "夥伴要權限時，每次都先問你。"],
+    ["auto", "自動", "一般的事直接做，少見的才問你。"],
+    ["allow", "一律同意", "夥伴要權限時，都直接同意。"],
   ];
+  // Asking less needs one more yes: [title, what can happen, the button that agrees]
+  const CONFIRM = {
+    auto: ["一般的事都不用問你？", "夥伴可能會直接改到或刪掉檔案，連這個資料夾外面的也有可能。之後加進來的夥伴也一樣。", "好，不用問我"],
+    allow: ["什麼事都不用問你？", "夥伴執行指令、改檔案、連上網路、使用外部工具，都不會先問你。可能會直接改到或刪掉檔案，連這個資料夾外面的也有可能。之後加進來的夥伴也一樣。", "好，一律同意"],
+  };
+  const DONE = {manual: "改好了，之後都會先問你", auto: "改好了，從下一則訊息開始，一般的事不用問你", allow: "改好了，從下一則訊息開始都不用問你"};
   let pid, data, error, saving, generation = 0;
   let policyStream = null;
   const path = (id) => `/projects/${id}/approval-policy`;
 
   /* Not asking needs one more yes. Returns nothing when the person changed their mind. */
   async function change(project, now, mode) {
-    if (mode === "auto" && !await confirmed(project)) return;
-    const result = await api(path(project.id), {method: "POST", body: {mode, expected_revision: now.revision, confirmed: mode === "auto"}});
+    if (mode !== "manual" && !await confirmed(project, mode)) return;
+    const result = await api(path(project.id), {method: "POST", body: {mode, expected_revision: now.revision, confirmed: mode !== "manual"}});
     if (project.id === cur?.id) {
       // They chose this themselves, so a half-written message needs no second look.
       if (draftApproval?.revision === now.revision) draftApproval.revision = result.revision;
       if (chatPolicy.revision === now.revision) chatPolicy = result;
       renderComposer();
+      refreshAgentPopover();
+      refreshSettingsAsk();
     }
-    toast(mode === "auto" ? "改好了，從下一則訊息開始不用問你" : "改好了，之後會先問你");
+    toast(DONE[mode]);
     return result;
   }
-  function confirmed(project) {
+  function confirmed(project, mode) {
+    const [title, risk, agree] = CONFIRM[mode];
+    dialog.querySelector("h2").textContent = title;
+    dialog.querySelector("#policyRisk").textContent = risk;
+    dialog.querySelector("[value=enable]").textContent = agree;
     dialog.querySelector("strong").textContent = project.name;
     dialog.querySelector("code").textContent = project.path;
     dialog.returnValue = "";
@@ -58,8 +72,8 @@ const policyManager = (() => {
     try { await change(project, chatPolicy, mode); } catch (err) { toast(err.message); }
   };
   menu.onkeydown = (e) => {
-    const items = [...menu.querySelectorAll("button")], other = items[1 - items.indexOf(document.activeElement)];
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); other?.focus(); }
+    const items = [...menu.querySelectorAll("button")], i = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus(); }
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
   };
   document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#askMenu, #approvalHint .ask")) closeMenu(); });
@@ -139,7 +153,7 @@ const policyManager = (() => {
   function render() {
     const section = $("#sp-policy");
     if (!section || $("#settingsPage").hidden) return;
-    const title = `<h2>要不要先問你${explain("選「不用問我」，會從下一則訊息開始。改回「先問我」後，正在做的那一步不會自己停，要按對話裡的「停止」。")}</h2>`;
+    const title = `<h2>要不要先問你${explain("改成「自動」或「一律同意」，會從下一則訊息開始。改回「一律詢問」後，正在做的那一步不會自己停，要按對話裡的「停止」。")}</h2>`;
     if (!projects.length) {
       section.innerHTML = title + '<p class="sp-desc">先加入一個資料夾，就能在這裡設定。</p>';
       return;
@@ -153,8 +167,9 @@ const policyManager = (() => {
       body = `<div class="policy-options" role="radiogroup" aria-label="要不要先問你">` + CHOICES.map(([mode, name, about]) => `<label class="policy-option">
         <input type="radio" name="policyMode" value="${mode}"${data.mode === mode ? " checked" : ""}${saving ? " disabled" : ""}>
         <span><b>${name}</b><span class="sp-desc">${about}</span></span></label>`).join("") + "</div>";
-      const still = data.agents.filter((row) => row.operations.length);
-      body += `<details class="policy-more"><summary>哪些事還是會先問我</summary><ul>
+      // Only "auto" leaves some of a companion's own requests to you. Group work always asks before anyone edits.
+      const still = data.mode === "auto" ? data.agents.filter((row) => row.operations.length) : [];
+      if (data.mode !== "manual") body += `<details class="policy-more"><summary>哪些事還是會先問我</summary><ul>
         <li>大家各做一版的時候</li>
         <li>團隊協作時，成員提出的每一項請求</li>${still.map((row) => `<li><span class="no-i18n">${esc(row.name)}</span>：${STILL_ASKS[row.agent] || "少見的動作"}</li>`).join("")}</ul></details>`;
     }
