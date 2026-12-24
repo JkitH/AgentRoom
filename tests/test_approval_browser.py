@@ -1,6 +1,8 @@
 """Approval cards through the real HTTP/SSE service and a deterministic stdio peer."""
 from pathlib import Path
+import re
 import shutil
+import time
 import unittest
 
 from test_project_locations import ProjectService
@@ -187,6 +189,125 @@ class ApprovalBrowser(ProjectService):
             expect(desktop.locator(".approval-log")).to_contain_text("已拒絕")
             self.assertEqual(self.wait_done(pid)["approvals"][0]["status"], "denied")
             self.assertFalse((self.project / "file-1").exists())
+            browser.close()
+
+    def answer(self, pid, decision, seen):
+        """Answer the next card nobody has answered yet."""
+        for _ in range(400):
+            for run in self.api(f"projects/{pid}/messages")["runs"]:
+                for card in run["approvals"]:
+                    if card["status"] == "pending" and card["approval_id"] not in seen:
+                        seen.add(card["approval_id"])
+                        return self.api(f'projects/{pid}/runs/{card["run_id"]}/approvals/{card["approval_id"]}',
+                                        {"decision": decision})
+            time.sleep(.025)
+        self.fail("No pending request")
+
+    def test_everything_on_the_way_is_one_line_showing_the_newest(self):
+        pid, seen = self.open_scenario("mixed"), set()
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 1180, "height": 820})
+            page.goto(self.url + "/?lang=zh-TW")
+            expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+            self.api(f"projects/{pid}/send", {"agent": "claude", "text": "test"})
+            live = page.locator(".m.live")
+            cards, line = live.locator(".approval"), live.locator(".thought")
+            # An answer goes into the one line, which shows only the newest. The next card waits below it.
+            self.answer(pid, "allow_once", seen)
+            expect(cards.last.locator("h3")).to_contain_text("file-2", timeout=20_000)
+            expect(line.locator("summary")).to_have_text(re.compile(r"^思考\s*你同意了 1 件$"))
+            expect(line).not_to_have_attribute("open", re.compile(".*"))
+            expect(live.locator(".live-approvals .approval-log")).to_have_count(0)
+            self.answer(pid, "allow_once", seen)
+            expect(line.locator("summary")).to_have_text(re.compile(r"^思考\s*你同意了 2 件$"), timeout=20_000)
+            expect(cards).to_have_count(1)
+            self.assertTrue(page.evaluate("""() => {
+                const line = document.querySelector('.m.live .thought'), card = document.querySelector('.m.live .approval');
+                return !!(line.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING);
+            }"""))
+            # It opens by hand, and stays open for the one reading it while more comes in.
+            line.locator("summary").click()
+            expect(line.locator(".approval-log").nth(1)).to_be_visible()
+            self.answer(pid, "deny", seen)
+            expect(line.locator(".approval-log")).to_have_count(3, timeout=20_000)
+            expect(line.locator(".approval-log").nth(2)).to_contain_text("已拒絕")
+            expect(line.locator(".approval-log").nth(2)).to_be_visible()
+            expect(cards).to_have_count(1)
+            self.answer(pid, "allow_once", seen)
+            self.wait_done(pid)
+            reply = page.locator(".m.agent").last
+            expect(reply.locator(".thought > summary")).to_have_text(re.compile(r"^思考\s*你同意了 3 件，拒絕了 1 件$"), timeout=15_000)
+            expect(reply.locator(".approval-log")).to_have_count(4)
+            expect(reply.locator(".approval-log").first).to_be_hidden()
+            page.goto(self.url + "/?lang=en")
+            expect(page.locator(".m.agent").last.locator(".thought > summary")).to_have_text(
+                re.compile(r"^Thinking\s*Allowed by you: 3, Denied: 1$"), timeout=30_000)
+            browser.close()
+
+    def test_antigravity_steps_without_names_show_one_count(self):
+        pid, seen = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"], set()
+        (self.project / "d4-mode").write_text("grant")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 1180, "height": 820})
+            page.goto(self.url + "/?lang=zh-TW")
+            expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+            self.api(f"projects/{pid}/send", {"agent": "gemini", "text": "check"})
+            live = page.locator(".m.live")
+            expect(live.locator(".approval")).to_be_visible(timeout=20_000)
+            # Its newest step doesn't say which command, so the line counts them. Nothing below repeats 跑.
+            line = live.locator(".thought > summary")
+            expect(line).to_have_text(re.compile(r"^思考\s*跑了 1 個指令$"))
+            expect(live.locator(".tool")).to_have_count(0)
+            # "Allow this run" also covers the file it writes next.
+            self.answer(pid, "allow_run", seen)
+            expect(live.locator(".approval h3")).to_contain_text("想使用一個工具", timeout=20_000)
+            expect(line).to_have_text(re.compile(r"^思考\s*你同意了 2 件$"))
+            self.answer(pid, "deny", seen)
+            self.assertEqual([a["decision_source"] for a in self.wait_done(pid)["approvals"]], ["manual", "run", "manual"])
+            # Done: its words on the way are the line; the steps and answers wait inside.
+            reply = page.locator(".m.agent").last
+            expect(reply.locator(".thought > summary")).to_have_text(re.compile(r"^思考\s*Please ignore this progress message$"), timeout=15_000)
+            expect(reply.locator(".tools-sum")).to_have_text("跑了 1 個指令")
+            expect(reply.locator(".tool")).to_have_count(0)
+            expect(reply.locator(".approval-log")).to_have_count(3)
+            # A step that names its command shows it in the line; steps that name things open into rows.
+            self.assertIn("npm test", page.evaluate("processLine('', [{name: 'Bash', detail: 'npm test'}], [], 'step')"))
+            self.assertEqual(page.evaluate("(stepsHTML([{name: 'Bash', detail: 'ls'}, {name: 'Read', detail: ''}]).match(/class=\"tool\"/g) || []).length"), 2)
+            # Words a step leaves behind came before it; words written after an answer, then left behind, are the newest.
+            self.assertEqual(page.evaluate("""() => {
+                const r = {text: "", tools: [], approvals: [], thought_end: 0}, seen = [];
+                const line = () => processLine(r.text.slice(0, charsEnd(r.text, r.thought_end)), r.tools, r.approvals.filter(settled), r.latest);
+                takeStep(r, {type: "delta", text: "先寫檔。", thought_end: 0});
+                takeStep(r, {type: "tool", tool: {name: "Write", detail: "a.txt"}, thought_end: 4}); seen.push(r.latest);
+                takeApproval(r, {approval: {approval_id: "1", status: "pending"}, thought_end: 4});
+                takeApproval(r, {approval: {approval_id: "1", status: "allowed"}, thought_end: 4}); seen.push(r.latest);
+                takeStep(r, {type: "delta", text: "\\n\\n寫好了。", thought_end: 4}); seen.push(r.latest);
+                takeStep(r, {type: "delta", text: "\\n\\n接著跑測試。", thought_end: 10}); seen.push(r.latest, line().includes("寫好了。"));
+                return seen;
+            }"""), ["step", "answer", "answer", "note", True])
+            # When another reply starts, the server sends every live run again: this one still shows its newest.
+            self.assertEqual(page.evaluate("""() => {
+                const saved = runs, step = {name: "Bash", detail: "npm test"};
+                runs = [{run_id: "r1", text: "", thought_end: 0, tools: [step], approvals: [], latest: "step"}];
+                const same = liveRuns([{run_id: "r1", text: "", thought_end: 0, tools: [step], approvals: []}])[0].latest;
+                const missed = liveRuns([{run_id: "r1", text: "後來的話", thought_end: 4, tools: [step], approvals: []}])[0].latest;
+                runs = saved;
+                return [same, missed ?? null];
+            }"""), ["step", None])
+            # Answers in a row that would read the same are one line with a count.
+            lines = page.evaluate("""() => {
+                const a = (id, status) => ({approval_id: id, status, decision: "allow_run", decision_source: "run", operation_type: "bash", tool_outcome: "completed"});
+                const box = document.createElement("div");
+                box.innerHTML = answersHTML([a("1", "allowed"), a("2", "allowed"), a("3", "allowed"), a("4", "denied")]);
+                return [...box.querySelectorAll(".approval-log")].map((l) => l.textContent);
+            }""")
+            self.assertEqual(len(lines), 2)
+            self.assertTrue(lines[0].endswith("×3"), lines)
+            for language, steps in (("en", "Commands: 1"), ("zh-CN", "运行了 1 个指令")):
+                page.goto(self.url + "/?lang=" + language)
+                expect(page.locator(".m.agent").last.locator(".tools-sum")).to_have_text(steps, timeout=30_000)
             browser.close()
 
     def test_mcp_and_unknown_tool_cards_show_identity_and_parameters(self):

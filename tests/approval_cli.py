@@ -69,7 +69,8 @@ if __name__ == "__main__":
     note, reply = {"thought": ("先看一下資料夾。", "答案是 42。"), "status": ("Status", "Status: AR37 written.")}.get(mode, ("", "finished"))
     if note:
         emit({"type": "assistant", "message": {"content": [{"type": "text", "text": note}]}})
-        emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tool-1", "name": "Write", "input": {}}]}})
+        emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tool-1", "name": "Write",
+                                                             "input": {"file_path": str(Path.cwd() / "file-1")}}]}})
     inputs = {"1": request(1)}
     if mode in ("partial_reply", "slow_grant"):
         assert os.read(0, 1) == b"{"
