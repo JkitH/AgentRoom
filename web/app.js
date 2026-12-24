@@ -950,7 +950,7 @@ function renderSwitch() {
 
 function pickFromBench(a, button) {
   const run = runOf(a);
-  if (run && awaitingApproval(run)) return showApproval(run.run_id);
+  if (run && awaitingApproval(run) && (selected === a || !run.live)) return showApproval(run.run_id);
   if (Teams.current() || paired === "team") return Teams.edit();
   if (groupDraft?.address) return toast("請修改訊息開頭的 @點名來更換夥伴。");
   const called = plan && !runs.length && mentionItems().find(x => x.agent === a);
@@ -1201,7 +1201,8 @@ function renderApprovalHint(draft, running) {
   if (!cur || (!text && !pending.length)) {
     draftApproval = null;
   } else if (draftApproval?.pid !== cur.id || addressEdited(text)) {
-    draftApproval = {pid: cur.id, text, names: handleNames().map(n => n.name), revision: chatPolicy?.revision, ...target};
+    draftApproval = {pid: cur.id, text, names: handleNames().map(n => n.name), revision: chatPolicy?.revision,
+      task: LiveTask.binding(), ...target};
   } else {
     draftApproval.text = text;
   }
@@ -3351,12 +3352,17 @@ let lastSubmission = 0;
 const composerEmpty = () => !$("#input").value && !pending.length;
 
 function restoreDraft(saved) {
+  if (saved.recipient) pick(saved.agent);
   $("#input").value = saved.raw;
   pending = saved.attachments;
   draftApproval = saved.approval;
   assign = saved.assign;
   renderPending();
   autosize();
+  if (saved.recipient && draftApproval) {
+    draftApproval.key = saved.recipient;
+    draftApproval.agent = saved.agent;
+  }
 }
 
 $("#restoreDraft").onclick = () => {
@@ -3381,6 +3387,7 @@ async function send() {
   if (pending.some((p) => p.status === "up")) { toast("檔案還在上傳，好了再送"); return; }
   const files = pending.filter((p) => p.status === "ok").map((p) => ({ name: p.name, path: p.path }));
   if (!text.trim() && !files.length) return;
+  if (!LiveTask.canSend()) return;
   if (hostOffline(cur)) { toast("先重新連上這個資料夾所在的電腦。"); return; }
   if (paired === "team") return Teams.submit(text, files);
   const draft = addressedDraft(text);

@@ -56,6 +56,14 @@ def run(initialize):
     result(req, {"turn": {"id": turn}})
     event("turn/started", turn={"id": turn})
     status = "completed"
+    if mode == "steer":
+        event("item/agentMessage/delta", itemId="msg", delta="working")
+        correction = read()
+        assert correction["method"] == "turn/steer"
+        params = correction["params"]
+        assert (params["threadId"], params["expectedTurnId"]) == (thread, turn)
+        result(correction, {"turnId": turn})
+        event("item/agentMessage/delta", itemId="msg", delta=params["input"][0]["text"])
     if mode in ("final_mention", "progress_mention", "progress_only"):
         mention = "@Claude\nPlease check the report."
         progress = "Working now." if mode == "final_mention" else mention

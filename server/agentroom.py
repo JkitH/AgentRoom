@@ -2835,7 +2835,7 @@ class Turn:
             touch_project(self.pid)
             RUNNING.pop(self.run_id, None)
             if self.task and self.task.changed:
-                following = self.task.advance(self, msg, following)
+                following = self.task.advance(self, msg, following, acc.completed)
             elif following and self.task:
                 following.task = self.task
             if following:
@@ -3215,7 +3215,7 @@ class LiveTask:
         append_message(self.pid, order["message"])
         return turn
 
-    def advance(self, current, msg, following):
+    def advance(self, current, msg, following, completed):
         # The old CLI has exited and its approval inbox has closed by now.
         if current.assisting:
             key = current.assisting
@@ -3237,7 +3237,8 @@ class LiveTask:
                 self.cancel()
         elif current.pause_requested:
             PAUSED[self.pid] = current
-        elif msg.get("error") or current.stopped or not current.proc or not msg["text"].strip():
+        elif (msg.get("error") or current.stopped or not completed or not current.proc
+              or current.proc.returncode or not msg["text"].strip()):
             self.cancel()
         else:
             self.notes.clear()

@@ -7,6 +7,21 @@ const LiveTask = (() => {
   const lead = () => runs.find(r => r.live && !r.assisting) || (!runs.length && paused);
   let paused = null, previous = "", busy = false;
   const setPaused = r => { paused = r || null; };
+  function binding() {
+    const r = lead();
+    return r ? r.run_id + (r === paused ? "/paused" : "") : null;
+  }
+  // A read-only invitation must never turn into a new writable request
+  // just because the active step finished while the user was typing.
+  function canSend() {
+    if (busy) return false;
+    if (draftApproval && draftApproval.pid === cur?.id && draftApproval.task !== binding()) {
+      draftApproval.task = binding();
+      toast("工作已切換，請確認目前的夥伴再送出。");
+      return false;
+    }
+    return true;
+  }
   const name = m => '<b class="no-i18n">' + esc(speaker(m)) + '</b>';
   const row = (button, text, id) => '<button type="button" data-action="' + button + '" data-id="' +
     esc(id) + '">' + text + '</button>';
@@ -82,6 +97,7 @@ const LiveTask = (() => {
     if (invalid) return toast("請一次選一位內建夥伴。");
     if (pending.some(p => p.status !== "ok")) return toast("請再確認訊息和附件。");
     if (!draft.text.trim() && !pending.length) return;
+    if (!canSend()) return;
     if (changedRecipient(target)) return toast(recipientChanged);
     if (draftApproval && draftApproval.revision !== chatPolicy?.revision) {
       draftApproval.revision = chatPolicy?.revision;
@@ -135,10 +151,9 @@ const LiveTask = (() => {
   function recover(m) {
     if (!m) return;
     const agent = m.instance ? "hermes:" + m.instance : m.agent;
-    const saved = {pid: cur.id, raw: m.text, approval: null, assign: newAssign(),
+    const saved = {pid: cur.id, agent, recipient: m.recipient, raw: m.text, approval: null, assign: newAssign(),
       attachments: (m.files || []).map((f, i) => ({...f, id: m.id + "-" + i, pid: cur.id, status: "ok"}))};
     if (composerEmpty()) {
-      pick(agent);
       restoreDraft(saved);
     } else {
       failedDrafts.push(saved);
@@ -158,5 +173,5 @@ const LiveTask = (() => {
       if (e.key === "Enter" && e.repeat) e.preventDefault();
     };
   }
-  return {wire, render, follow, submit, control, lead, setPaused, recover, labels};
+  return {wire, render, follow, submit, control, lead, setPaused, recover, labels, binding, canSend};
 })();
