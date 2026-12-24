@@ -1036,8 +1036,8 @@ function renderSwitch() {
   });
   const mode = $("#modeBtn");
   mode.hidden = !!runs.length || !!LiveTask.lead() || !!Teams.current() || ORDER.length < 2;
-  const modeName = paired;
-  const label = modeName === "team" ? "團隊協作" : !modeName ? "一位回答" : modeName === "analysis" ? "大家一起看" : "各做一版";
+  const modeName = groupDraft?.mode || paired;
+  const label = plan ? "本次接力" : modeName === "team" ? "團隊協作" : !modeName ? "一位回答" : modeName === "analysis" ? "大家一起看" : "各做一版";
   if (mode.dataset.label !== label) { mode.dataset.label = label; mode.innerHTML = label + DOWN_SVG; }
   if (mode.hidden) closeModes();
   else if (!$("#modeMenu").hidden) renderModes();
@@ -1107,6 +1107,7 @@ async function checkGroups() {
 }
 function renderModes() {
   const menu = $("#modeMenu"), now = ["analysis", "team"].includes(paired) ? paired : paired ? "worktree" : "one";
+  const checked = plan ? null : groupDraft?.mode === "analysis" ? "analysis" : now;
   const checking = checkingGroups === cur?.id;
   const needsUpdate = onHost() && !groupRevision && ORDER.some(a => stateOf(a) === "ok");
   const reason = hostUpdating ? "正在更新遠端電腦，好了就能選。" : checking ? "正在檢查遠端夥伴…" : needsUpdate ? "另一台電腦需要更新，請按「重新連線」。"
@@ -1114,7 +1115,7 @@ function renderModes() {
   let html = MODES.map(([k, cls, name, about]) => {
     const can = k === "one" || k === now || (k === "team" ? Teams.available() : hasGroup(k));
     const missing = k === "worktree" ? "現在沒有兩位以上能在這個資料夾各做一版。" : "要有兩位以上準備好的夥伴。";
-    return `<button type="button" role="menuitemradio" class="${cls}" data-mode="${k}" aria-checked="${k === now}"${can ? "" : " disabled"}>${CHK_SVG}<b>${name}</b>` +
+    return `<button type="button" role="menuitemradio" class="${cls}" data-mode="${k}" aria-checked="${k === checked}"${can ? "" : " disabled"}>${CHK_SVG}<b>${name}</b>` +
       `<small>${can ? about : reason || missing}</small></button>`;
   }).join("");
   if (onHost() && (!hasGroup("analysis") || !hasGroup("worktree")) && !checking && !hostUpdating) {
@@ -1303,6 +1304,19 @@ function renderApprovalHint(draft, running) {
     draftApproval = {pid: cur.id, text, names: handleNames().map(n => n.name), revision: chatPolicy?.revision,
       task: LiveTask.binding(), ...target};
   } else {
+    // Editing a granted job revokes its write access. Keep all recipient and
+    // policy checks intact, including changes to other steps on a remote host.
+    if (draft.steps && draftApproval.group === "steps" && draftApproval.text !== text && !changedRecipient(target)) {
+      const modes = draftApproval.mode.split("\n"), revisions = draftApproval.remoteRevision.split("\n");
+      draft.steps.forEach((step, i) => {
+        if (step.access === "read" && modes[i] !== "readonly") {
+          modes[i] = "readonly";
+          revisions[i] = step.revision || "";
+        }
+      });
+      draftApproval.mode = modes.join("\n");
+      draftApproval.remoteRevision = revisions.join("\n");
+    }
     draftApproval.text = text;
   }
   const agent = running?.agent || recipient;
@@ -1343,39 +1357,91 @@ $("#approvalHint").onclick = (e) => { if (e.target.closest(".ask")) policyManage
 /* Who does what, in order, and who may change files. Shown before anything is sent. */
 const askText = {interactive: "會先問你", ssh_interactive: "會先問你", legacy_handoff: "接手前會先問你"};
 const policyAsks = {auto: "一般的事不問你", allow: "都不會先問你"};
-const planMode = {analysis: "目前是「大家一起看」，所以先設成只看。", direct: "目前是多人模式，所以先設成只看。"};
+const assignBox = $("#assignBox");
+let reviewing = null;
+function planRights(steps) {
+  const writes = steps.flatMap((s, i) => s.access === "write" ? [i + 1] : []);
+  return writes.length ? `第 ${writes.join("、")} 步可直接修改原檔` : "大家只看不改";
+}
+function reviewKey(draft) {
+  if (!cur || !draft?.steps || runs.length || LiveTask.lead() || hostOffline(cur)) return null;
+  return JSON.stringify([cur.id, draft, chatPolicy?.revision, pending.map(p => [p.id, p.status]), LivePlan.backup()]);
+}
+function reviewPlan() {
+  if (!plan || changedRecipient(draftTarget(plan))) return toast(recipientChanged);
+  reviewing = reviewKey(plan);
+  if (!reviewing) return;
+  let remote = false;
+  const rows = plan.steps.map((s, i) => {
+    const own = s.mode === "interactive" && !remote ? policyAsks[chatPolicy?.mode] : "";
+    remote ||= s.mode === "ssh_interactive";
+    const how = s.error ? `<small class="bad">${esc(s.error)}</small>` : s.access === "read" ? ""
+      : `<small${askText[s.mode] && !own ? "" : ' class="bad"'}>${own || askText[s.mode] || DIRECT}</small>`;
+    return `<li style="--c:${color(s.agent)}"><span class="tiny">${portrait(s.agent)}</span>
+      <div class="job"><b class="no-i18n" id="stepName${i}">${i+1}. ${esc(s.name)}</b>
+      <span class="no-i18n">${esc(s.text)}</span>${how}</div>
+      <select class="access" aria-labelledby="stepName${i}" data-step="${i}">
+        <option value="read">只看</option><option value="write"${s.access === "write" ? " selected" : ""}>可改原檔</option>
+      </select></li>`;
+  }).join("");
+  $("#assignSteps").innerHTML = (plan.context ? `<p class="shared"><span>大家都會看到：</span><span class="no-i18n">${esc(plan.context)}</span></p>` : "") +
+    `<ol>${rows}</ol>`;
+  $("#assignCount").textContent = I18N.t(`共 ${plan.steps.length} 步`);
+  $("#assignRights").textContent = I18N.t(planRights(plan.steps));
+  $("#assignConfirm").disabled = !!planIssue(plan);
+  if (!assignBox.open) {
+    assignBox.showModal();
+    $("#assignSteps").scrollTop = 0;
+  }
+}
+$("#assignSteps").onchange = e => {
+  const step = e.target.dataset.step;
+  if (step === undefined || !reviewing || reviewing !== reviewKey(plan)) return;
+  assign.access.set(plan.steps[step].slot, e.target.value);
+  reviewing = null;
+  draftApproval = null;
+  renderComposer();
+  reviewPlan();
+  $("#assignSteps").querySelector(`[data-step="${step}"]`)?.focus();
+};
+assignBox.onclose = () => {
+  if (assignBox.open) return;
+  reviewing = null;
+  $("#assignSteps").replaceChildren();
+};
+$("#assignEdit").onclick = () => { assignBox.close(); $("#input").focus(); };
+$("#assignConfirm").onclick = () => {
+  if (!assignBox.open || !reviewing) return;
+  assignBox.close();
+  send(reviewing);
+};
 function renderPlan(draft) {
+  if (assignBox.open && reviewing && reviewing !== reviewKey(draft)) {
+    assignBox.close();
+    toast("分工已變更，請確認新的步驟再送出。");
+  }
   const node = $("#plan");
   let html = "";
   if ((draft.steps || draft.unknown?.length) && !runs.length && !hostOffline(cur)) {
-    let remote = false;
-    const rows = (draft.steps || []).map((s, i) => {
-      const own = s.mode === "interactive" && !remote ? policyAsks[chatPolicy?.mode] : "";  // this folder's setting
-      remote ||= s.mode === "ssh_interactive";
-      const how = s.error ? `<small class="bad">${s.error}</small>` : s.access === "read" ? ""
-        : `<small${askText[s.mode] && !own ? "" : ' class="bad"'}>${own || askText[s.mode] || DIRECT}</small>`;
-      const access = [["read", "只看"], ["write", "可以改檔案"]].map(([k, label]) =>
-        `<button type="button" data-step="${i}" data-access="${k}" aria-pressed="${s.access === k}">${label}</button>`).join("");
-      return `<li style="--c:${color(s.agent)}"><span class="tiny">${portrait(s.agent)}</span>
-        <div class="job"><b class="no-i18n">${esc(s.name)}</b> <span class="no-i18n">${esc(s.text)}</span>${how}</div>
-        <div class="access" role="group" aria-label="權限">${access}</div></li>`;
-    }).join("");
     const used = draft.steps?.map(s => s.agent) || draft.known.map(x => x.name.agent);
     const free = mentionItems().filter(m => !used.includes(m.agent)).slice(0, 3);
     const unknown = draft.unknown.map((x, i) => {
       const give = free.map(m => `<button type="button" data-unknown="${i}" data-name="${esc(m.insert)}">交給 <span class="no-i18n">${esc(m.insert)}</span></button>`).join("");
       return `<div class="lost"><span>${x.word ? `沒有夥伴叫 <b class="no-i18n">@${esc(x.word.slice(0, 24))}</b>` : "有一個 @ 後面還沒有名字"}</span>${give}<button type="button" data-unknown="${i}">當成一般文字</button></div>`;
     }).join("");
-    const hint = paired && draft.steps?.some(s => s.access === "write") ? "選「可以改檔案」的夥伴會直接改你的檔案。"
-      : paired ? planMode[paired] || planMode.direct : "";
-    html = !draft.steps ? unknown : (draft.context ? `<p class="shared"><span>大家都會看到：</span><span class="no-i18n">${esc(draft.context)}</span></p>` : "") +
-      `<ol>${rows}</ol>${unknown}<p class="rule"><span>依序進行，做完交給下一位。${hint}</span>` +
-      `<button type="button" data-off>不要分派</button></p>`;
+    html = unknown;
+    if (draft.steps) {
+      const path = draft.steps.map(s=>esc(s.name)).join(" → ");
+      const issue = draft.unknown.length ? "" : planIssue(draft);
+      html += `<div class="rule"><div class="route"><b class="no-i18n">${path}</b>
+        <span class="${issue ? "bad" : ""}">${esc(issue || planRights(draft.steps))}</span></div>
+        <button type="button" data-review aria-haspopup="dialog"${draft.unknown.length ? " disabled" : ""}>調整分工</button>
+        <button type="button" data-off>不要分派</button></div>`;
+    }
   } else if (draft.note && !runs.length && !sl.mention) {
     html = `<p class="rule"><span>${draft.note}</span>${draft.canUndo ? '<button type="button" data-off>不要點名</button>' : ""}</p>`;
   }
   if (node._html === html) return;
-  const at = node.contains(document.activeElement) && document.activeElement.dataset;
   const scroll = node.scrollTop;
   const hadUnknown = !!node.querySelector(".lost");
   node._html = html;
@@ -1384,16 +1450,13 @@ function renderPlan(draft) {
   const lost = node.querySelector(".lost");
   if (lost && !hadUnknown) node.scrollTop = lost.offsetTop - node.offsetTop;
   else node.scrollTop = !lost && hadUnknown ? 0 : scroll;
-  if (at?.access) node.querySelector(`[data-step="${at.step}"][data-access="${at.access}"]`)?.focus();
 }
 $("#plan").onclick = (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   const inp = $("#input");
-  if (b.dataset.access) {
-    if (!plan || changedRecipient(draftTarget(plan))) return toast(recipientChanged);
-    assign.access.set(plan.steps[b.dataset.step].slot, b.dataset.access);
-  } else if (b.hasAttribute("data-off")) assign.off = true;
+  if (b.hasAttribute("data-review")) return reviewPlan();
+  if (b.hasAttribute("data-off")) assign.off = true;
   else {
     const lost = addressedDraft(inp.value.trim()).unknown?.[b.dataset.unknown];
     if (!lost) return;
@@ -1406,7 +1469,7 @@ $("#plan").onclick = (e) => {
   }
   draftApproval = null;
   autosize();
-  if (!b.dataset.access) inp.focus();
+  inp.focus();
 };
 
 function renderRunStatus() {
@@ -1489,9 +1552,9 @@ function renderComposer() {
   else {
     const issue = planIssue(draft);
     const invalid = draft.mode && !validGroup(draft.mode, draft.agents, directWriter);
-    btn.textContent = "送出"; btn.classList.remove("stop");
+    btn.textContent = plan ? "檢查分派" : "送出"; btn.classList.remove("stop");
     btn.disabled = !!issue || invalid || !selected || hostOffline(cur) || (!draft.text && !pending.some(p => p.status === "ok"));
-    btn.title = issue || (paired === "nogit" && !plan ? "先按「存一份，開始」。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行");
+    btn.title = issue || (plan ? "檢查分派" : paired === "nogit" ? "先按「存一份，開始」。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行");
   }
   LiveTask.render(draft);
 }
@@ -3371,8 +3434,8 @@ function planDraft({context, steps, unknown}, text) {
     const agent = (name.agent === "hermes" && !name.nickname && paired && participants.find(a => participantType(a) === "hermes")) || draftAgent(name);
     const key = name.nicknameKey || AG[agent]?.nickname_key || agent;
     // A grant belongs to this job, not to whichever job becomes e.g. Claude's first.
-    const slot = JSON.stringify([cur?.id, i, agent, key, paired ? task : null]);
-    const access = assign.access.get(slot) || (paired ? "read" : "write");
+    const slot = JSON.stringify([cur?.id, i, agent, key, context, task]);
+    const access = assign.access.get(slot) || "read";
     const info = recipientApproval(agent, key), read = access === "read";
     // An older Hermes that takes over from someone asks once before it starts.
     const mode = read ? "readonly" : i && info?.mode === "legacy_hermes" ? "legacy_handoff" : info?.mode;
@@ -3464,8 +3527,13 @@ $("#restoreDraft").onclick = () => {
   $("#input").focus();
 };
 
-async function send() {
+async function send(reviewed = null) {
   if (!cur) return;
+  // A different run can start in another window while the review is open.
+  const approvedDraft = reviewed && addressedDraft($("#input").value.trim());
+  if (reviewed && reviewed !== reviewKey(approvedDraft)) {
+    return toast("分工已變更，請確認新的步驟再送出。");
+  }
   if (Teams.current()) return Teams.show(Teams.current().id);
   if (runs.length) {
     if (!runs[0].analysis) {
@@ -3482,7 +3550,7 @@ async function send() {
   if (!LiveTask.canSend()) return;
   if (hostOffline(cur)) { toast("先重新連上這個資料夾所在的電腦。"); return; }
   if (paired === "team") return Teams.submit(text, files);
-  const draft = addressedDraft(text);
+  const draft = approvedDraft || addressedDraft(text);
   if (!draft.steps && ["checking", "nogit"].includes(paired)) return;
   const destination = draftTarget(draft);
   if (changedRecipient(destination)) return toast(recipientChanged);
@@ -3500,7 +3568,7 @@ async function send() {
       draftApproval.remoteRevision = destination.remoteRevision;
       return toast(modeChanged);
     }
-    if (!confirm(I18N.t("這次依預覽的順序和權限分派工作？取消會保留草稿。"))) return;
+    if (!reviewed) return reviewPlan();
     target = {context: draft.context, steps: draft.steps.map(s => ({
       agent: AG[s.agent].instance ? "hermes" : s.agent, instance: AG[s.agent].instance, mention: s.nickname, text: s.text,
       readonly: s.access === "read", expected_recipient: s.key, expected_approval: s.mode, expected_remote_revision: s.revision}))};
@@ -3586,11 +3654,15 @@ async function resetChat() {
   try { await api(`/projects/${cur.id}/reset`, { method: "POST" }); msgs = []; render(); } catch (e) { toast(e.message); }
 }
 
-function autosize() {
+function fitInput() {
   const t = $("#input");
   t.style.height = "auto";
   if (t.value) t.style.height = Math.min(t.scrollHeight, 220) + "px";  // empty: one line, however long the placeholder is
+}
+window.addEventListener("resize", fitInput);
+function autosize() {
   renderComposer();
+  fitInput();
 }
 
 /* ------------------------------------------------------------ browser preview
@@ -3835,7 +3907,7 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     return;
   }
-  if ($("#teamBox").open || locationBox.open || $("#cliEditor").open || $("#policyConfirm").open) return;
+  if (assignBox.open || $("#teamBox").open || locationBox.open || $("#cliEditor").open || $("#policyConfirm").open) return;
   if (e.key === "Escape" && popState.agent) { e.preventDefault(); const at = popState.at; closeAgentPopover(); at?.focus(); return; }
   if (e.key === "Escape" && document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); return; }
   if (e.key === "Escape" && !$("#lightbox").hidden) { $("#lightbox").hidden = true; return; }

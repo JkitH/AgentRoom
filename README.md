@@ -53,21 +53,21 @@ Write `@` and a name before each job. Type `@` to choose from the menu.
 
 > Checkout keeps failing on phones. @hermes collect the reports @antigravity design a simpler flow @claude update the code
 
-Mentions keep your chosen mode. Confirm a one-off assignment to send it, or cancel to keep your draft. The preview lists each agent’s job and lets you choose **Read only** or **Can edit** for each built-in agent. In the group modes, everyone starts as **Read only**. The text before the first name goes to everyone.
+When each name has its own job, **In order** shows who goes first. Select **Review steps** or press Enter to check the jobs. Each step starts as **Read only**, even in single-agent mode. Choose **Can edit** only for steps that may change the original files. Select **Assign steps** to send or **Back to draft** to edit. Text before the first name goes to everyone. Your next message keeps your chosen mode.
 
 Agents work in order. Each step starts only after the previous one succeeds and passes along its result. Your approval settings still apply. If a name doesn’t match an agent, pick one or keep it as text before sending. To send the same question to everyone, put all the names first, such as `@claude @antigravity review this plan`.
 
 ### Change a task in progress
 
-When built-in agents work alone or in sequence, you can change the task as it runs or while it’s paused.
+While a built-in agent works, type to add instructions. Open **⋯** beside the step counter to switch agents, add a step, queue a message, choose a backup or view the plan. Stop and resume controls stay on the task bar.
 
 - **Switch agent** works even with an empty message box. Switch just this step or include the same agent’s later steps. To change a future step without interrupting the current one, click the step counter and choose **Reassign**.
-- Send instructions to the current agent for **This step only** or **This and later steps**. For a separate job, choose **+ Add step**, pick an agent and permissions, then choose **Insert next** or **Add to end**.
+- Send instructions to the current agent for **This step only** or **This and later steps**. For a separate job, choose **New step**, pick an agent and permissions, then choose **Insert next** or **Add to end**.
 - **On quota limit** defaults to **Wait for me**. Before sending or mid-task, choose a backup under **Switch automatically** for this task only. Only an explicit quota error from a local CLI triggers a switch. The backup takes over that agent’s unfinished steps with their original permissions. If it can’t take over, the task waits for you.
 
 ### Assign work and review meetings
 
-Select **Teamwork**. Check **PM** to authorize a manager, **Do work** to let them contribute, or both. Roles default to this task. Edit access always expires with the task, even if you remember roles. Edits affect the original project. Review each permission request the CLI sends.
+Select **Teamwork**, pick members and choose who assigns the work. Select **I will** or choose one or more PMs. Under **Advanced settings**, clear **Works on tasks** for a PM who only manages. Roles default to this task. **Can edit** allows changes to the original files for this task only, even if you remember roles. Review each permission request the CLI sends.
 
 - Without a PM, only agents with assignments work. Leave every job blank to send the goal to all workers. Members can ask questions and suggest changes. Only PMs can propose assignments.
 - PMs preserve your assignments. They may volunteer or assign authorized workers. Multiple PMs propose and vote in parallel. Conflicting assignments become alternative plans. By default you review the first plan and resolve deadlocks. Jobs run in sequence.

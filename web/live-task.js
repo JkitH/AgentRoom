@@ -67,13 +67,22 @@ const LiveTask = (() => {
     return {target, same, helper, action, invalid};
   }
 
+  function closeMenu() {
+    $("#taskMenu").hidden = true;
+    $("#taskMore").setAttribute("aria-expanded", "false");
+  }
+
   function render(draft) {
     const r = lead(), stop = $("#sendBtn"), bar = $("#taskBar"), actions = $("#liveActions");
     LivePlan.sync(r, draft);
     bar.hidden = actions.hidden = !r;
     stop.hidden = !!r && r === paused;
     if (!r) {
-      if (stop.parentNode === $("#taskStop")) actions.before(stop);
+      closeMenu();
+      if (stop.parentNode === $("#taskStop")) {
+        stop.removeAttribute("aria-label");
+        actions.before(stop);
+      }
       return;
     }
     const {target, same, helper, action, invalid} = intent(r, draft);
@@ -82,11 +91,22 @@ const LiveTask = (() => {
     const alt = $("#liveAlt"), go = $("#liveSend");
     if (stop.parentNode !== $("#taskStop")) $("#taskStop").append(stop);
     stop.disabled = resting || r.stopping;
+    if (!resting) {
+      stop.setAttribute("aria-label", stop.title);
+      stop.textContent = "停止";
+    }
     $("#taskResume").hidden = !resting;
     $("#taskResume").textContent = held ? "重試原夥伴" : "繼續";
     $("#taskDismiss").hidden = !resting || held;
-    $("#taskChange").textContent = held ? "改派排隊訊息" : "換人接手";
-    $("#taskLead").hidden = actions.hidden = held;
+    // Keep recovery actions on the bar when the task needs a decision.
+    const change = $("#taskChange"), more = $("#taskMore");
+    if (resting && change.parentNode !== more.parentNode) more.before(change);
+    if (!resting && change.parentNode !== $("#taskMenu")) $("#taskSummary").after(change);
+    change.textContent = held ? "改派排隊訊息" : "換人接手";
+    more.hidden = held;
+    if (held || more.dataset.run !== binding()) closeMenu();
+    more.dataset.run = binding();
+    $("#taskLead").hidden = held;
     $("#taskLead").innerHTML = name(r) + " · <span>" + (resting ? "已暫停" : switching ? "正在更新任務…" :
       awaitingApproval(r) ? "在等你決定" : "正在忙") + "</span>" +
       " · <span>" + (r.live.index + 1) + "/" + r.live.steps.length + DOWN_SVG + "</span>";
@@ -100,6 +120,7 @@ const LiveTask = (() => {
       "</span></div>" + (held || !canMove ? "" : resting ? row("stash_queue", "暫存需求", queue.id) :
         row("now", "現在插話", queue.id)) + row("cancel_queue", held ? "還原草稿" : "取消排隊", queue.id);
     if (held) {
+      actions.hidden = true;
       $("#input").placeholder = "請先確認排隊訊息的收件人…";
       return;
     }
@@ -115,18 +136,22 @@ const LiveTask = (() => {
       (invalid || action === "stash" ? "" : selectedName + " · ") + "<span>" + hint + "</span>";
     $("#input").placeholder = adding ? "輸入新步驟，點夥伴選負責人…" : action === "stash" ? "接續時要一起處理的需求…" :
       resting ? "輸入新指示，接續這一步…" : same ? "隨時補充或調整方向…" : "想請它怎麼協助？";
-    const plus = $("#liveAdd");
-    plus.setAttribute("aria-pressed", adding);
-    plus.textContent = adding ? "取消新增" : "＋ 新增步驟";
-    plus.disabled = !adding && (switching || tooMany);
+    actions.hidden = same && !adding && !draft.text?.trim() && !pending.length && !invalid;
+    $("#cancelAdd").hidden = !adding;
+    $("#liveAdd").hidden = adding;
+    $("#liveAdd").disabled = switching || tooMany;
     $("#liveScope").hidden = adding || !same;
     $("#livePosition").hidden = $("#liveAccess").hidden = !adding;
     go.textContent = busy ? "傳送中…" : adding ? "加入分工" : restarting ? "補充並接續" :
       helper && action === "assist" ? "傳給協助者" : labels[action];
     go.disabled = busy || (switching && action !== "stash") || !!invalid || cannotRead || (adding && tooMany)
       || (!draft.text?.trim() && !pending.length);
-    alt.textContent = resting ? "送出並接續" : same ? labels.queue : labels.takeover;
-    alt.hidden = adding || switching || !!invalid || (resting ? !same : same && !!queue);
+    const enqueue = $("#taskQueueDraft");
+    enqueue.hidden = adding || resting || !same || !!queue;
+    enqueue.disabled = go.disabled || switching;
+    enqueue.title = !draft.text?.trim() && !pending.length ? "請先輸入要排隊的訊息" : "";
+    alt.textContent = resting ? "送出並接續" : labels.takeover;
+    alt.hidden = adding || switching || !!invalid || (resting ? !same : same);
     alt.disabled = go.disabled;
   }
 
@@ -230,7 +255,30 @@ const LiveTask = (() => {
 
   function wire() {
     LivePlan.wire();
-    $("#liveAdd").onclick = () => add(!adding);
+    const menu = $("#taskMenu"), more = $("#taskMore");
+    more.onclick = () => {
+      if (!menu.hidden) return closeMenu();
+      menu.hidden = false;
+      more.setAttribute("aria-expanded", "true");
+      floatBy(menu, more, true);
+      $("#taskSummary").focus({preventScroll:true});
+    };
+    menu.addEventListener("click", e => {
+      if (e.target.closest("button")) { closeMenu(); more.focus({preventScroll:true}); }
+    }, true);
+    menu.onkeydown = e => {
+      if (e.key === "Escape") { e.preventDefault(); closeMenu(); more.focus(); }
+    };
+    const closeOutside = e => {
+      if (!menu.hidden && !e.target.closest("#taskMore, #taskMenu")) closeMenu();
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    window.addEventListener("resize", closeMenu);
+    $("#taskSummary").onclick = () => $("#taskLead").click();
+    $("#taskQueueDraft").onclick = () => submit(true);
+    $("#liveAdd").onclick = () => add(true);
+    $("#cancelAdd").onclick = () => add(false);
     $("#liveAccess").onchange = renderComposer;
     $("#taskResume").onclick = () => control("retry");
     $("#taskDismiss").onclick = () => control("dismiss");
