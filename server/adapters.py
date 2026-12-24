@@ -70,6 +70,7 @@ class Acc:
         self.handoff_text = None  # A phase-aware adapter can restrict nickname dispatch to a terminal answer.
         self.completed = False
         self.handoff_requests = {}
+        self.test_runs = []
         self.handoff_rejected = False
         self.delegation = None
         self.error = None
@@ -381,6 +382,21 @@ def codex_cmd(cfg: dict, prompt: str, session: str | None, cwd: str):
     return codex_cli.command(binary, session, cfg.get("model"), cfg.get("effort"), cfg.get("analysis"), cfg.get("worktree")), prompt
 
 
+def _test_runner(command):
+    """Recognize a single test invocation. Never credit prose, shell chains or discovery-only flags."""
+    if not isinstance(command, str):
+        return None
+    wrapper = re.fullmatch(r"""(?:/bin/)?(?:ba|z)?sh -l?c (['"])([^'"]+)\1""", command)
+    if wrapper:
+        command = wrapper[2]
+    if command.strip() in ("npm test", "npm run test"):
+        return command.strip()
+    # Deliberately narrow. Paths and common verbosity flags only. Retain the runner, not its arguments.
+    match = re.fullmatch(r"((?:python3? -m )?pytest|python3? -m unittest|go test|cargo test|swift test)"
+                         r"(?: +(?:-[qv]+|[a-zA-Z0-9_./][a-zA-Z0-9_.:/-]*))*", command.strip())
+    return match[1] if match else None
+
+
 def codex_parse(ev: dict, acc: Acc):
     kind = ev.get("type")
     if kind == "agent_message.delta":
@@ -408,8 +424,14 @@ def codex_parse(ev: dict, acc: Acc):
         elif item_type == "command_execution":
             if kind == "item.started":
                 acc.tool("執行指令", item.get("command", "")[:160])
-            elif item.get("exit_code") not in (0, None):
-                acc.tool("指令失敗", item.get("command", "")[:160], error=True)
+            else:
+                code = item.get("exit_code")
+                runner = _test_runner(item.get("command"))
+                if runner and type(code) is int and item.get("status") in ("completed", "failed"):
+                    if code != 0 or item["status"] == "completed":
+                        acc.test_runs.append({"runner": runner, "exit_code": code})
+                if code not in (0, None):
+                    acc.tool("指令失敗", item.get("command", "")[:160], error=True)
         elif kind == "item.completed" and item_type == "file_change":
             for change in item.get("changes") or []:
                 acc.tool("修改檔案", change.get("path", ""))

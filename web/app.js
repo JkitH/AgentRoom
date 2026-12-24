@@ -17,6 +17,8 @@ const store = {
   set(k, v) { try { localStorage.setItem("ar." + k, v); } catch (e) {} },
 };
 
+document.documentElement.classList.toggle("reduce-motion", store.get("reduceMotion") === "1");
+
 let ORDER = ["claude", "hermes", "gemini", "codex"];
 let AG = {
   claude: { name: "Claude", color: "#E08262" },
@@ -604,18 +606,18 @@ function skippedHTML(m, done) {
   return `<div class="skipped"><span>沒有執行：</span>${left.map((s) => `<span class="no-i18n">${esc(s.name)}（${esc(s.text)}）</span>`).join("")}</div>`;
 }
 
-function agentMsgHTML(m) {
+function agentMsgHTML(m, version) {
   // What it said on the way: the start of its text, or kept apart when only its last words are the reply (Claude).
   const end = m.thought_end > 0 ? charsEnd(m.text, m.thought_end) : 0, said = end ? m.text.slice(0, end) : typeof m.thought === "string" ? m.thought : "";
+  const reply = m.text.slice(end).trimStart();
   const meta = [m.profile ? profileName(m.profile) : "", prettyModel(m.model), hhmm(m.ts), m.ms ? dur(m.ms) : ""].filter(Boolean).join(" · ");
   return `<div class="m agent" style="--c:${color(speakerId(m))}">
     <div class="av">${portrait(speakerId(m))}</div>
     <div class="said">
-    <div class="who"><b class="no-i18n">${esc(speaker(m))}</b>${m.phase && !m.step && handoffPhase[m.phase] ? `<span class="phase">${handoffPhase[m.phase]}</span>` : ""}<span class="meta">${esc(meta)}</span></div>
+    ${version ? "" : `<div class="who"><b class="no-i18n">${esc(speaker(m))}</b>${m.phase && !m.step && handoffPhase[m.phase] ? `<span class="phase">${handoffPhase[m.phase]}</span>` : ""}<span class="meta">${esc(meta)}</span></div>`}
     ${stepHTML(m.step)}
     ${m.assignment ? `<details class="assignment"><summary>看它收到的交代</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
-    ${processHTML(said, m.tools || [], (m.approvals || []).filter(settled))}
-    <div class="body">${md(m.text.slice(end).trimStart())}</div>
+    ${version ? "" : processHTML(said, m.tools || [], (m.approvals || []).filter(settled)) + `<div class="body">${md(reply)}</div>`}
     ${waitingHTML(m.approvals || [])}
     ${m.quota === "exhausted" || m.rate_limited ? `<details class="err-box"><summary>${m.rate_limited ? "暫時受到限流" : "額度已用完"}</summary><div class="no-i18n">${esc(m.error || "")}</div></details>` :
       m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
@@ -623,7 +625,7 @@ function agentMsgHTML(m) {
     ${m.unsent ? `<button type="button" class="btn soft sm" data-unsent="${esc(m.id)}">還原未送出的草稿</button>` : ""}
     ${m.quota || m.rate_limited ? "" : m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
     </div>
-  </div>`;
+  </div>` + (version ? reviewHTML(version, m.agent, m, said, reply, meta) : "");
 }
 
 // Every way out is a button beside the problem, so nobody has to look for a setting.
@@ -692,49 +694,105 @@ function changedLines(diff) {
   return lines.slice(start + 1).filter((l) => !l.startsWith("\\ ")).map((l) => (l.startsWith("@@") ? "⋯" : l));
 }
 
-function reviewHTML(id, agent, saved, error) {
+// Show only the resulting text of changed hunks. Never run code or open the live folder as a version preview.
+function reviewPreview(files, cache) {
+  const file = files.find(f => f.path === cache.path);
+  if (!file) return "";
+  const options = files.map(f => `<option class="no-i18n"${f === file ? " selected" : ""}>${esc(f.path)}</option>`).join("");
+  let text = "";
+  if (cache.diff?.match(/^@@ /m)) {
+    text = changedLines(cache.diff).filter(line => !line.startsWith("-")).map(line => line.replace(/^[+ ]/, "")).join("\n").trimEnd();
+  }
+  const content = file.status === "D" ? "<p>這個檔案已刪除。</p>"
+    : cache.fileError ? "" : cache.diff == null ? "<p>正在整理改了什麼…</p>"
+    : text ? `<p>修改後的片段</p><pre tabindex="0">${esc(text)}</pre>` : "<p>沒有可預覽的文字。</p>";
+  return `<div class="review-preview"><select aria-label="預覽檔案" class="sp-select" data-preview-file>${options}</select>${content}</div>`;
+}
+
+function reviewHTML(id, agent, m, said = "", reply = "", meta = "") {
   const cache = reviewCache.get(id);
-  const r = cache?.review || saved;
-  const heading = `${aname(agent)} 這一版`;
-  if (!r) return `<section class="review" data-review="${esc(id)}"><b>${esc(heading)}</b>
-    <span>${esc(cache?.error || error || "正在整理改了什麼…")}</span>
-    ${cache?.error ? '<button data-decision="refresh">重新讀取</button>' : ""}</section>`;
-  const pending = r.status === "ready" || r.status === "conflict";
+  const r = cache?.review || m?.review;
+  const files = r?.files || [];
+  const pending = r && ["ready", "conflict"].includes(r.status);
   const disabled = !cache?.review || cache.busy ? "disabled" : "";
   const button = (act, label) => `<button type="button" data-decision="${act}" ${disabled}>${esc(label)}</button>`;
+  const long = reply.length > 140 || reply.split("\n").length > 3;
+  const summary = long ? reply.split("\n").map(plainLine).filter(Boolean).join(" ") : "";
+  const excerpt = summary.length > 140 ? summary.slice(0, 140) + "…" : summary;
+  const paths = files.slice(0, 2).map(f => `<span class="no-i18n">${esc(f.path)}</span>`).join("、");
+  const log = processInside(said, m?.tools || [], (m?.approvals || []).filter(settled));
+  // Only native command results recorded for this version count. A reply, a launch approval
+  // or a started tool cannot prove success, nor can a result from a different snapshot.
+  const tests = m?.review?.commit && m.review.commit === r?.commit
+    ? (m.test_runs || []).filter(t => Number.isInteger(t.exit_code) && t.runner) : [];
+  const failed = tests.some(t => t.exit_code !== 0);
+  const status = failed ? "測試指令失敗" : tests.length ? "測試指令成功" : "尚未驗證";
+  const evidence = tests.map(t => `<code>${esc(t.runner)} · exit ${esc(t.exit_code)}</code>`).join("");
+  const error = cache?.error || cache?.fileError || r?.cleanup_error || (!r && m?.review_error);
+  const loading = cache?.diff == null;
   return `<section class="review" data-review="${esc(id)}">
-    <header><b>${esc(heading)}</b><span>${esc(decisionText[r.status] || r.status)}</span></header>
-    ${r.conflicts?.length ? `<p class="review-error">撞到的檔案：${r.conflicts.map(esc).join("、")}</p>` : ""}
-    <div class="review-files">${r.files?.map(f => `<button type="button" data-file="${esc(f.path)}" ${disabled} aria-expanded="${cache?.path === f.path}"><b>${esc(changeText[f.status] || f.status)}</b><span class="no-i18n">${esc(f.path)}</span><i>${cache?.path === f.path ? "收起" : "看內容"}</i></button>`).join("") || "<span>沒有改到檔案</span>"}</div>
-    ${cache?.path ? `<pre tabindex="0" class="review-patch${cache.diff == null ? " ui-label" : ""}">${(cache.diff == null ? ["正在整理改了什麼…"] : changedLines(cache.diff)).map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
-    ${r.backup ? `<details><summary>想找回這一版</summary><p>在終端機執行：</p><code class="no-i18n">${esc(r.recovery_command || `git branch recovered-${id} ${r.backup}`)}</code></details>` : ""}
-    ${cache?.error || r.cleanup_error ? `<p class="review-error">${esc(cache?.error || r.cleanup_error)}</p>` : ""}
+    <header class="who"><b>${esc(m ? speaker(m) : aname(agent))} 這一版</b><span>${r ? esc(decisionText[r.status] || r.status) : "正在整理改了什麼…"}</span><span class="meta">${esc(meta)}</span></header>
+    ${long ? `<p class="review-summary no-i18n">${esc(excerpt)}</p><details data-part="reply"><summary>查看完整回覆</summary><div class="body">${md(reply)}</div></details>`
+      : reply ? `<div class="body">${md(reply)}</div>` : `<p class="review-summary">${paths}${files.length > 2 ? "…" : ""}</p>`}
+    ${r ? `<div class="review-facts"><span>${files.length ? `變更 ${files.length} 個檔案` : "沒有改到檔案"}</span><span class="review-check${failed ? " review-error" : ""}">${status}</span></div>` : ""}
+    ${r?.conflicts?.length ? `<p class="review-error">撞到的檔案：${r.conflicts.map(esc).join("、")}</p>` : ""}
+    ${error ? `<p class="review-error">${esc(error.replaceAll("「用這一版」", "「採用這版」"))}</p>` : ""}
     ${cache?.error && !cache.review ? '<button data-decision="refresh">重新讀取</button>' : ""}
-    ${pending ? `<p class="review-note">選了就會放進你的資料夾。</p>` : ""}
-    <footer>${pending ? button("merge", "用這一版") + button("discard", "不用，先備份起來") + (r.status === "conflict" ? eligible("worktree").map(a => button("resolve-" + a, "請 " + aname(a) + " 整理")).join("") : "")
-        : r.cleaned ? "<span>副本已經清掉</span>" : button(r.status === "merged" ? "merge" : "discard", "再清一次副本")}</footer>
+    ${pending ? `<p class="review-note">採用會更新資料夾，備份會保留這版並清掉副本。</p>` : ""}
+    <footer>${files.length ? `<button type="button" data-decision="preview" aria-expanded="${!!cache?.preview}" ${disabled}>${cache?.preview ? "收起預覽" : "預覽成果"}</button>` : ""}
+      ${pending ? button("merge", "採用這版") + button("discard", "只留備份") + (r.status === "conflict" ? eligible("worktree").map(a => button("resolve-" + a, "請 " + aname(a) + " 整理")).join("") : "")
+        : !r ? "" : r.cleaned ? "<span>副本已經清掉</span>" : button(r.status === "merged" ? "merge" : "discard", "再清一次副本")}</footer>
+    ${cache?.preview ? reviewPreview(files, cache) : ""}
+    ${r?.backup ? `<details data-part="backup"><summary>想找回這一版</summary><p>在終端機執行：</p><code class="no-i18n">${esc(r.recovery_command || `git branch recovered-${id} ${r.backup}`)}</code></details>` : ""}
+    ${files.length ? `<details data-part="diff"><summary>查看程式碼差異</summary>
+      <div class="review-files">${files.map(f => `<button type="button" data-file="${esc(f.path)}" ${disabled} aria-expanded="${cache?.path === f.path}"><b>${esc(changeText[f.status] || f.status)}</b><span class="no-i18n">${esc(f.path)}</span><i>${cache?.path === f.path ? "收起" : "看內容"}</i></button>`).join("")}</div>
+      ${cache?.path && !cache.fileError ? `<pre tabindex="0" class="review-patch${loading ? " ui-label" : ""}">${(loading ? ["正在整理改了什麼…"] : changedLines(cache.diff)).map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
+    </details>` : ""}
+    ${log || evidence ? `<details data-part="log"><summary>查看執行紀錄</summary>${evidence}${log}</details>` : ""}
   </section>`;
 }
 
 function loadVisibleReviews() {
   const pid = cur?.id;
-  for (const el of document.querySelectorAll("[data-review]")) {
+  for (const el of document.querySelectorAll(".review[data-review]")) {
     const id = el.dataset.review;
     if (reviewCache.has(id)) continue;
     const cache = {};
     reviewCache.set(id, cache);
-    api(`/projects/${pid}/reviews/${id}`).then(async review => {
-        cache.review = review;
-        // Nobody can choose between two file names, so the first change is already open.
-        const first = review.files?.[0]?.path;
-        if (!first || !["ready", "conflict"].includes(review.status)) return;
-        cache.path = first;
-        await api(`/projects/${pid}/reviews/${id}?path=${encodeURIComponent(first)}`).then(r => { if (cache.path === first) cache.diff = r.diff; }, () => { cache.path = null; });
-      })
+    api(`/projects/${pid}/reviews/${id}`).then(review => { cache.review = review; })
       .catch(e => { cache.error = e.message; })
       .finally(() => { if (cur?.id === pid && reviewCache.get(id) === cache) render(); });
   }
 }
+
+async function readReviewFile(id, path) {
+  const cache = reviewCache.get(id), pid = cur.id;
+  if (!cache?.review || cache.busy) return;
+  const request = cache.request = Symbol();
+  cache.path = path;
+  cache.diff = null;
+  cache.fileError = "";
+  render();
+  try {
+    const result = await api(`/projects/${pid}/reviews/${id}?path=${encodeURIComponent(path)}`);
+    if (cache.request !== request) return;
+    if (result.commit !== cache.review.commit) throw new Error("這一版剛剛更新過，請再看一次。");
+    cache.diff = result.diff;
+  } catch (e) {
+    if (cache.request !== request) return;
+    cache.fileError = e.message;
+    cache.path = null;
+    cache.preview = false;
+  }
+  if (cur?.id === pid && reviewCache.get(id) === cache) render();
+}
+
+$("#msgs").addEventListener("change", e => {
+  if (!e.target.matches("[data-preview-file]")) return;
+  const id = e.target.closest(".review").dataset.review;
+  const file = reviewCache.get(id)?.review?.files[e.target.selectedIndex];
+  if (file) readReviewFile(id, file.path);
+});
 
 $("#msgs").addEventListener("click", async e => {
   const btn = e.target.closest("[data-decision], [data-file]");
@@ -745,23 +803,28 @@ $("#msgs").addEventListener("click", async e => {
   const cache = reviewCache.get(id), action = btn.dataset.decision;
   if (action === "refresh") { reviewCache.delete(id); render(); return; }
   if (!cache?.review || cache.busy) return;
+  if (action === "preview") {
+    cache.preview = !cache.preview;
+    if (cache.preview && !cache.path) return readReviewFile(id, cache.review.files[0].path);
+    return render();
+  }
+  if (btn.hasAttribute("data-file")) {
+    if (cache.path !== btn.dataset.file) return readReviewFile(id, btn.dataset.file);
+    cache.request = cache.path = null;
+    cache.preview = false;
+    return render();
+  }
   const route = `/projects/${pid}/reviews/${id}`;
   try {
     cache.error = "";
-    if (btn.hasAttribute("data-file")) {
-      const path = btn.dataset.file;
-      if (cache.path === path) { cache.path = null; render(); return; }
-      cache.path = path; cache.diff = null; render();
-      const result = await api(route + "?path=" + encodeURIComponent(path));
-      if (cache.path === path) cache.diff = result.diff;
-    } else if (action.startsWith("resolve-")) {
+    if (action.startsWith("resolve-")) {
       cache.busy = true; render();
       await api(route, {method: "POST", body: {action: "resolve", agent: action.slice(8), commit: cache.review.commit,
         ui_language: I18N.lang, expected_remote_revision: onHost() ? groupRevision : undefined}});
     } else {
       cache.busy = true; render();
       const result = await api(route, {method: "POST", body: {action, commit: cache.review.commit}});
-      reviewCache.set(id, {review: result});
+      if (cur?.id === pid && reviewCache.get(id) === cache) reviewCache.set(id, {review: result});
     }
   } catch (err) { cache.error = err.message; }
   finally { cache.busy = false; if (cur?.id === pid) render(); }
@@ -811,9 +874,8 @@ function render() {
         for (const a of m.agents) {
           const done = pairedReplies.get(m.id + a);
           const live = runs.find(r => r.user_id === m.id && r.agent === a);
-          h += `<div class="one">` + (done ? agentMsgHTML(done) : live ? liveHTML(live) : "");
-          if (m.worktrees?.[a] && !live && !done?.prepare_failed && !done?.cancelled_checkout)
-            h += reviewHTML(m.worktrees[a], a, done?.review, done?.review_error);
+          const version = !live && !done?.prepare_failed && !done?.cancelled_checkout && m.worktrees?.[a];
+          h += `<div class="one">` + (done ? agentMsgHTML(done, version) : live ? liveHTML(live) : version ? reviewHTML(version, a) : "");
           h += `</div>`;
         }
         h += `</div>`;
@@ -835,7 +897,13 @@ function render() {
   const expanded = [...box.querySelectorAll(".live .live-process details[open]")].map(el => el.closest(".live").id);
   const reading = new Map([...box.querySelectorAll(".live-approvals .approval")].map(card => [card.dataset.approval, card]));
   const focused = document.activeElement?.closest(".live-approvals .approval") && document.activeElement;
+  const openParts = [...box.querySelectorAll(".review details[open][data-part]")].map(el =>
+    [el.closest(".review").dataset.review, el.dataset.part]);
   box.innerHTML = h;
+  for (const [id, part] of openParts) {
+    const detail = box.querySelector(`.review[data-review="${CSS.escape(id)}"] [data-part="${part}"]`);
+    if (detail) detail.open = true;
+  }
   for (const card of box.querySelectorAll(".live-approvals .approval")) {
     const same = reading.get(card.dataset.approval);
     if (same) card.replaceWith(same);
@@ -2017,18 +2085,19 @@ function renderSettingsPage() {
   const nav = page.querySelector(".sp-nav");
   const body = page.querySelector(".sp-body");
   const sections = [
-    ["sp-agents", "夥伴"],
-    ["sp-custom", "自己加的夥伴"],
-    ["sp-hermes", "Hermes 的身分"],
-    ["sp-policy", "要不要先問你"],
-    ["sp-look", "外觀與語言"],
-    ["sp-behavior", "對話習慣"],
-    ["sp-machines", "電腦與連線"],
-    ["sp-system", "進階"],
+    ["sp-agents", "夥伴", ["sp-agents", "sp-custom", "sp-hermes"]],
+    ["sp-policy", "對話與權限", ["sp-policy", "sp-behavior"]],
+    ["sp-look", "外觀與語言", ["sp-look"]],
+    ["sp-machines", "進階", ["sp-machines", "sp-system"]],
   ];
+  const [group, , panes] = sections.find(([, , ids]) => ids.includes(settingsPane)) || sections[0];
   if (!settingsData.agents[settingsAgent]) settingsAgent = "claude";
   nav.innerHTML = sections.map(([id, title]) =>
-    `<button type="button" class="sp-nav-btn" aria-current="${id === settingsPane}" data-sp-jump="${id}">${esc(title)}</button>`).join("");
+    `<button type="button" class="sp-nav-btn" aria-current="${id === group}" data-sp-jump="${id}">${esc(title)}</button>`).join("");
+  const companions = group === "sp-agents";
+  const agentNav = companions ? `<div class="sp-agent-nav">` +
+    [["sp-agents", "內建夥伴"], ["sp-custom", "自己加的夥伴"], ["sp-hermes", "Hermes 的身分"]].map(([id, title]) =>
+      `<button type="button" aria-current="${settingsPane === id}" aria-controls="${id}" ${id === "sp-agents" ? "" : `data-sp-jump="${id}"`}>${title}</button>`).join("") + "</div>" : "";
 
   // everyone stands in a row; pick one to see their settings
   const known = [...Object.keys(settingsData.agents), ...localHermes.map((x) => "hermes:" + x.id), ...agentOrder.filter((a) => allAgents[a].custom)];
@@ -2036,7 +2105,7 @@ function renderSettingsPage() {
   const castHTML = `<div class="cast" role="tablist" aria-label="夥伴">` + known.map((a) => {
     const on = settingsData.agents[a]?.enabled !== false;
     const pose = !on ? "missing" : {login: "sleep", error: "sleep", missing: "missing", cli_missing: "missing", off: "missing"}[(allAgents[a] || AG[a])?.state] || "ok";
-    return `<button type="button" role="tab" aria-selected="${a === settingsAgent}" data-cast="${esc(a)}"><span class="hold">${portrait(a, pose)}</span><span class="nm">${anyName(a, nameOf(a))}</span></button>`;
+    return `<button type="button" role="tab" aria-selected="${settingsPane === "sp-agents" && a === settingsAgent}" data-cast="${esc(a)}"><span class="hold">${portrait(a, pose)}</span><span class="nm">${anyName(a, nameOf(a))}</span></button>`;
   }).join("") + `<button type="button" role="tab" aria-selected="false" data-cast="+"><i class="plus"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></i><span class="nm">加一位</span></button></div>`;
 
   const agHTML = Object.keys(settingsData.agents).map((a) => {
@@ -2091,13 +2160,14 @@ function renderSettingsPage() {
     return `<div class="sp-card" id="sp-agent-${esc(a)}" style="--c:${color(a)}">` +
       `<div class="sp-card-head">` +
         `<div class="sp-agent-id"><div><h3 class="no-i18n">${esc(st.name || a)}</h3><p class="sp-desc">${esc(cfgA.enabled ? AGENT_DESC[a] || "" : "關閉中，不會出現在對話框上。")}</p></div></div>` +
-        `<div class="sp-card-right">${activeState === "ok" && !dual ? "" : stPills}` +
+        `<div class="sp-card-right">${stPills}` +
         (cfgA.enabled && activeState === "login" ? `<button type="button" class="btn main sm" data-sp-login="${esc(a)}">登入</button>` : "") +
         `<label class="sp-switch" title="開啟或關閉 ${esc(st.name || a)}"><input type="checkbox" data-sp-enable="${esc(a)}"${cfgA.enabled ? " checked" : ""}><span></span></label></div>` +
       `</div>` +
       (cfgA.enabled && st.hint && activeState !== "ok" ? `<div class="sp-warn">${esc(st.hint)}</div>` : "") +
-      `<div class="face-sec"><b>角色</b>${explain("選一個喜歡的樣子，同一個角色只能給一位。")}${facePicker(a)}</div>` +
       (cfgRows ? `<div class="sp-subrows">${cfgRows}</div>` : "") +
+      (a === "hermes" ? `<button type="button" class="sp-btn" aria-controls="sp-hermes" data-edit-names>設定 Hermes 暱稱</button>` : "") +
+      `<details class="face-more face-sec"><summary>更換角色外觀</summary><p class="sp-desc">選一個喜歡的樣子，同一個角色只能給一位。</p>${facePicker(a)}</details>` +
     `</div>`;
   }).join("");
 
@@ -2207,6 +2277,14 @@ function renderSettingsPage() {
       <div class="sp-ctrl"><div class="sp-pills" role="group" aria-label="語言" id="settingsLanguages"></div></div>
     </div>
     <div class="sp-subrow">
+      <div class="sp-info"><b>角色外觀</b></div>
+      <div class="sp-ctrl"><button type="button" id="spCharacters" class="sp-btn">更換角色外觀</button></div>
+    </div>
+    <div class="sp-subrow">
+      <div class="sp-info"><b>減少動畫</b>${explain("系統已開啟減少動態效果時，會自動減少動畫。")}</div>
+      <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spReduceMotion" aria-label="減少動畫"${document.documentElement.classList.contains("reduce-motion") ? " checked" : ""}><span></span></label></div>
+    </div>
+    <div class="sp-subrow">
       <div class="sp-info"><b>改完自動更新預覽</b>${explain("預覽打開時，夥伴每次做完就重新整理。")}</div>
       <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spPvAuto" aria-label="改完自動更新預覽"${pvAutoOn ? " checked" : ""}><span></span></label></div>
     </div>
@@ -2241,16 +2319,18 @@ function renderSettingsPage() {
 
   const scroll = body.dataset.pane === settingsPane ? body.scrollTop : 0;
   const opened = [...body.querySelectorAll("details[open] [data-faces]")].map((x) => x.dataset.faces);
-  const pane = (id, title, lead, html) => `<section class="sp-sec" id="${id}"${id === settingsPane ? "" : " hidden"}>${title ? `<h2>${title}</h2>` : ""}${lead ? `<p class="sp-lead">${lead}</p>` : ""}${html}</section>`;
+  const visible = id => companions ? id === settingsPane : panes.includes(id);
+  const pane = (id, title, lead, html) => `<section class="sp-sec" id="${id}"${visible(id) ? "" : " hidden"}>${title ? `<h2>${title}</h2>` : ""}${lead ? `<p class="sp-lead">${lead}</p>` : ""}${html}</section>`;
   body.innerHTML =
-    pane("sp-agents", "", "", castHTML + agHTML) +
+    (companions ? castHTML + agentNav : "") +
+    pane("sp-agents", "", "", agHTML) +
     pane("sp-custom", "", "", "") +
     pane("sp-hermes", "Hermes 的身分", "同一個 Hermes 可以有好幾個分身，各有自己的記憶和個性。", hermesHTML) +
     pane("sp-policy", "", "", "") +
-    pane("sp-look", "外觀與語言", "", lookHTML) +
     pane("sp-behavior", "對話習慣", "", behaviorHTML) +
+    pane("sp-look", "外觀與語言", "", lookHTML) +
     pane("sp-machines", "電腦與連線", "", machinesHTML) +
-    pane("sp-system", "進階", "", systemHTML);
+    pane("sp-system", "系統設定", "", systemHTML);
   body.dataset.pane = settingsPane;
 
   customManager.render();
@@ -2259,10 +2339,27 @@ function renderSettingsPage() {
   body.scrollTop = scroll;
   body.querySelector("[data-hermes-host]")?.addEventListener("click", e => chooseHermesHost(e.currentTarget));
   wireFaces(body);
-  body.querySelector(`.cast [aria-selected=true]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  nav.querySelectorAll("[data-sp-jump]").forEach((b) => {
-    b.onclick = () => { settingsPane = b.dataset.spJump; renderSettingsPage(); nav.querySelector(`[data-sp-jump="${settingsPane}"]`).focus({ focusVisible: false }); };
+  if (settingsPane === "sp-agents") body.querySelector(".cast [aria-selected=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  page.querySelectorAll(".sp-nav [data-sp-jump], .sp-agent-nav button, [data-edit-names]").forEach((b) => {
+    b.onclick = () => {
+      const sub = !b.closest(".sp-nav");
+      settingsPane = b.dataset.spJump || b.getAttribute("aria-controls");
+      renderSettingsPage();
+      page.querySelector(`${sub ? ".sp-agent-nav" : ".sp-nav"} [aria-current=true]`)?.focus({ focusVisible: false });
+    };
   });
+  body.querySelector("#spCharacters").onclick = () => {
+    settingsPane = "sp-agents";
+    renderSettingsPage();
+    const faces = body.querySelector(".face-sec");
+    faces.open = true;
+    faces.querySelector("summary").focus();
+    faces.scrollIntoView({ block: "nearest" });
+  };
+  body.querySelector("#spReduceMotion").onchange = (e) => {
+    document.documentElement.classList.toggle("reduce-motion", e.target.checked);
+    store.set("reduceMotion", e.target.checked ? "1" : "0");
+  };
   body.querySelectorAll("[data-cast]").forEach((b) => {
     b.onclick = () => {
       const a = b.dataset.cast;
@@ -2554,9 +2651,9 @@ async function addProject(path, host, name) {
     if (name) body.name = name;
     const j = await api("/projects", { method: "POST", body });
     await loadProjects();
-    Setup.folderChosen(j.project);
     if (host !== "host" && !j.project.host && HOST_SSH) toast("這個資料夾已經在清單裡了");
-    openProject(j.project.id);
+    await openProject(j.project.id);
+    Setup.folderChosen(j.project);
     return true;
   } catch (e) { toast(e.message); return false; }
 }

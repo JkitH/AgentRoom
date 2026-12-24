@@ -16,7 +16,7 @@ The DMG includes Python and Git. You can use **Separate copies** on this Mac wit
 
 1. Open [AgentRoom-universal.dmg](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg), drag AgentRoom to **Applications** and eject the disk image.
 2. Install the agent CLIs on the Mac that holds the project. Start with one for a chat or two for **Separate copies**. Open AgentRoom from Applications.
-3. In the welcome window, sign in to an agent and choose a folder. If you skip setup, use **Add folder → This Mac** in the sidebar. You can return to **Settings → Replay setup** at any time.
+3. AgentRoom checks your agents automatically. When one is ready, choose a local or remote folder to open the chat. Expand the agent list for installation and sign-in options. If you skip setup, use **Add folder → This Mac** in the sidebar. Use **Settings → Replay setup** to try a guided first message.
 4. Select an agent above the message box and ask “Run `pwd` and show me the result.” Check that the reply names the folder you selected.
 
 **App and browser.** Launch the installed app to start the service. You can also open [AgentRoom in Safari or Chrome](http://127.0.0.1:8790/) on the same Mac. If port 8790 is busy, check `~/Library/Application Support/AgentRoom/port` for the port in use. Closing the window leaves the service running. **⌘Q** stops it and any active work.
@@ -83,7 +83,9 @@ Legacy API clients must explicitly set `allow_handoff: true` on each single-agen
 
 The DMG uses its own Git for local reviews. For source installations or SSH projects, the project Mac needs Git 2.38 or later. Every version starts from the current content of the folder, including uncommitted changes. Each agent asks before it starts. Choosing **Yes, start editing** covers that run, with no further prompts for individual edits.
 
-- Choose **Use this version** to put a change in your folder or **Don’t use it, keep a backup** to set it aside. The card includes a recovery command.
+- Each card shows a reply or file summary, file count and verification status. **Preview** shows the edited text sections. Expand **View code changes** or **View activity** for details.
+- A test status requires a recorded result from a recognized Codex test command in that run. **Not verified** means no such result is available. A successful exit does not establish test coverage.
+- Choose **Use this version** to put a change in your folder or **Keep backup only** to set it aside. The card includes a recovery command.
 - When you select **Use this version**, AgentRoom checks for uncommitted changes, including new files created while you waited. If it finds any, it applies the edits without staging or committing anything. If both changed the same lines, the folder stays as it was.
 - If a merge conflicts, ask an agent to prepare a fix in a fresh worktree. Approve the new run and review the result before merging.
 - If the folder has no commits, choose **Save and start**, or let only Claude or Codex edit while the others read. **A single editor changes your original files immediately.**
@@ -92,7 +94,7 @@ The DMG uses its own Git for local reviews. For source installations or SSH proj
 
 Each folder starts with **Always ask**. The current setting is shown beside the send button. In a single-agent chat, a card appears when the CLI asks for permission. Its own rules may already allow an operation. Review the command or proposed changes, then choose **Allow once** or **Deny**. Where offered, **Allow this run** expires when that run ends. Handoffs and reviews start with fresh permissions.
 
-For a trusted local folder, click **Always ask** beside the send button, or open **Settings → Ask you first?**, then choose **Auto** or **Always allow** and confirm. It applies from the next message, and the chat records what was done. With **Auto**, less common actions such as extra permissions and Claude MCP tools still ask. **Always allow** lets every request go ahead. Both still ask before agents make separate copies, and Teamwork continues to show each permission request. Folders on another computer can’t use this setting.
+For a trusted local folder, click **Always ask** beside the send button, or open **Settings → Chat & permissions → Ask you first?**, then choose **Auto** or **Always allow** and confirm. It applies from the next message, and the chat records what was done. With **Auto**, less common actions such as extra permissions and Claude MCP tools still ask. **Always allow** lets every request go ahead. Both still ask before agents make separate copies, and Teamwork continues to show each permission request. Folders on another computer can’t use this setting.
 
 **Commands can modify or delete files outside the project.** The setting survives restarts. Switch back to **Always ask** at any time. Stop the current run if necessary. A decision already delivered cannot be recalled.
 
@@ -108,7 +110,7 @@ A request must offer both **Allow once** and **Allow for this run** to qualify. 
 | [Antigravity](docs/D4-acceptance.zh-TW.md) | Install Google’s `agy` CLI even if you have the desktop app. Select a Gemini model. Single-agent turns use `agy acp --stdio` in default mode. Tested with 1.5.31. | Recognized `run_command`, `write_file` and `edit_file` requests. |
 | [Hermes](docs/D3-acceptance.zh-TW.md) | Native and Docker TUI gateways use each instance’s rules. Check the profile and working directory. Next to other agents, Hermes 1.0 and later can read, search and edit files but not run commands, and AgentRoom refuses edits outside its copy. The legacy local CLI skips per-command approvals. | Gateway commands that support approval for the run. |
 
-Give Hermes instances nicknames in **Settings → Hermes profiles**. Mount the project directory in an existing Docker container. Change the model in Hermes, then click **Check agents again**. Unlinking an instance preserves its files and conversations.
+Give Hermes instances nicknames in **Settings → Agents → Hermes profiles**. Mount the project directory in an existing Docker container. Change the model in Hermes, then click **Check agents again**. Unlinking an instance preserves its files and conversations.
 
 [Agent controls screenshot](docs/images/sidebar-hover.png) · [Settings screenshot](docs/images/settings-agents.png) · [Approval notices](docs/D5-acceptance.zh-TW.md) · [Group approvals](docs/D6-acceptance.zh-TW.md) · [Project policies](docs/D7-acceptance.zh-TW.md)
 
@@ -130,7 +132,7 @@ SSH lets the app work on remote files. The web interface still listens on the lo
 
 Custom agents run individually on this Mac. **They can execute commands or edit files without approval cards.** A temporary test folder changes the working directory and leaves the CLI’s file permissions unchanged.
 
-1. Open **Settings → Custom agents → Add agent**. Enter a name, set **Command** to `python3` and click **Check**.
+1. Open **Settings → Agents → Custom agents → Add agent**. Enter a name, set **Command** to `python3` and click **Check**.
 2. Add two arguments in separate fields, `-u` and the absolute path to one of the examples below. Keep the path in one field, even if it contains spaces. Select the matching output format.
 3. Open **Test run**, enter a message and choose a temporary folder. Check the command and folder, then run the example. You should see the working directory and the first chunk, followed two seconds later by the second chunk and your message. Click **Save** and select the new agent in a local project.
 
