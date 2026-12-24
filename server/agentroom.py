@@ -53,6 +53,8 @@ import codex_cli
 import hermes_instances
 import hermes_worktree
 import handoff
+import live_plan
+import quota
 import team_room
 import team_files
 import pairing
@@ -1711,6 +1713,10 @@ def render_history(msgs: list, budget: int, per_msg: int, root: str = "") -> str
     blocks = []
     used = 0
     for m in reversed(msgs):
+        # The plan supplies scoped requirements and inserted jobs explicitly.
+        # Preserve the original message offsets used by the session cursor.
+        if m.get("scope") == "step" or m.get("action") in ("insert", "stash", "reassign", "auto_takeover"):
+            continue
         text = m.get("text") or ""
         if m.get("error"):
             text = (text + "\n" if text else "") + f"（這一輪出錯：{m['error']}）"
@@ -1780,7 +1786,7 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
 # ------------------------------------------------------------------ turns
 
 RUNNING: dict = {}  # run_id -> Turn
-PAUSED: dict = {}  # explicit pauses only; never restart a writer on service startup
+PAUSED: dict = {}  # explicit pauses or blocked handoffs; never restart a writer on service startup
 STOP_GRACE_SECONDS = 3
 FILES_ONLY_GRACE_SECONDS = 12  # Longer than hermes_gateway.py waits for an edit that is being written.
 
@@ -2010,7 +2016,7 @@ class Turn:
                         return
                     if ok and not self.stopped:
                         append_message(self.pid, update.message)
-                        self.task.notes.append(update.message["text"])
+                        self.task.plan.remember(update.message)
                         self.files = self.files + update.message.get("files", [])
                         update.accepted = True
                     elif unsupported and not self.stopped:
@@ -2675,6 +2681,8 @@ class Turn:
         following, err = step_turn(self.project, self.steps, self.step + 1, load_config(), self.files, results)
         if err:
             msg["error"] = f"{self.steps[self.step + 1]['name']} 沒有接手：{err}"
+            if self.task:
+                msg["handoff_blocked"] = True
             return None
         following.user_msg = self.user_msg
         return following
@@ -2770,12 +2778,20 @@ class Turn:
                 self.correction = None
             if self.assisting:
                 msg["assisting"] = True
-            if self.live_message and msg.get("error") and not acc.activity:
+            if self.task and not self.stopped and not self.assisting:
+                confirmed = quota.exhausted(self.agent, acc)
+                if confirmed or quota.suspected(self.agent, acc):
+                    self.task.changed = True
+                    msg["quota"] = "exhausted" if confirmed else "unconfirmed"
+                    msg["error"] = msg.get("error") or "這一步可能因額度不足而中斷，請確認後再接續。"
+            if (self.live_message and msg.get("error") and not acc.activity and not msg.get("quota")
+                    and (self.live_message.get("text") or self.live_message.get("files"))):
                 msg["unsent"] = self.live_message
             if self.phase:
                 msg["phase"] = self.phase
             msg.update(self.identity)
             following = self.followup(msg, acc)
+            assigned = bool(self.steps and following)
             if following and (self.controlled or following.controlled):
                 # Mixed projects can cross the SSH boundary. No grant crosses it.
                 if ((self.host and not following.controlled)
@@ -2800,6 +2816,9 @@ class Turn:
                     following.handoff_from = self.identity.get("instance_name") or AGENTS[self.agent]["name"]
             if self.steps:
                 msg["step"] = self.step_info()
+                if self.task and (msg.get("handoff_blocked") or (assigned and not following)):
+                    self.task.changed = True
+                    msg["handoff_blocked"] = True
             if following or self.phase or msg.get("limit_reached"):
                 msg.update(hops=self.hops, limit=self.limit)
             if self.approvals:
@@ -2808,7 +2827,7 @@ class Turn:
             msg["run_id"] = self.run_id
             if self.parallel or self.steps or msg.get("phase") or msg.get("limit_reached"):
                 msg["request_id"] = self.user_msg["id"]
-            if self.replacement:
+            if self.replacement or msg.get("quota"):
                 msg["interrupted"] = True
             append_message(self.pid, msg)
             if following and following.parallel:
@@ -2838,6 +2857,7 @@ class Turn:
                 following = self.task.advance(self, msg, following, acc.completed)
             elif following and self.task:
                 following.task = self.task
+                self.task.plan.prepare(following)
             if following:
                 RUNNING[following.run_id] = following
             elif not self.assisting and not self.replacement:
@@ -3072,24 +3092,31 @@ class Correction:
         self.done = threading.Event()
 
 
-def live_order(project, current, body, action):
+def live_order(project, current, body, action, *, readonly=None):
     # Store the requested identity and permission limits, not a resolved
     # process or grant. Resolve again whenever the order actually starts.
-    text = body.get("text")
+    text = body.get("text", "")
     raw = body.get("files", [])
-    if not isinstance(text, str) or not isinstance(raw, list) or len(raw) > 20:
+    scope = body.get("scope", "all")
+    if (not isinstance(text, str) or not isinstance(raw, list) or len(raw) > 20
+            or scope not in ("all", "step")):
         raise ValueError("訊息或附件格式錯誤。")
     files = att.valid(project["path"], raw, local=not is_host(project))
-    if len(files) != len(raw) or (not text.strip() and not files):
+    control = action in ("reassign", "fallback", "auto_takeover")
+    if (len(files) != len(raw) or (control and (text.strip() or files))
+            or (not text.strip() and not files and not control and action not in ("takeover", "resume"))):
         raise ValueError("請再確認訊息和附件。")
     step = {k: body.get(k, "") for k in ("agent", "instance", "mention", "expected_recipient", "expected_approval")}
     if any(not isinstance(v, str) for v in step.values()) or step["agent"] not in AGENTS:
         raise ValueError("請選擇內建夥伴。")
-    step.update(text=text.strip() or "請看附件。", context="", expected_remote_revision=body.get("expected_remote_revision"),
-                readonly=action == "assist" or current.parallel)
-    return {"step": step, "policy": body.get("expected_policy_revision"), "english": body.get("ui_language") == "en",
+    step.update(text=text.strip() or ("請看附件。" if files else ""), context="", name=AGENTS[step["agent"]]["name"],
+                expected_remote_revision=body.get("expected_remote_revision"),
+                readonly=action == "assist" or (current.parallel if readonly is None else readonly))
+    return {"step": step, "policy": body.get("expected_policy_revision"),
+            "english": body.get("ui_language", "en" if current.english_replies else "zh") == "en",
+            "readonly_revision": body.get("readonly_revision"),
             "message": {"id": "m_" + uuid.uuid4().hex[:12], "role": "user", "agent": step["agent"],
-                        "text": text.strip(), "files": files, "action": action, "ts": now_ms()}}
+                        "text": text.strip(), "files": files, "action": action, "ts": now_ms(), "scope": scope}}
 
 
 def resolve_order(pid, order, previous=None):
@@ -3104,9 +3131,9 @@ def resolve_order(pid, order, previous=None):
     if len(att.valid(project["path"], files, local=not is_host(project))) != len(files):
         raise ValueError("請再確認訊息和附件。")
     index = previous.step if previous else 0
-    steps = list(previous.steps) if previous and previous.steps else [step]
-    if previous and previous.steps:
-        step.update(text=steps[index]["text"], context=steps[index]["context"])
+    steps = list(order.get("steps") or previous.task.plan.steps) if previous else [step]
+    if previous:
+        step = live_plan.retarget(steps[index], order)
     steps[index] = step
     step["name"] = AGENTS[step["agent"]]["name"]
     turn, error = step_turn(project, steps, index, load_config(), files, previous.results if previous else (),
@@ -3119,7 +3146,7 @@ def resolve_order(pid, order, previous=None):
         # run_once probes the gate again before a continuation sends a prompt.
         turn.phase = "assigned"
     step["name"] = turn.identity.get("instance_name") or step["name"]
-    if previous and previous.steps:
+    if previous and len(steps) > 1:
         turn.text = step_prompt(steps, index, previous.results)
     else:
         turn.steps = []
@@ -3131,6 +3158,21 @@ def resolve_order(pid, order, previous=None):
     turn.live_message = order["message"]
     if turn.profile:
         order["message"]["profile"] = turn.profile
+    order["step"]["name"] = step["name"]
+    return turn
+
+
+def check_live_step(project, steps, index):
+    """Same identity and permission checks for scheduled edits and immediate handoffs."""
+    step = steps[index]
+    turn, error = step_turn(project, steps, index, load_config(), literal=not step["mention"])
+    if error:
+        raise ValueError(error)
+    if turn.controlled and not turn.ssh_current():
+        raise ValueError(ssh_approvals.CHANGED)
+    if not turn.parallel and turn.approval()["mode"] in ("legacy_hermes", "legacy_handoff"):
+        raise ValueError("這位夥伴無法逐筆核准，請改用單獨對話。")
+    step["name"] = turn.identity.get("instance_name") or AGENTS[turn.agent]["name"]
     return turn
 
 
@@ -3143,12 +3185,108 @@ class LiveTask:
         self.ended = False
         self.queue = None
         self.helpers = {}
-        self.notes = []
+        self.plan = live_plan.Plan(first)
         self.reports = {}
 
     def snapshot(self):
-        return {"queue": self.queue["message"] if self.queue else None, "ended": self.ended,
+        return {**self.plan.snapshot(), "queue": self.queue["message"] if self.queue else None, "ended": self.ended,
                 "helpers": [item["order"]["message"] for item in self.helpers.values()]}
+
+    def set_fallback(self, current, body):
+        plan = self.plan
+        if body.get("clear") is True:
+            plan.fallback = None
+        else:
+            remaining = plan.steps[plan.index:]
+            order = live_order(current.project, current, body, "fallback", readonly=all(s["readonly"] for s in remaining))
+            key = order["step"]["expected_recipient"]
+            if key in plan.exhausted or all(s["expected_recipient"] == key for s in remaining):
+                raise ValueError("請選擇另一位有額度的備援夥伴。")
+            # Validate both routes if this plan contains read and write jobs.
+            for access in {s["readonly"] for s in remaining}:
+                original = next(s for s in remaining if s["readonly"] == access)
+                candidate = live_plan.retarget(original, order)
+                check_live_step(current.project, [candidate], 0)
+                order["step"]["name"] = candidate["name"]
+            plan.fallback = order
+        plan.revision += 1
+
+    def insert(self, current, body):
+        plan = self.plan
+        if len(plan.steps) >= MAX_STEPS:
+            raise ValueError(f"一次最多分派 {MAX_STEPS} 段。")
+        if type(body.get("readonly")) is not bool or body.get("position") not in ("next", "last"):
+            raise ValueError("請指定插入位置及這一步的權限。")
+        order = live_order(current.project, current, body, "insert", readonly=body["readonly"])
+        step = order["step"]
+        if step["expected_recipient"] in plan.exhausted:
+            raise ValueError("這位夥伴的額度已用完。")
+        step.update(context=plan.steps[plan.index]["context"], files=order["message"]["files"])
+        steps = list(plan.steps)
+        index = plan.index + 1 if body["position"] == "next" else len(steps)
+        steps.insert(index, step)
+        target = check_live_step(current.project, steps, index)
+        message = order["message"]
+        message.update(target.identity, index=index, name=step["name"])
+        plan.apply(current, steps, message)
+        append_message(self.pid, message)
+
+    def assignment(self, current, order, indices):
+        plan = self.plan
+        steps = list(plan.steps)
+        old = steps[indices[0]]
+        key = order["step"]["expected_recipient"]
+        if key in plan.exhausted and key != old["expected_recipient"]:
+            raise ValueError("這位夥伴的額度已用完。")
+        if key == old["expected_recipient"] and not (plan.blocked and indices[0] == plan.index):
+            raise ValueError("請選擇另一位夥伴。")
+        for index in indices:
+            steps[index] = live_plan.retarget(steps[index], order)
+        for index in indices:
+            target = check_live_step(current.project, steps, index)
+        order["steps"] = steps
+        order["step"]["name"] = steps[indices[0]]["name"]
+        order["message"].update(target.identity, previous_name=old["name"], name=order["step"]["name"],
+                                indices=indices, recipient=key)
+        return steps
+
+    def stash(self, current, body):
+        order = live_order(current.project, current, dict(body, agent=current.agent), "stash")
+        msg = order["message"]
+        msg.update(current.identity)
+        self.plan.remember(msg, pending=True)
+        append_message(self.pid, msg)
+
+    def pause(self, current, kind, reason):
+        self.ended = False
+        self.plan.block(kind, reason)
+        current.replacement = None
+        for key in list(self.helpers):
+            self.leave(key)
+        PAUSED[self.pid] = current
+
+    def on_quota(self, current, msg):
+        plan = self.plan
+        if msg["quota"] != "exhausted":
+            return self.pause(current, "quota", "無法確認是否額度用完，請決定要重試或換人。")
+        plan.exhausted.add(current.nickname_key or current.agent)
+        backup = plan.fallback
+        if not backup:
+            return self.pause(current, "quota", "額度已用完，請換人接手或等額度恢復後重試。")
+        if backup["step"]["expected_recipient"] in plan.exhausted:
+            plan.fallback = None
+            return self.pause(current, "quota", "備援夥伴也沒有可用額度，請選擇其他夥伴。")
+        # Never infer a safe shutdown from a disconnected remote transport.
+        if current.controlled or current.remote or not current.proc or current.proc.returncode is None:
+            return self.pause(current, "quota", "無法確認原工作已停止，請先確認再接續。")
+        order = dict(backup, step=dict(backup["step"]), english=current.english_replies,
+                     message=dict(backup["message"], id="m_" + uuid.uuid4().hex[:12],
+                                  ts=now_ms(), action="auto_takeover"))
+        try:
+            self.assignment(current, order, plan.indices(plan.index, True))
+            return self.restart(current, order, msg["text"] or current.live_text)
+        except (ValueError, OSError) as exc:
+            return self.pause(current, "handoff", str(exc))
 
     def discard(self, order, reason):
         # Leave the unsent text recoverable, without adding it to agent prompts.
@@ -3202,18 +3340,31 @@ class LiveTask:
         if current.controlled and current.proc and current.proc.returncode != 0:
             raise ValueError("無法確認遠端工作已停止，請檢查後再接續。")
         turn = resolve_order(self.pid, order, current)
+        if not turn.parallel and turn.approval()["mode"] in ("legacy_hermes", "legacy_handoff"):
+            raise ValueError("這位夥伴無法逐筆核准，請改用單獨對話。")
         turn.task = self
         turn.user_msg = self.request
         self.ended = False
         self.leave(turn.nickname_key or turn.agent)
-        self.notes.append(order["step"]["text"])
-        turn.files = current.files + turn.files
+        message = order["message"]
+        if message["action"] in ("reassign", "auto_takeover", "takeover", "resume"):
+            self.plan.apply(turn, turn.steps or [live_plan.single_step(turn)], message)
+            self.plan.exhausted.discard(turn.nickname_key or turn.agent)
+        self.plan.remember(message, position=order.get("note_position"))
         original = turn.text if turn.steps else self.request["text"]
         turn.text = ("接續剛才中斷的任務。先確認現有檔案與已完成的操作，避免重做。"
-                     "\n【原本工作】\n" + original + "\n【中斷前的回覆】\n" + partial[-6000:]
-                     + "\n【使用者補充，最新指示優先】\n" + "\n".join(self.notes)[-24000:])
-        append_message(self.pid, order["message"])
+                     "\n【原本工作】\n" + original + "\n【中斷前的回覆】\n" + partial[-6000:])
+        self.plan.prepare(turn)
+        append_message(self.pid, message)
         return turn
+
+    def resume(self, current, order):
+        following = self.restart(current, order, current.live_text)
+        if following.parallel:
+            following.shared_history = messages(self.pid)
+        PAUSED.pop(self.pid)
+        RUNNING[following.run_id] = following
+        threading.Thread(target=run_chain, args=(following,), daemon=True).start()
 
     def advance(self, current, msg, following, completed):
         # The old CLI has exited and its approval inbox has closed by now.
@@ -3228,23 +3379,41 @@ class LiveTask:
                     self.reports[key] = msg["text"][-3000:]
                     if "pending" in item:
                         self.assist(key, item.pop("pending"))
+        elif msg.get("quota"):
+            following = self.on_quota(current, msg)
+        elif msg.get("handoff_blocked"):
+            # The previous step succeeded. Do not offer to repeat its edits
+            # when only the next assignment failed its dispatch checks.
+            waiting = live_plan.WaitingStep(current, msg["text"])
+            self.plan.move(waiting.step)
+            self.pause(waiting, "handoff", msg["error"])
         elif current.replacement:
             try:
                 following = self.restart(current, current.replacement, msg["text"])
-                self.update_helpers(current.replacement["step"]["text"])
+                self.update_helpers(current.replacement["step"]["text"] or following.text)
             except (ValueError, OSError) as exc:
-                self.discard(current.replacement, str(exc))
-                self.cancel()
+                if current.replacement["message"]["text"] or current.replacement["message"]["files"]:
+                    self.discard(current.replacement, str(exc))
+                self.pause(current, "handoff", str(exc))
         elif current.pause_requested:
-            PAUSED[self.pid] = current
+            self.pause(current, "paused", "")
         elif (msg.get("error") or current.stopped or not completed or not current.proc
               or current.proc.returncode or not msg["text"].strip()):
-            self.cancel()
+            if not current.stopped and (self.plan.fallback or
+                    (current.live_message and current.live_message["action"] in (
+                        "auto_takeover", "reassign", "resume", "takeover"))):
+                self.pause(current, "handoff", msg.get("error") or "接手未完成，請確認後再接續。")
+            else:
+                self.cancel()
         else:
-            self.notes.clear()
             self.ended = following is None
             if following:
                 self.leave(following.nickname_key or following.agent)
+                if (following.nickname_key or following.agent) in self.plan.exhausted:
+                    following.task = self
+                    self.plan.move(following.step)
+                    return self.pause(following, "quota", "額度已用完，請換人接手或等額度恢復後重試。")
+                self.plan.prepare(following)
             self.update_helpers(msg["text"])
         if following:
             following.task = self
@@ -3275,24 +3444,53 @@ def update_task(project, body):
         raise ValueError(stale)
     correction = None
     with LOCK:
-        resting = action in ("resume", "dismiss")
+        resting = pid in PAUSED
         current = PAUSED.get(pid) if resting else RUNNING.get(body["run_id"])
         if (not current or current.pid != pid or not current.task or current.assisting or current.custom
                 or current.run_id != body.get("run_id") or current.user_msg["id"] != body.get("request_id")
                 or team_busy(pid)):
             raise ValueError(stale)
         task = current.task
-        task.changed = True
+        plan = task.plan
+        edits = ("insert", "reassign", "fallback", "stash")
+        if action in edits or "revision" in body:
+            plan.check(body)
+        if action in edits and body.get("expected_policy_revision") != project_policy(project)["revision"]:
+            raise ValueError(POLICY_CHANGED)
         if resting:
-            if project_turns(pid):
+            if project_turns(pid) or action not in (*edits, "resume", "dismiss", "cancel_queue"):
                 raise ValueError(stale)
-        elif current.stopped or task.ended:
+        elif (action in ("resume", "dismiss") or (task.ended and not current.pause_requested) or
+              (current.stopped and not (action == "stash" and (current.replacement or current.pause_requested)))):
             raise ValueError(stale)
+        if current.correction and action in edits:
+            raise ValueError("上一則補充還在傳送，請稍候。")
         if action == "dismiss":
+            task.cancel()
             PAUSED.pop(pid)
         elif action == "pause":
             current.pause_requested = True
             current.stop()
+        elif action == "fallback":
+            task.set_fallback(current, body)
+        elif action == "insert":
+            task.insert(current, body)
+        elif action == "stash":
+            if not (resting or current.replacement or current.pause_requested):
+                raise ValueError(stale)
+            task.stash(current, body)
+        elif action == "reassign":
+            indices = plan.indices(body.get("index"), body.get("remaining", False))
+            order = live_order(project, current, body, action, readonly=all(plan.steps[i]["readonly"] for i in indices))
+            steps = task.assignment(current, order, indices)
+            if indices[0] != current.step:
+                plan.apply(current, steps, order["message"])
+                append_message(pid, order["message"])
+            elif resting:
+                task.resume(current, order)
+            else:
+                current.replacement = order
+                current.stop(replacing=True)
         elif action == "leave":
             key = next((k for k, item in task.helpers.items()
                         if item["order"]["message"]["id"] == body.get("id")), None)
@@ -3333,26 +3531,25 @@ def update_task(project, body):
                 task.helpers.setdefault(key, {})["order"] = order
                 task.assist(key, current.live_text or current.text, target)
             elif action == "resume":
-                following = task.restart(current, order, current.live_text)
-                if following.parallel:
-                    following.shared_history = messages(pid)
-                PAUSED.pop(pid)
-                RUNNING[following.run_id] = following
-                threading.Thread(target=run_chain, args=(following,), daemon=True).start()
+                task.resume(current, order)
             else:
                 prior = task.queue if queued else None
+                order["note_position"] = len(plan.notes)
                 if queued:
                     task.queue = None
                 inbox = current.approvals
                 if (action == "steer" and current.agent == "codex" and not current.parallel and not current.controlled
                         and inbox and not inbox.closed and not inbox.waiters):
                     prompt = order["step"]["text"]
+                    if order["message"]["scope"] == "step":
+                        prompt = "（只限這一步）" + prompt
                     if order["message"]["files"]:
                         prompt += "\n\n" + att.prompt_note(order["message"]["files"], project["path"], "codex", True)
                     current.correction = correction = Correction(order, prompt, prior)
                 else:
                     current.replacement = order
                     current.stop(replacing=True)
+        task.changed = True
         task_sync(pid)
     if not correction:
         return {"ok": True}
@@ -3416,7 +3613,8 @@ def review_op(project, action, **fields):
 
 def start_turn(project, agent, text, files=None, instance_id="", mention="", analysis=False, worktree=False,
                participants=None, source=None, direct_writer=None, expected_approval=None, expected_recipient=None,
-               expected_policy_revision=None, expected_remote_revision=None, ui_language=None, steps=None, literal=False, allow_handoff=False):
+               expected_policy_revision=None, expected_remote_revision=None, ui_language=None, steps=None, literal=False,
+               allow_handoff=False, live_fallback=None):
     group_probe = None
     if steps:
         cfg = load_config()
@@ -3438,6 +3636,8 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         pid = project["id"]
         if project_turns(pid) or team_busy(pid):
             return None, "這個專案裡還有 agent 在工作，等它做完或按停止。"
+        if pid in PAUSED:
+            return None, "還有暫停的分工，請先接續或選「另開任務」。"
         project = find_project(pid)
         if not project:
             return None, "專案已移除，請重新選擇。"
@@ -3534,15 +3734,26 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             names = {t.agent: t.identity["instance_name"] for t in turns if t.identity.get("instance_name")}
             if names:
                 user_msg["participant_names"] = names
-        append_message(pid, user_msg)
-        PAUSED.pop(pid, None)
-        history = messages(pid) if analysis or first.parallel else None
         for turn in turns:
             turn.user_msg = user_msg
             turn.allow_handoff = allow_handoff and not (steps or analysis)
+            turn.english_replies = ui_language == "en"
             if not (analysis or turn.allow_handoff or turn.custom or any(s["agent"] not in AGENTS for s in turn.steps)):
                 turn.task = LiveTask(turn)
-            turn.english_replies = ui_language == "en"
+        if live_fallback is not None:
+            if not isinstance(live_fallback, dict) or not first.task:
+                return None, "這個模式無法指定備援夥伴。"
+            if (expected_policy_revision != policy["revision"] or
+                    live_fallback.get("expected_policy_revision", expected_policy_revision) != policy["revision"]):
+                return None, POLICY_CHANGED
+            try:
+                first.task.set_fallback(first, dict(live_fallback, expected_policy_revision=expected_policy_revision))
+                first.task.changed = True
+            except (ValueError, OSError) as exc:
+                return None, str(exc)
+        append_message(pid, user_msg)
+        history = messages(pid) if analysis or first.parallel else None
+        for turn in turns:
             if policy["mode"] != "manual" and not analysis and not turn.remote:
                 turn.auto_revision = policy["revision"]
             turn.direct_write = turn.agent == direct_writer
@@ -3740,6 +3951,7 @@ def team_request(project, body):
             return {"ok": True}
         if action == "start":
             team_room.require(not project_turns(pid) and not team_busy(pid), "請先完成或停止目前工作。")
+            team_room.require(pid not in PAUSED, "還有暫停的分工，請先接續或選「另開任務」。")
             team_room.require(is_host(project) or os.path.isdir(project["path"]), "專案資料夾不見了。")
             policy = project_policy(project)["revision"]
             team_room.require(body.get("expected_policy_revision") == policy, POLICY_CHANGED)
@@ -3760,7 +3972,6 @@ def team_request(project, body):
             task = team_room.create(mid, goal, members, options)
             files = att.valid(project["path"], body.get("files"), local=not is_host(project))
             task.update(policy=policy, english=body.get("ui_language") == "en", files=files)
-            PAUSED.pop(pid, None)
             book["tasks"].append(task)
             # Only remember explicitly scoped roles. Never carry forward work or write consent.
             defaults = {**options, "members": {k: {f: m[f] for f in ("pm", "work", "area", "scope", "key")}
@@ -4463,6 +4674,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not is_host(pr) and not os.path.isdir(pr["path"]):
                         return self.send_json({"error": "專案資料夾不見了"}, 400)
                     msg, err = start_turn(pr, None, text.strip(), files, steps=steps, ui_language=b.get("ui_language"),
+                                          live_fallback=b.get("live_fallback"),
                                           expected_policy_revision=b.get("expected_policy_revision"))
                     return self.send_json({"error": err} if err else {"message": msg}, 409 if err else 200)
                 analysis = "agents" in b
@@ -4510,6 +4722,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json({"error": err}, 409)
                 msg, err = start_turn(pr, agent, text, files, b.get("instance", ""), b.get("mention", ""), analysis,
                                       worktree, participants=b.get("agents"), direct_writer=direct, literal=literal, allow_handoff=b.get("allow_handoff") is True,
+                                      live_fallback=b.get("live_fallback"),
                                       ui_language=b.get("ui_language"),
                                       expected_approval=b.get("expected_approval"),
                                       expected_recipient=b.get("expected_recipient"),

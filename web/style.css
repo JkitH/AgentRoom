@@ -466,6 +466,24 @@ summary::-webkit-details-marker { display: none; }
 .task-row b, #liveHint b { color: var(--ink); font-weight: 600; }
 #taskBar button { padding: 6px 9px; font-size: 13px; border-radius: 9px; min-height: 32px; }
 #taskBar button:hover { background: var(--hover); color: var(--ink); }
+#taskBar button:disabled { cursor: default; opacity: .5; }
+#taskBar #taskLead { text-align: left; padding-left: 4px; min-width: min(100%, 165px); }
+#taskBar #taskChange { color: var(--ink); background: var(--paper); border: 1px solid var(--line); font-weight: 600; }
+#taskBar #taskChange:hover { background: var(--press); }
+#taskBar #taskResume { background: var(--btn); color: var(--btn-ink); }
+#taskBar #taskQuota, #draftQuota { max-width: 100%; overflow-wrap: anywhere; }
+#taskBar svg, #draftQuota svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; margin-left: 4px; }
+#taskState { padding: 4px; color: var(--ok); max-height: 4em; overflow-y: auto; overflow-wrap: anywhere; }
+#taskState.blocked { color: var(--danger); }
+details.err-box summary { cursor: pointer; list-style: none; }
+#taskLead span:last-child { white-space: nowrap; }
+details.err-box summary::after { content: "⌄"; margin-left: 6px; }
+details.err-box[open] summary::after { content: "⌃"; }
+#draftQuota { display:block; margin: 7px 0 0 auto; padding: 4px 8px; font-size: 13px; line-height: 1.5;
+  color: var(--ink-2); min-height: 32px; border-radius: 10px; }
+#draftQuota:hover { background: var(--hover); }
+#draftQuota:not([hidden]) ~ #ideas { margin-top: 12px; }
 #taskStop #sendBtn { display: inline-flex; align-items: center; gap: 7px; width: auto; height: auto; color: var(--ink-2); background: var(--hover); }
 #taskStop #sendBtn::before { position: static; margin: 0; width: 9px; height: 9px; background: currentColor; }
 #taskStop #sendBtn:hover { color: var(--ink); background: var(--press); }
@@ -476,14 +494,72 @@ summary::-webkit-details-marker { display: none; }
 .box:has(#liveActions:not([hidden])) #approvalHint .approval-mode { white-space: normal; }
 #liveActions { order: 2; flex: 1 0 100%; font-size: 13px; color: var(--ink-2); padding: 3px 2px 1px 5px; justify-content: flex-end; }
 #liveActions button { min-height: 34px; padding-inline: 12px; }
+#liveActions select { background: var(--hover); border: none; min-height: 34px; padding: 4px 6px;
+  cursor: pointer; border-radius: 9px; max-width: 100%; }
+#liveActions option { background: var(--paper); color: var(--ink); }
+#liveButtons { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-left: auto; max-width: 100%; }
+#liveButtons #liveAdd { padding-inline: 6px; }
+#liveActions #liveAdd[aria-pressed=true] { background: var(--hover); }
 #liveSend { background: var(--btn); color: var(--btn-ink); }
 #liveSend::after { content: "↵"; margin-left: 6px; }
 #liveActions button:disabled { opacity: .45; cursor: default; }
 @media (max-width: 560px) {
-  #liveHint { flex-basis: 100%; }
-  #taskBar button, #liveActions button { min-height: 40px; }
+  #liveHint { flex-basis: 96px; }
+  #taskBar button, #liveActions button, #liveActions select, #draftQuota { min-height: 40px; }
+  #liveButtons button { min-width: 0; padding-inline: 7px; white-space: normal; }
+  #liveSend::after { content: none; }
+  #taskBar .task-row { gap: 2px; }
+  #taskBar .task-row button { padding-inline: 6px; }
+  #taskBar #taskLead { min-width: 128px; flex-basis: 128px; line-height: 1.25; }
+  #taskBar #taskStop, #taskBar #taskDismiss { margin-left: auto; }
+  #taskStop:has(#sendBtn[hidden]) { display: none; }
   #composer:has(#liveActions:not([hidden])) #input { max-height: 17dvh; }
 }
+
+/* Keep the desk visible on small screens even with a queued job, reviewers and an open keyboard. */
+#taskBar { max-height: min(220px, 25dvh); overflow-y: auto; scrollbar-width: thin; }
+@media (max-height: 520px) {
+  #composer:has(#liveActions:not([hidden])) { padding-bottom: max(6px,env(safe-area-inset-bottom)); }
+  #composer:has(#liveActions:not([hidden])) .bench { margin-top: 2px; }
+  #composer:has(#liveActions:not([hidden])) .pill .hold { width: 29px; }
+}
+#livePlanBox { padding: 0; width: min(520px,94vw); max-width: none; max-height: 88dvh; border: 0;
+  border-radius: 20px; background: var(--paper); color: var(--ink); box-shadow: var(--lift); font-size: 14px; }
+#livePlanBox[open] { display: flex; flex-direction: column; }
+#livePlanBox::backdrop { background: var(--veil); }
+#livePlanBox header, #livePlanFoot { display: flex; align-items: center; gap: 10px; flex: none; flex-wrap: wrap; padding: 12px 18px; }
+#livePlanBox header { border-bottom: 1px solid var(--line); }
+#livePlanBox h2 { flex: 1; font-size: 18px; }
+#livePlanBox h3 { margin: 16px 0 8px; font-size: 14px; }
+#livePlanBox header button { border-radius: 9px; height: 34px; width: 34px; font-size: 22px; line-height: 1; }
+#livePlanBox header button:hover { background: var(--hover); }
+#livePlanFoot { border-top: 1px solid var(--line); justify-content: flex-end; }
+#livePlanBody { overflow-y: auto; overscroll-behavior: contain; padding: 16px 18px; overflow-wrap: anywhere; }
+#livePlanBody p { color: var(--ink-2); font-size: 13px; margin-top: 12px; }
+#livePlanBody ol { list-style: none; }
+#livePlanBody li { display: grid; grid-template-columns: 24px minmax(0,1fr) auto; gap: 10px; padding: 12px 9px; align-items: center; }
+#livePlanBody li.active { background: color-mix(in srgb,var(--c) 14%,var(--paper)); border-radius: 13px; }
+#livePlanBody li.done { color: var(--ink-2); }
+#livePlanBody .plan-index { width: 24px; height: 24px; text-align: center; line-height: 24px; font-size: 13px;
+  font-variant-numeric: tabular-nums; background: var(--hover); border-radius: 50%; }
+#livePlanBody .done .plan-index { color: var(--ok); }
+#livePlanBody .active .plan-index { background: var(--btn); color: var(--btn-ink); }
+#livePlanBody .plan-note { padding: 10px 0; border-top: 1px solid var(--line); }
+#livePlanBody .plan-note small, #livePlanBody .plan-status { color: var(--ink-2); font-size: 13px; }
+#livePlanBody .plan-status span { white-space: nowrap; }
+#livePlanBody div.no-i18n { white-space: pre-wrap; }
+#livePlanBody .plan-job { max-height: 18dvh; overflow-y: auto; margin-bottom: 14px; }
+#livePlanBody .plan-people { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(96px,100%),1fr)); gap: 8px; }
+#livePlanBody [data-pick] { width: 100%; min-height: 42px; border: 1px solid var(--line); border-radius: 13px;
+  padding: 8px; display: grid; justify-items: center; align-content: center; gap: 3px; }
+#livePlanBody .plan-face { width: 44px; }
+#livePlanBody [data-pick]:enabled:hover { background: var(--hover); }
+#livePlanBody [data-pick][aria-pressed=true] { border-color: var(--ink); box-shadow: inset 0 0 0 .5px var(--ink); background: var(--hover); }
+#livePlanBody [data-pick]:disabled { cursor: default; color: var(--ink-3); }
+#livePlanBody [data-pick]:disabled .plan-face { opacity: .45; }
+#livePlanBody .plan-more { display: flex; align-items: center; gap: 8px; margin-top: 9px; min-height: 38px; cursor: pointer; }
+#livePlanBody .plan-more input { flex: none; height: 16px; width: 16px; accent-color: var(--ink); }
+#livePlanBody .plan-rights { margin-top: 7px; font-size: 13px; }
 
 /* how this companion asks before acting. In the message box it sits beside the send button, so it never moves the desk */
 .approval-mode { display: flex; align-items: flex-start; gap: 7px; min-width: 0; color: var(--danger); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }

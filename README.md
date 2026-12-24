@@ -55,7 +55,15 @@ Write `@` and a name before each job. Type `@` to choose from the menu.
 
 Mentions keep your chosen mode. Confirm a one-off assignment to send it, or cancel to keep your draft. The preview lists each agent’s job and lets you choose **Read only** or **Can edit** for each built-in agent. In the group modes, everyone starts as **Read only**. The text before the first name goes to everyone.
 
-Agents work in order and each one gets the previous result. If one fails, returns nothing or is stopped, the remaining jobs don’t start. Your approval settings still apply. If a name doesn’t match an agent, pick one or keep it as text before sending. To send the same question to everyone, put all the names first, such as `@claude @antigravity review this plan`.
+Agents work in order. Each step starts only after the previous one succeeds and passes along its result. Your approval settings still apply. If a name doesn’t match an agent, pick one or keep it as text before sending. To send the same question to everyone, put all the names first, such as `@claude @antigravity review this plan`.
+
+### Change a task in progress
+
+When built-in agents work alone or in sequence, you can change the task as it runs or while it’s paused.
+
+- **Switch agent** works even with an empty message box. Switch just this step or include the same agent’s later steps. To change a future step without interrupting the current one, click the step counter and choose **Reassign**.
+- Send instructions to the current agent for **This step only** or **This and later steps**. For a separate job, choose **+ Add step**, pick an agent and permissions, then choose **Insert next** or **Add to end**.
+- **On quota limit** defaults to **Wait for me**. Before sending or mid-task, choose a backup under **Switch automatically** for this task only. Only an explicit quota error from a local CLI triggers a switch. The backup takes over that agent’s unfinished steps with their original permissions. If it can’t take over, the task waits for you.
 
 ### Assign work and review meetings
 

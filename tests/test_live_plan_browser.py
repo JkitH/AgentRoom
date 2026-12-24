@@ -1,0 +1,136 @@
+"""Exercise the live composer against a private service and offline CLI peers."""
+import unittest
+
+from test_assign import BROWSER, step, sync_playwright
+from test_project_locations import ProjectService
+
+if sync_playwright:
+    from playwright.sync_api import expect
+
+
+@BROWSER
+class LivePlanBrowser(ProjectService):
+    @classmethod
+    def setUpClass(cls):
+        driver = sync_playwright().start()
+        cls.addClassCleanup(driver.stop)
+        cls.browser = driver.chromium.launch(channel="chrome")
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        super().setUp()
+        self.pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        self.base = f"projects/{self.pid}/"
+        self.api("agents/refresh?pid=" + self.pid, {})
+        self.page = self.browser.new_page(viewport={"width": 1180, "height": 800})
+        self.addCleanup(self.page.close)
+        self.errors = []
+        self.page.on("pageerror", lambda err: self.errors.append(str(err)))
+        self.draft = self.page.locator("#input")
+        self.dialog = self.page.locator("#livePlanBox")
+        self.page.set_default_timeout(10000)
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def open(self, lang="zh-TW"):
+        self.page.goto(self.url + "/?lang=" + lang)
+        expect(self.page.locator("#pname")).to_have_text("demo", timeout=20000)
+
+    def click(self, selector, endpoint="live"):
+        with self.page.expect_response(self.url + "/api/" + self.base + endpoint) as response:
+            self.page.locator(selector).click()
+        self.assertEqual(response.value.status, 200, response.value.text())
+        return response.value.request.post_data_json
+
+    def test_switch_with_empty_composer_and_update_only_matching_steps(self):
+        (self.project / "d4-mode").write_text("stop")
+        self.api(self.base + "send", {"text":"build", "steps":[
+            step("gemini", "implement"), step("claude", "check"), step("gemini", "finish")]})
+        self.open()
+        expect(self.page.locator(".approval")).to_be_visible()
+        self.page.locator("#taskChange").click()
+        self.dialog.locator('[data-pick="codex"]').click()
+        self.dialog.locator("input").check()
+        expect(self.dialog).to_contain_text("第 1、3 步可以改檔案")
+        body = self.click("#livePlanFoot [data-apply]")
+        self.assertEqual((body["action"], body["index"], body["remaining"]), ("reassign", 0, True))
+        self.assertFalse(body.get("text"))
+        self.wait_done(self.pid, 15)
+        expect(self.page.locator("#taskBar")).to_be_hidden()
+        expect(self.page.locator(".skipped")).to_have_count(0)
+        self.assertTrue((self.project / "cancel-received").exists())
+
+    def test_quota_pause_stash_insert_and_resume_on_mobile(self):
+        self.page.set_viewport_size({"width": 375, "height": 720})
+        (self.project / "d4-mode").write_text("quota")
+        self.api(self.base + "send", {"text": "start", "agent": "gemini"})
+        self.open()
+        expect(self.page.locator("#taskState")).to_contain_text("額度已用完", timeout=15000)
+        self.page.reload()
+        expect(self.page.locator("#taskChange")).to_be_visible()
+        self.assertTrue(self.page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        self.assertTrue(self.page.locator("#msgs").evaluate("el => el.clientHeight > 120"))
+        self.draft.fill("only this step")
+        self.page.locator("#liveScope").select_option("step")
+        data = self.click("#liveSend")
+        self.assertEqual((data["action"], data["scope"]), ("stash", "step"))
+        expect(self.page.locator("#taskState")).to_contain_text("已暫存 1 則補充")
+        self.page.locator("#liveAdd").click()
+        self.page.locator('#switch [data-a="claude"]').click()
+        self.draft.fill("inspect <img src=x onerror=alert(1)>")
+        data = self.click("#liveSend")
+        self.assertEqual((data["action"], data["agent"], data["readonly"], data["position"]),
+                         ("insert", "claude", True, "next"))
+        self.page.locator("#taskLead").click()
+        expect(self.dialog.locator("li")).to_have_count(2)
+        expect(self.dialog).to_contain_text("only this step")
+        expect(self.dialog.locator("img")).to_have_count(0)
+        self.dialog.locator("header button").click()
+        self.draft.fill("keep this draft")
+        (self.project / "d4-mode").write_text("")
+        data = self.click("#taskResume")
+        self.assertEqual(data["expected_recipient"], "gemini")
+        self.wait_done(self.pid, 15)
+        expect(self.draft).to_have_value("keep this draft")
+
+    def test_backup_at_send_is_for_one_task_only(self):
+        self.open("en")
+        (self.project / "d4-mode").write_text("quota")
+        self.page.locator('#switch [data-a="gemini"]').click()
+        self.draft.fill("start")
+        expect(self.page.locator("#draftQuota")).to_contain_text("Wait for me")
+        self.page.locator("#draftQuota").click()
+        self.dialog.locator('[data-pick="codex"]').click()
+        expect(self.dialog).to_contain_text("For this task only")
+        self.dialog.locator("[data-apply]").click()
+        expect(self.page.locator("#draftQuota")).to_contain_text("Codex")
+        data = self.click("#sendBtn", "send")
+        self.assertEqual(data["live_fallback"]["expected_recipient"], "codex")
+        self.wait_done(self.pid, 15)
+        expect(self.page.locator(".to").filter(has_text="Switched automatically")).to_contain_text("Antigravity → Codex")
+        self.draft.fill("new task")
+        expect(self.page.locator("#draftQuota")).to_contain_text("Wait for me")
+
+    def test_change_future_job_and_backup_without_interrupting_current_work(self):
+        (self.project / "d4-mode").write_text("stop")
+        self.api(self.base + "send", {"text":"plan", "steps":[step("gemini", "work"), step("claude", "verify")]})
+        self.open()
+        expect(self.page.locator(".approval")).to_be_visible()
+        self.draft.fill("draft to preserve")
+        self.page.locator("#taskLead").click()
+        self.dialog.locator('[data-change="1"]').click()
+        self.dialog.locator('[data-pick="codex"]').click()
+        self.assertEqual(self.click("#livePlanFoot [data-apply]")["index"], 1)
+        self.page.locator("#taskQuota").click()
+        self.dialog.locator('[data-pick="claude"]').click()
+        self.assertEqual(self.click("#livePlanFoot [data-apply]")["action"], "fallback")
+        expect(self.page.locator("#taskQuota")).to_contain_text("Claude")
+        self.page.locator("#taskQuota").click()
+        self.dialog.locator(".plan-wait").click()
+        self.assertTrue(self.click("#livePlanFoot [data-apply]")["clear"])
+        expect(self.page.locator("#taskQuota")).to_contain_text("等我指示")
+        self.assertFalse((self.project / "cancel-received").exists())
+        expect(self.draft).to_have_value("draft to preserve")
+        self.click("#sendBtn")
+        self.wait_done(self.pid, 15)
