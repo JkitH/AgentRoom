@@ -78,10 +78,15 @@ const LiveTask = (() => {
     }
     const {target, same, helper, action, invalid} = intent(r, draft);
     const resting = r === paused, queue = r.live.queue, switching = !resting && r.switching;
+    const held = r.live.blocked === "queue";
     const alt = $("#liveAlt"), go = $("#liveSend");
     if (stop.parentNode !== $("#taskStop")) $("#taskStop").append(stop);
     stop.disabled = resting || r.stopping;
-    $("#taskResume").hidden = $("#taskDismiss").hidden = !resting;
+    $("#taskResume").hidden = !resting;
+    $("#taskResume").textContent = held ? "重試原夥伴" : "繼續";
+    $("#taskDismiss").hidden = !resting || held;
+    $("#taskChange").textContent = held ? "改派排隊訊息" : "換人接手";
+    $("#taskLead").hidden = actions.hidden = held;
     $("#taskLead").innerHTML = name(r) + " · <span>" + (resting ? "已暫停" : switching ? "正在更新任務…" :
       awaitingApproval(r) ? "在等你決定" : "正在忙") + "</span>" +
       " · <span>" + (r.live.index + 1) + "/" + r.live.steps.length + DOWN_SVG + "</span>";
@@ -89,10 +94,15 @@ const LiveTask = (() => {
       '<div class="task-row"><span>' + name(h) + " · <span>唯讀協助中</span></span>" +
       row("leave", "結束協助", h.id) + "</div>").join("");
     $("#taskQueue").hidden = !queue;
-    $("#taskQueue").innerHTML = !queue ? "" : "<div><span>分工結束後送給</span> " + name(queue) +
+    const canMove = queue && !switching && queue.recipient === r.recipient && queue.readonly === r.readonly;
+    $("#taskQueue").innerHTML = !queue ? "" : "<div><span>" + (held ? "原收件人" : "分工結束後送給") + "</span> " + name(queue) +
       '<span class="queued-text no-i18n">' + esc(queue.text || queue.files.map(f => f.name).join(", ")) +
-      "</span></div>" + (queue.recipient === r.recipient ? row("now", "現在插話", queue.id) : "") +
-      row("cancel_queue", "取消排隊", queue.id);
+      "</span></div>" + (held || !canMove ? "" : resting ? row("stash_queue", "暫存需求", queue.id) :
+        row("now", "現在插話", queue.id)) + row("cancel_queue", held ? "還原草稿" : "取消排隊", queue.id);
+    if (held) {
+      $("#input").placeholder = "請先確認排隊訊息的收件人…";
+      return;
+    }
     const selectedName = '<b class="no-i18n">' + esc(draft.handle?.nickname || aname(target.agent)) + "</b>";
     const tooMany = r.live.steps.length >= MAX_STEPS;
     const cannotRead = adding && $("#liveAccess").value === "read" && !eligible("analysis").includes(target.agent);
@@ -131,6 +141,7 @@ const LiveTask = (() => {
   async function submit(alternate = false) {
     const r = lead();
     if (!r || busy) return;
+    if (r.live.blocked === "queue") return toast(r.live.reason);
     const input = $("#input"), raw = input.value, draft = addressedDraft(raw.trim());
     const {target, same, action, invalid} = intent(r, draft);
     if (r !== paused && r.switching && (action !== "stash" || alternate)) return;
@@ -191,10 +202,13 @@ const LiveTask = (() => {
       if (action === "dismiss" && !confirm("結束目前分工並保留草稿？")) return;
       if (action === "retry") {
         const step = r.live.steps[r.live.index], info = recipientApproval(speakerId(step), step.recipient);
-        await post(r, {action:"resume", agent:step.agent,
+        const command = r.live.blocked === "queue" ? {action:"send_queue", id:r.live.queue.id} : {action:"resume"};
+        await post(r, {...command, agent:step.agent,
           instance:step.instance, mention:step.mention, expected_recipient:step.recipient,
           expected_approval:step.readonly ? "readonly" : info?.mode,
           expected_remote_revision:step.readonly ? (onHost() ? groupRevision : undefined) : info?.remote_revision});
+      } else if (action === "stash_queue") {
+        await post(r, {action:"stash", queued_id:id});
       } else await post(r, action === "now" ? {action: "steer", queued_id: id} : {action, id});
       if (action === "cancel_queue" && project === projectRequest) recover(r.live.queue);
     } catch (e) { if (project === projectRequest) toast(e.message); }

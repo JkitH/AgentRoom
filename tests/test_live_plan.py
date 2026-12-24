@@ -304,3 +304,116 @@ class LivePlan(ProjectService):
                 if mode == "quoted-quota":
                     self.assertIsNone(room["paused"])
                     self.assertIn("exhausted your quota", room["messages"][-1]["text"])
+                else:
+                    self.assertEqual(room["paused"]["live"]["blocked"], "rate_limit")
+                    self.assertEqual(room["paused"]["live"]["exhausted"], [])
+
+    def test_throttling_without_backup_keeps_new_steps_and_notes(self):
+        self.start()
+        self.edit(self.wait_active(), "insert", **target("codex"), readonly=False, position="next", text="check layout")
+        (self.project / "d4-mode").write_text("rate-limit")
+        self.edit(self.room()["running"], "steer", **target("gemini"), text="use dark mode")
+        paused = self.finish()["paused"]
+        self.assertEqual(paused["live"]["blocked"], "rate_limit")
+        self.assertEqual(paused["live"]["exhausted"], [])
+        self.assertFalse(self.cli.with_suffix(".turn-args").exists())
+        self.edit(paused, "reassign", **target("claude"), index=0)
+        room = self.finish()
+        self.assertIsNone(room["paused"])
+        self.assertEqual(room["messages"][-1]["agent"], "codex")
+        self.assertIn("use dark mode", self.codex_prompt())
+        self.assertIn("check layout", self.codex_prompt())
+
+    def queued_limit(self, backup=False):
+        self.start()
+        self.edit(self.wait_active(), "queue", **target("gemini"), text="check contrast",
+                  files=[self.attachment("contrast.txt")], scope="step")
+        if backup:
+            self.edit(self.room()["running"], "fallback", **target("codex"))
+        (self.project / "d4-mode").write_text("quota")
+        self.edit(self.room()["running"], "steer", **target("gemini"), text="use dark mode")
+        return self.finish()["paused"]
+
+    def test_paused_queue_moves_to_notes_exactly_once(self):
+        paused = self.queued_limit()
+        queued = paused["live"]["queue"]["id"]
+        self.refused(paused, "stash", queued_id="wrong")
+        self.assertEqual(self.room()["paused"]["live"]["queue"]["id"], queued)
+        self.edit(paused, "stash", queued_id=queued)
+        self.refused(paused, "stash", queued_id=queued)
+        paused = self.room()["paused"]
+        self.assertIsNone(paused["live"]["queue"])
+        note = paused["live"]["notes"][-1]
+        self.assertEqual((note["text"], note["scope"], note["pending"]), ("check contrast", "step", True))
+        self.edit(paused, "fallback", **target("codex"), take_over=True)
+        room = self.finish()
+        self.assertEqual(room["messages"][-1]["agent"], "codex")
+        self.assertEqual(sum(m.get("quota") == "exhausted" for m in room["messages"]), 1)
+        self.assertEqual(self.codex_prompt().count("check contrast"), 1)
+        self.assertIn("contrast.txt", self.codex_prompt())
+
+    def test_exhausted_queue_requires_a_separate_destination_decision(self):
+        paused = self.queued_limit(backup=True)
+        self.assertEqual(paused["live"]["blocked"], "queue")
+        self.assertEqual(paused["live"]["suggested"], "codex")
+        queued = paused["live"]["queue"]["id"]
+        self.assertNotIn("check contrast", self.codex_prompt())
+        self.refused(paused, "resume", **target("gemini"))
+        self.refused(paused, "send_queue", **target("codex"), id="wrong")
+        self.refused(paused, "send_queue", **target("codex", True), id=queued)
+        self.edit(paused, "send_queue", **target("codex"), id=queued)
+        self.refused(paused, "send_queue", **target("codex"), id=queued)
+        room = self.finish()
+        self.assertIsNone(room["paused"])
+        self.assertEqual(sum(m.get("quota") == "exhausted" for m in room["messages"]), 1)
+        self.assertEqual([m["agent"] for m in room["messages"] if m.get("action") == "queue"], ["codex"])
+        self.assertIn("check contrast", self.codex_prompt())
+        self.assertIn("contrast.txt", self.codex_prompt())
+
+    def test_held_queue_can_be_cancelled_without_replaying_finished_work(self):
+        paused = self.queued_limit(backup=True)
+        self.assertEqual(paused["live"]["blocked"], "queue")
+        self.edit(paused, "cancel_queue", id=paused["live"]["queue"]["id"])
+        room = self.room()
+        self.assertFalse(room["paused"] or room["runs"])
+        self.assertFalse(any(m.get("action") == "queue" for m in room["messages"]))
+
+    def test_held_queue_can_retry_the_original_agent_after_reset(self):
+        paused = self.queued_limit(backup=True)
+        (self.project / "d4-mode").write_text("")
+        self.edit(paused, "send_queue", id=paused["live"]["queue"]["id"], **target("gemini"))
+        room = self.finish()
+        self.assertIsNone(room["paused"])
+        self.assertEqual(room["messages"][-1]["agent"], "gemini")
+        self.assertIn("check contrast", self.acp_prompt())
+
+    def test_rate_limit_can_retry_without_auto_switching(self):
+        self.start(mode="rate-limit")
+        paused = self.finish()["paused"]
+        self.assertEqual(paused["live"]["blocked"], "rate_limit")
+        self.refused(paused, "fallback", **target("codex"), take_over=True)
+        (self.project / "d4-mode").write_text("")
+        self.edit(paused, "resume", **target("gemini"))
+        room = self.finish()
+        self.assertIsNone(room["paused"])
+        self.assertEqual(room["messages"][-1]["text"], "done")
+
+    def test_new_backup_takes_over_remaining_steps_without_retrying_exhausted_agent(self):
+        self.start(step("gemini", "build"), step("claude", "check"), step("gemini", "finish"), mode="quota")
+        paused = self.finish()["paused"]
+        self.refused(paused, "fallback", **target("gemini"), take_over=True)
+        self.edit(paused, "fallback", **target("codex"), take_over=True)
+        room = self.finish()
+        self.assertIsNone(room["paused"])
+        self.assertEqual([m["agent"] for m in room["messages"] if m.get("step")],
+                         ["gemini", "codex", "claude", "codex"])
+        self.assertIn("finish", self.codex_prompt())
+
+    def test_setting_backup_never_starts_a_manually_paused_task(self):
+        self.start()
+        self.edit(self.wait_active(), "pause")
+        paused = self.finish()["paused"]
+        self.refused(paused, "fallback", **target("codex"), take_over=True)
+        self.edit(paused, "fallback", **target("codex"))
+        self.assertIsNotNone(self.room()["paused"])
+        self.assertFalse(self.cli.with_suffix(".turn-args").exists())

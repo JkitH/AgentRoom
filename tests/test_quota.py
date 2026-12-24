@@ -42,10 +42,12 @@ class QuotaSignals(unittest.TestCase):
                     acp.receive(dict(jsonrpc="2.0", id=acp.seq, error=error))
                 acp.acc.error = str(exc.exception)
                 self.assertEqual(quota.exhausted("gemini", acp.acc), expected)
+                self.assertEqual(quota.throttled("gemini", acp.acc), error.get("message") == "Rate limit exceeded")
                 self.assertNotIn(GEMINI, acp.acc.error)
                 self.assertFalse(quota.exhausted("hermes", acp.acc))
                 acp.acc.error = "transport failed"
                 self.assertFalse(quota.exhausted("gemini", acp.acc))
+                self.assertFalse(quota.throttled("gemini", acp.acc))
 
     def test_acp_unmatched_id_and_tool_error_do_not_trigger_handoff(self):
         acp = channel(antigravity_acp.Channel)
@@ -72,6 +74,24 @@ class QuotaSignals(unittest.TestCase):
                 self.assertFalse(quota.exhausted("codex", codex.acc))
                 codex.receive(dict(method="turn/completed", params=dict(threadId="thread", turn=turn)))
                 self.assertEqual(quota.exhausted("codex", codex.acc), code == "usageLimitExceeded")
+                self.assertEqual(quota.throttled("codex", codex.acc), code == "rateLimitExceeded")
+
+    def test_rate_limit_only_matches_terminal_provider_errors(self):
+        for provider, error in [
+            ("claude", {"type": "rate_limit_error"}),
+            ("hermes", {"code": 429}),
+            ("gemini", {"code": -32603, "data": {"reason": "RATE_LIMIT_EXCEEDED"}}),
+            ("codex", "Too many requests. Please try again.")
+        ]:
+            with self.subTest(provider=provider):
+                acc = accumulator()
+                acc.error = "failed"
+                acc.provider_failure(provider, acc.error, error)
+                self.assertTrue(quota.throttled(provider, acc))
+                self.assertFalse(quota.exhausted(provider, acc))
+                acc.completed = True
+                self.assertFalse(quota.throttled(provider, acc))
+        self.assertFalse(quota.is_rate_limit("The server replied: Too many requests."))
 
     def test_codex_start_failure_must_belong_to_pending_request(self):
         for rid, expected in (("thread/start", False), ("turn/start", True)):

@@ -40,11 +40,17 @@ class WaitingStep:
     assisting = custom = correction = controlled = False
     live_text = ""
 
-    def __init__(self, previous, reply):
+    def __init__(self, previous, reply=None, *, queued=None):
         self.task, self.project, self.pid = previous.task, previous.project, previous.pid
-        self.user_msg, self.english_replies = previous.user_msg, previous.english_replies
-        self.steps, self.step = self.task.plan.steps, previous.step + 1
-        self.results = [*previous.results, (self.steps[previous.step]["name"], reply)]
+        if queued:
+            # A queued request may outlive its original recipient's login.
+            # No route is needed until the user chooses where to send it.
+            self.user_msg, self.english_replies = queued["message"], queued["english"]
+            self.steps, self.step, self.results = [queued["step"]], 0, []
+        else:
+            self.user_msg, self.english_replies = previous.user_msg, previous.english_replies
+            self.steps, self.step = self.task.plan.steps, previous.step + 1
+            self.results = [*previous.results, (self.steps[previous.step]["name"], reply)]
         self.run_id = uuid.uuid4().hex[:16]
         step = self.steps[self.step]
         self.agent, self.nickname_key, self.parallel = step["agent"], step["expected_recipient"], step["readonly"]

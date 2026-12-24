@@ -617,11 +617,11 @@ function agentMsgHTML(m) {
     ${processHTML(said, m.tools || [], (m.approvals || []).filter(settled))}
     <div class="body">${md(m.text.slice(end).trimStart())}</div>
     ${waitingHTML(m.approvals || [])}
-    ${m.quota === "exhausted" ? `<details class="err-box"><summary>額度已用完</summary><div class="no-i18n">${esc(m.error || "")}</div></details>` :
+    ${m.quota === "exhausted" || m.rate_limited ? `<details class="err-box"><summary>${m.rate_limited ? "暫時受到限流" : "額度已用完"}</summary><div class="no-i18n">${esc(m.error || "")}</div></details>` :
       m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
     ${m.limit_reached ? `<div class="stopped">接力到上限了（${esc(m.limit)} 次），先停下來等你。</div>` : ""}
     ${m.unsent ? `<button type="button" class="btn soft sm" data-unsent="${esc(m.id)}">還原未送出的草稿</button>` : ""}
-    ${m.quota ? "" : m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
+    ${m.quota || m.rate_limited ? "" : m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
     </div>
   </div>`;
 }
@@ -780,7 +780,8 @@ function render() {
   const assigned = new Map(msgs.filter(m => m.role === "user" && m.steps).map(m => [m.id, {m, done: 0}]));
   // A solo task can become an ordered plan. Keep the initial message intact
   // while deriving the remaining work from the latest accepted edits.
-  for (const m of msgs) if (m.plan_id && m.plan) assigned.set(m.plan_id, {m:{id:m.plan_id, steps:m.plan}, done:0});
+  // Solo handoffs have an audit entry but no numbered step results to count.
+  for (const m of msgs) if (m.plan_id && m.plan?.length > 1) assigned.set(m.plan_id, {m:{id:m.plan_id, steps:m.plan}, done:0});
   for (const m of msgs) if (assigned.has(m.request_id) && m.step && !m.interrupted) assigned.get(m.request_id).done = m.step.index + 1;
   for (const m of msgs) {
     if (m.role === "user") {

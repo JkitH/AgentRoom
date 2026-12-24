@@ -67,7 +67,7 @@ const LivePlan = (() => {
     $("#draftQuota").hidden = !initial || choices.length < 2;
     if (initial) quotaLabel($("#draftQuota"), view.fallback);
     if (!r) return;
-    $("#taskQuota").hidden = onHost();
+    $("#taskQuota").hidden = onHost() || view.blocked === "queue";
     if (!onHost()) quotaLabel($("#taskQuota"), view.fallback);
     const locked = r.switching && !view.blocked;
     $("#taskChange").disabled = $("#taskQuota").disabled = locked;
@@ -107,19 +107,27 @@ const LivePlan = (() => {
     return view.steps.filter((s, i) => quota ? i >= view.index :
       i === index || (i > index && remaining && s.recipient === view.steps[index].recipient));
   }
+  function immediate() {
+    return editing.quota && editing.key && view.blocked && view.exhausted.includes(view.r.recipient);
+  }
   function drawPicker() {
     const {index, quota, remaining} = editing;
+    const held = view.blocked === "queue";
     const current = index === view.index, step = view.steps[index], affectedSteps = affected();
     const more = view.steps.map((s,i) => i > index && s.recipient === step.recipient ? i + 1 : 0).filter(Boolean);
     const candidates = view.choices.filter(c => c.key !== step.recipient ||
       (quota && (c.key === view.fallback?.recipient || affectedSteps.some(s => s.recipient !== c.key))));
     const chosen = candidates.find(c => c.key === editing.key && !unavailable(c, affectedSteps));
     if (!chosen) editing.key = null;
-    $("#livePlanTitle").textContent = quota ? "額度用完時" : current ? "換人接手" : "改派";
-    const note = quota ? "只限這次任務。本機確認額度用完後，備援會接手這位夥伴所有未完成的步驟，沿用各步權限。無法接手時會停下等你。"
+    $("#livePlanTitle").textContent = held ? "改派排隊訊息" : quota ? "額度用完時" : current ? "換人接手" : "改派";
+    const note = held ? "這則訊息會另開任務，沿用排隊時的權限。"
+      : immediate() ? "立即交給備援，包含原夥伴尚未完成的步驟。只限這次任務。"
+      : quota ? "只限這次任務。本機確認額度用完後，備援會接手這位夥伴所有未完成的步驟，沿用各步權限。無法接手時會停下等你。"
       : !current ? "只調整後續分工，目前工作繼續。"
       : view.blocked ? "從這一步接續，保留進度與補充需求。" : "先停止原夥伴，再交接進度與補充需求。";
-    const intro = quota ? `<button type="button" class="plan-wait" data-pick="" aria-pressed="${!chosen}">${waiting}</button><h3>自動換人</h3>`
+    const intro = held ? `<div class="plan-job"><div class="plan-status"><span>原收件人</span> · ${person(step)} · <span>${access(step)}</span></div>
+        <div class="no-i18n">${esc([step.text, ...view.queue.files.map(f => f.name)].filter(Boolean).join("\n"))}</div></div>`
+      : quota ? `<button type="button" class="plan-wait" data-pick="" aria-pressed="${!chosen}">${waiting}</button><h3>自動換人</h3>`
       : `<div class="plan-job"><div class="plan-status"><span>${number(index)}</span> · ${person(step)} · <span>${access(step)}</span></div><div class="no-i18n">${esc(step.text)}</div></div>`;
     const grid = candidates.map(c => {
       const problem = unavailable(c, affectedSteps);
@@ -130,17 +138,18 @@ const LivePlan = (() => {
       (!quota && more.length ? `<label class="plan-more"><input type="checkbox" ${remaining ? "checked" : ""}><span>連同這位夥伴的第 ${more.join("、")} 步一起換</span></label>` : "") +
       `<p>${note}</p>`;
     if (chosen) {
-      const writes = affectedSteps.flatMap(s => s.readonly ? [] : [view.steps.indexOf(s)+1]);
-      const warning = writes.length ? `第 ${writes.join("、")} 步可以改檔案` : "只看";
+      const writes = affectedSteps.flatMap(s => s.readonly || (immediate() && s.recipient !== step.recipient) ? [] : [view.steps.indexOf(s)+1]);
+      const warning = held ? access(step) : writes.length ? `第 ${writes.join("、")} 步可以改檔案` : "只看";
       body.insertAdjacentHTML("beforeend", `<div class="plan-rights">${person(chosen)} · <span>${warning}</span></div>`);
     }
-    const confirm = quota ? "儲存" : current ? "確認接手" : "確認改派";
+    const confirm = held ? "改派並送出" : immediate() ? "立即接手" : quota ? "儲存" : current ? "確認接手" : "確認改派";
     foot.innerHTML = `<button type="button" class="btn bare" data-close>取消</button><button type="button" class="primary" data-apply ${!quota && !chosen ? "disabled" : ""}>${confirm}</button>`;
   }
   function open(action, index = view?.index) {
     if (!view || saving) return;
     const quota = action === "fallback";
-    editing = {binding:view.binding, action, index, remaining:false, quota, key:quota ? view.fallback?.recipient : null};
+    const key = view.blocked === "queue" ? view.suggested : quota ? view.fallback?.recipient : null;
+    editing = {binding:view.binding, action, index, remaining:false, quota, key};
     if (action === "summary") summary();
     else drawPicker();
     if (!box.open) box.showModal();
@@ -152,7 +161,7 @@ const LivePlan = (() => {
     const chosen = view.choices.find(c => c.key === key);
     const items = affected();
     if (chosen ? unavailable(chosen, items) : !quota) return;
-    if (quota && (view.fallback?.recipient || null) === key) return box.close();
+    if (quota && !immediate() && (view.fallback?.recipient || null) === key) return box.close();
     const dest = chosen ? target(chosen, items) : {clear:true};
     if (!view.r) {
       draftBackup = chosen ? {binding:view.binding, agent:{name:chosen.name, recipient:key}, dest} : null;
@@ -163,7 +172,9 @@ const LivePlan = (() => {
     saving = true;
     box.querySelectorAll("button, input").forEach(el => el.disabled = true);
     try {
-      await LiveTask.post(view.r, {action, ...dest, ...(!quota && {index, remaining})});
+      const command = view.blocked === "queue" ? {action:"send_queue", id:view.queue.id} :
+        quota ? {action, take_over:!!immediate()} : {action, index, remaining};
+      await LiveTask.post(view.r, {...command, ...dest});
       box.close();
     } catch (e) {
       if (box.open) drawPicker();

@@ -4,6 +4,18 @@
 const englishUI = (() => {
   const labels = {
     "換人接手": "Switch agent",
+    "暫時受到限流": "Temporarily rate limited",
+    "暫時受到限流，分工已保留。請稍後繼續或換人接手。": "Temporarily rate limited. Your steps are saved. Retry later or switch agents.",
+    "立即接手": "Take over now",
+    "立即交給備援，包含原夥伴尚未完成的步驟。只限這次任務。": "The backup will take over this agent’s unfinished steps now, for this task only.",
+    "排隊訊息的原夥伴已用完額度。請確認要交給誰。": "The agent for your queued message is out of quota. Choose who should receive it.",
+    "請先確認排隊訊息的收件人…": "Choose a recipient for the queued message first…",
+    "這則訊息會另開任務，沿用排隊時的權限。": "This message starts a separate task with the permissions set when queued.",
+    "原收件人": "Original recipient",
+    "重試原夥伴": "Retry original agent",
+    "改派排隊訊息": "Reassign queued message",
+    "改派並送出": "Reassign and send",
+    "還原草稿": "Restore draft",
     "還有暫停的分工，請先接續或選「另開任務」。": "You have a paused task. Resume it or select “Start a new task”.",
     "等我指示": "Wait for me",
     "額度用完時": "On quota limit",

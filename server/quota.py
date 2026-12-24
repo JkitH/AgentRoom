@@ -58,6 +58,27 @@ def exhausted(agent, acc):
     return getattr(acc, "quota_error", None) == (agent, acc.error)
 
 
+def is_rate_limit(error, *, nested=False):
+    """Rate limits can pause work but must never authorize an automatic handoff."""
+    if isinstance(error, dict):
+        if error.get("codexErrorInfo") is not None:
+            return error["codexErrorInfo"] == "rateLimitExceeded"
+        if error.get("code") == 429 or any(str(error.get(k, "")).lower() in
+                ("rate_limit_exceeded", "rate_limit_error", "too_many_requests", "429")
+                for k in ("code", "type", "reason")):
+            return True
+        if not nested and is_rate_limit(error.get("data"), nested=True):
+            return True
+        error = error.get("message")
+    return isinstance(error, str) and bool(re.match(
+        r"^(?:HTTP\s+)?(?:429\b|rate[ _-]limit(?:[ _-](?:exceeded|reached|error))?\b|too many requests\b)",
+        error.strip(), re.I))
+
+
+def throttled(agent, acc):
+    return bool(not acc.completed and acc.error and getattr(acc, "rate_error", None) == (agent, acc.error))
+
+
 def suspected(agent, acc):
     """Some CLIs end normally with a stock notice. Pause for input, never auto-switch."""
     if not acc.completed or acc.error:

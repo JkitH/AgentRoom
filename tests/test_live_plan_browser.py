@@ -61,6 +61,71 @@ class LivePlanBrowser(ProjectService):
         expect(self.page.locator(".skipped")).to_have_count(0)
         self.assertTrue((self.project / "cancel-received").exists())
 
+    def assert_solo_done(self):
+        self.wait_done(self.pid, 15)
+        expect(self.page.locator("#taskBar")).to_be_hidden()
+        expect(self.page.locator(".skipped")).to_have_count(0)
+        self.page.reload()
+        expect(self.page.locator(".m.agent").last).to_be_visible(timeout=20000)
+        expect(self.page.locator(".skipped")).to_have_count(0)
+
+    def test_solo_switch_and_resume_are_not_skipped(self):
+        (self.project / "d4-mode").write_text("stop")
+        self.api(self.base + "send", {"agent": "gemini", "text": "build"})
+        self.open()
+        expect(self.page.locator(".approval")).to_be_visible()
+        self.page.locator("#taskChange").click()
+        self.dialog.locator('[data-pick="codex"]').click()
+        self.click("#livePlanFoot [data-apply]")
+        self.assert_solo_done()
+        (self.project / "d4-mode").write_text("quota")
+        self.api(self.base + "send", {"agent": "gemini", "text": "check"})
+        expect(self.page.locator("#taskResume")).to_be_visible()
+        (self.project / "d4-mode").write_text("")
+        self.click("#taskResume")
+        self.assert_solo_done()
+
+    def queue_before_limit(self, backup):
+        (self.project / "d4-mode").write_text("stop")
+        self.api(self.base + "send", {"agent": "gemini", "text": "design"})
+        self.open()
+        expect(self.page.locator(".approval")).to_be_visible()
+        self.draft.fill("check contrast")
+        self.assertEqual(self.click("#liveAlt")["action"], "queue")
+        if backup:
+            self.page.locator("#taskQuota").click()
+            self.dialog.locator('[data-pick="codex"]').click()
+            self.click("#livePlanFoot [data-apply]")
+        (self.project / "d4-mode").write_text("quota")
+        self.draft.fill("use dark mode")
+        self.click("#liveSend")
+        self.wait_done(self.pid, 15)
+
+    def test_paused_queue_stash_and_immediate_backup(self):
+        self.queue_before_limit(False)
+        expect(self.page.locator("#taskQueue [data-action=now]")).to_have_count(0)
+        self.click("#taskQueue [data-action=stash_queue]")
+        expect(self.page.locator("#taskQueue")).to_be_hidden()
+        expect(self.page.locator("#taskState")).to_contain_text("已暫存 1 則補充")
+        self.page.locator("#taskQuota").click()
+        self.dialog.locator('[data-pick="codex"]').click()
+        expect(self.dialog.locator("[data-apply]")).to_have_text("立即接手")
+        self.assertTrue(self.click("#livePlanFoot [data-apply]")["take_over"])
+        self.assert_solo_done()
+
+    def test_held_queue_needs_confirmation_even_after_reload(self):
+        self.page.set_viewport_size({"width": 375, "height": 720})
+        self.queue_before_limit(True)
+        self.page.reload()
+        expect(self.page.locator("#taskQueue")).to_contain_text("check contrast")
+        expect(self.page.locator("#liveActions")).to_be_hidden()
+        self.page.locator("#taskChange").click()
+        expect(self.dialog.locator('[data-pick="codex"]')).to_have_attribute("aria-pressed", "true")
+        self.assertTrue(self.page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        body = self.click("#livePlanFoot [data-apply]")
+        self.assertEqual((body["action"], body["agent"]), ("send_queue", "codex"))
+        self.assert_solo_done()
+
     def test_quota_pause_stash_insert_and_resume_on_mobile(self):
         self.page.set_viewport_size({"width": 375, "height": 720})
         (self.project / "d4-mode").write_text("quota")
@@ -109,6 +174,7 @@ class LivePlanBrowser(ProjectService):
         self.assertEqual(data["live_fallback"]["expected_recipient"], "codex")
         self.wait_done(self.pid, 15)
         expect(self.page.locator(".to").filter(has_text="Switched automatically")).to_contain_text("Antigravity → Codex")
+        expect(self.page.locator(".skipped")).to_have_count(0)
         self.draft.fill("new task")
         expect(self.page.locator("#draftQuota")).to_contain_text("Wait for me")
 

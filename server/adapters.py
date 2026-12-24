@@ -74,6 +74,7 @@ class Acc:
         self.delegation = None
         self.error = None
         self.quota_error = None
+        self.rate_error = None
         self.text = ""
         self.streamed = False
         self.need_sep = False
@@ -89,6 +90,7 @@ class Acc:
         # Only the local accumulator classifies provider failures. The paired
         # host keeps its existing protocol and never forwards raw RPC frames.
         self.quota_error = (agent, message) if quota.is_limit(agent, error) else None
+        self.rate_error = (agent, message) if not self.quota_error and quota.is_rate_limit(error) else None
 
     def text_delta(self, s: str):
         if not s:

@@ -2784,7 +2784,12 @@ class Turn:
                     self.task.changed = True
                     msg["quota"] = "exhausted" if confirmed else "unconfirmed"
                     msg["error"] = msg.get("error") or "這一步可能因額度不足而中斷，請確認後再接續。"
-            if (self.live_message and msg.get("error") and not acc.activity and not msg.get("quota")
+                elif quota.throttled(self.agent, acc):
+                    self.task.changed = True
+                    msg["rate_limited"] = True
+                    msg["error"] = msg.get("error") or str(acc.error)
+            if (self.live_message and msg.get("error") and not acc.activity
+                    and not msg.get("quota") and not msg.get("rate_limited")
                     and (self.live_message.get("text") or self.live_message.get("files"))):
                 msg["unsent"] = self.live_message
             if self.phase:
@@ -2827,7 +2832,7 @@ class Turn:
             msg["run_id"] = self.run_id
             if self.parallel or self.steps or msg.get("phase") or msg.get("limit_reached"):
                 msg["request_id"] = self.user_msg["id"]
-            if self.replacement or msg.get("quota"):
+            if self.replacement or msg.get("quota") or msg.get("rate_limited"):
                 msg["interrupted"] = True
             append_message(self.pid, msg)
             if following and following.parallel:
@@ -3189,11 +3194,18 @@ class LiveTask:
         self.reports = {}
 
     def snapshot(self):
-        return {**self.plan.snapshot(), "queue": self.queue["message"] if self.queue else None, "ended": self.ended,
+        queue = self.queue
+        return {**self.plan.snapshot(), "ended": self.ended,
+                "queue": dict(queue["message"], readonly=queue["step"]["readonly"]) if queue else None,
+                "suggested": queue.get("suggested") if queue else None,
                 "helpers": [item["order"]["message"] for item in self.helpers.values()]}
 
     def set_fallback(self, current, body):
         plan = self.plan
+        take_over = body.get("take_over", False)
+        if type(take_over) is not bool or (take_over and (body.get("clear") or not plan.blocked
+                or (current.nickname_key or current.agent) not in plan.exhausted)):
+            raise ValueError("工作已切換，請確認目前的夥伴再送出。")
         if body.get("clear") is True:
             plan.fallback = None
         else:
@@ -3208,6 +3220,11 @@ class LiveTask:
                 candidate = live_plan.retarget(original, order)
                 check_live_step(current.project, [candidate], 0)
                 order["step"]["name"] = candidate["name"]
+            if take_over:
+                # Explicit confirmation after exhaustion. Do not retry the old owner.
+                immediate = dict(order, step=dict(order["step"]), message=dict(order["message"], action="reassign"))
+                self.assignment(current, immediate, plan.indices(plan.index, True))
+                self.resume(current, immediate)
             plan.fallback = order
         plan.revision += 1
 
@@ -3251,11 +3268,24 @@ class LiveTask:
         return steps
 
     def stash(self, current, body):
+        from_queue = "queued_id" in body
+        if from_queue:
+            queue = self.queue
+            if (not queue or queue["message"]["id"] != body["queued_id"]
+                    or queue["policy"] != body.get("expected_policy_revision")
+                    or queue["step"]["expected_recipient"] != (current.nickname_key or current.agent)
+                    or queue["step"]["readonly"] != current.parallel):
+                raise ValueError("工作已切換，請確認目前的夥伴再送出。")
+            # Use the stored content, including its scope and attachments. A
+            # failed validation or write must leave the queued message intact.
+            body = queue["message"]
         order = live_order(current.project, current, dict(body, agent=current.agent), "stash")
         msg = order["message"]
         msg.update(current.identity)
-        self.plan.remember(msg, pending=True)
         append_message(self.pid, msg)
+        self.plan.remember(msg, pending=True)
+        if from_queue:
+            self.queue = None
 
     def pause(self, current, kind, reason):
         self.ended = False
@@ -3348,6 +3378,9 @@ class LiveTask:
         self.leave(turn.nickname_key or turn.agent)
         message = order["message"]
         if message["action"] in ("reassign", "auto_takeover", "takeover", "resume"):
+            if self.queue and (current.nickname_key or current.agent) in (
+                    self.queue["step"]["expected_recipient"], self.queue.get("suggested")):
+                self.queue["suggested"] = turn.nickname_key or turn.agent
             self.plan.apply(turn, turn.steps or [live_plan.single_step(turn)], message)
             self.plan.exhausted.discard(turn.nickname_key or turn.agent)
         self.plan.remember(message, position=order.get("note_position"))
@@ -3359,12 +3392,35 @@ class LiveTask:
         return turn
 
     def resume(self, current, order):
-        following = self.restart(current, order, current.live_text)
+        self.start_paused(self.restart(current, order, current.live_text))
+
+    def start_paused(self, following):
         if following.parallel:
             following.shared_history = messages(self.pid)
         PAUSED.pop(self.pid)
         RUNNING[following.run_id] = following
         threading.Thread(target=run_chain, args=(following,), daemon=True).start()
+
+    def send_queue(self, current, body):
+        """A held message is a separate request, never a replay of the completed plan."""
+        queue = self.queue
+        if not queue or body.get("id") != queue["message"]["id"]:
+            raise ValueError("工作已切換，請確認目前的夥伴再送出。")
+        msg = queue["message"]
+        order = live_order(current.project, current,
+                           dict(body, text=msg["text"], files=msg["files"], scope=msg["scope"]),
+                           "queue", readonly=queue["step"]["readonly"])
+        key = order["step"]["expected_recipient"]
+        if key in self.plan.exhausted and key != queue["step"]["expected_recipient"]:
+            raise ValueError("這位夥伴的額度已用完。")
+        following = resolve_order(self.pid, order)
+        if not following.parallel and following.approval()["mode"] in ("legacy_hermes", "legacy_handoff"):
+            raise ValueError("這位夥伴無法逐筆核准，請改用單獨對話。")
+        following.user_msg = order["message"]
+        following.task = LiveTask(following)
+        append_message(self.pid, following.user_msg)
+        self.queue = None
+        self.start_paused(following)
 
     def advance(self, current, msg, following, completed):
         # The old CLI has exited and its approval inbox has closed by now.
@@ -3381,6 +3437,8 @@ class LiveTask:
                         self.assist(key, item.pop("pending"))
         elif msg.get("quota"):
             following = self.on_quota(current, msg)
+        elif msg.get("rate_limited"):
+            self.pause(current, "rate_limit", "暫時受到限流，分工已保留。請稍後繼續或換人接手。")
         elif msg.get("handoff_blocked"):
             # The previous step succeeded. Do not offer to repeat its edits
             # when only the next assignment failed its dispatch checks.
@@ -3424,16 +3482,25 @@ class LiveTask:
                 following.shared_history = messages(self.pid)
         elif self.ended and not project_turns(self.pid) and self.queue:
             order, self.queue = self.queue, None
+            if order["step"]["expected_recipient"] in self.plan.exhausted:
+                # A backup only covers the finished request. Do not launch or
+                # publish the queued request until its destination is confirmed.
+                pending = live_plan.WaitingStep(current, queued=order)
+                pending.task = waiting = LiveTask(pending)
+                waiting.queue = order
+                waiting.plan.exhausted.update(self.plan.exhausted)
+                waiting.pause(pending, "queue", "排隊訊息的原夥伴已用完額度。請確認要交給誰。")
+                return None
             try:
                 following = resolve_order(self.pid, order)
             except (ValueError, OSError) as exc:
                 self.discard(order, str(exc))
                 return None
             following.user_msg = dict(order["message"], ts=now_ms())
+            following.task = LiveTask(following)
             append_message(self.pid, following.user_msg)
             if following.parallel:
                 following.shared_history = messages(self.pid)
-            following.task = LiveTask(following)
         return following
 
 
@@ -3452,7 +3519,7 @@ def update_task(project, body):
             raise ValueError(stale)
         task = current.task
         plan = task.plan
-        edits = ("insert", "reassign", "fallback", "stash")
+        edits = ("insert", "reassign", "fallback", "stash", "send_queue")
         if action in edits or "revision" in body:
             plan.check(body)
         if action in edits and body.get("expected_policy_revision") != project_policy(project)["revision"]:
@@ -3465,7 +3532,13 @@ def update_task(project, body):
             raise ValueError(stale)
         if current.correction and action in edits:
             raise ValueError("上一則補充還在傳送，請稍候。")
-        if action == "dismiss":
+        if plan.blocked == "queue" and action not in ("send_queue", "cancel_queue"):
+            raise ValueError(stale)
+        if action == "send_queue":
+            if not resting or plan.blocked != "queue":
+                raise ValueError(stale)
+            task.send_queue(current, body)
+        elif action == "dismiss":
             task.cancel()
             PAUSED.pop(pid)
         elif action == "pause":
@@ -3501,6 +3574,8 @@ def update_task(project, body):
             if not task.queue or task.queue["message"]["id"] != body.get("id"):
                 raise ValueError(stale)
             task.queue = None
+            if plan.blocked == "queue":
+                PAUSED.pop(pid)
         elif action not in ("steer", "takeover", "queue", "assist", "resume"):
             raise ValueError("未知的工作操作。")
         else:
