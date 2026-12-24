@@ -830,6 +830,7 @@ function render() {
   }
   const fresh = !!cur && !msgs.length && !runs.length;
   document.body.classList.toggle("fresh", fresh);
+  $("#resetBtn").hidden = !cur || !msgs.length;
   if (fresh) h = `<h2 class="hello">「<span class="no-i18n">${esc(cur.name)}</span>」今天要做什麼？</h2>`;
   // A sync or another writer's review can redraw the room while someone is reading a card. Keep that card as it is.
   const expanded = [...box.querySelectorAll(".live .live-process details[open]")].map(el => el.closest(".live").id);
@@ -1039,6 +1040,14 @@ function renderSwitch() {
   const modeName = paired;
   const label = modeName === "team" ? "團隊協作" : !modeName ? "一位回答" : modeName === "analysis" ? "大家一起看" : "各做一版";
   if (mode.dataset.label !== label) { mode.dataset.label = label; mode.innerHTML = label + DOWN_SVG; }
+  // On the empty desk the caption invites collaboration. Keep the actual
+  // selection in the tooltip and restore it as soon as there is a draft.
+  const invite = !modeName && !plan && !groupDraft && composerEmpty();
+  if (invite !== mode.hasAttribute("data-tip")) {
+    if (invite) mode.dataset.tip = label;
+    else delete mode.dataset.tip;
+    mode.firstChild.textContent = invite ? "多人協作" : label;
+  }
   if (mode.hidden) closeModes();
   else if (!$("#modeMenu").hidden) renderModes();
   $("#composer").style.setProperty("--c", color(groupDraft?.agents[0] || selected));
@@ -1593,9 +1602,6 @@ function renderProjects() {
 }
 
 const GEAR_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>`;
-const SKILL_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l2.2 4.9 5.3.6-3.9 3.6 1.1 5.2L12 15.6l-4.7 2.7 1.1-5.2-3.9-3.6 5.3-.6z"/></svg>`;
-const SUN_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.5M12 19.5V21M3 12h1.5M19.5 12H21M5.6 5.6l1 1M17.4 17.4l1 1M18.4 5.6l-1 1M6.6 17.4l-1 1"/></svg>`;
-const MOON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></svg>`;
 const DOWN_SVG = `<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg>`;
 const CHK_SVG = `<svg viewBox="0 0 14 14" aria-hidden="true"><path d="m2.5 7.5 3 3 6-7"/></svg>`;
 
@@ -1834,18 +1840,9 @@ function renderAgentStatus() {
   const el = $("#agentStatus");
   if (!el.childElementCount) {
     el.innerHTML = `<div class="side-errors"></div><div class="ag-foot">` +
-      `<button id="settingsBtn" class="nav-i">${GEAR_SVG}設定</button>` +
-      `<button id="skillsBtn" class="icon" title="技能：教夥伴新的做事方法" aria-label="技能">${SKILL_SVG}</button>` +
-      `<button id="lookBtn" class="icon"></button></div>`;
-    $("#skillsBtn").onclick = openSkills;
+      `<button id="settingsBtn" class="nav-i">${GEAR_SVG}設定</button></div>`;
     $("#settingsBtn").onclick = () => openSettings();
-    $("#lookBtn").onclick = () => {
-      const followed = Look.follow;
-      Look.set({ follow: false, manual: Look.dark ? "light" : "dark" });
-      if (followed) toast("改成手動切換了，想跟著系統可以到設定打開");
-    };
-    Look.onchange(renderLookButton);
-    renderLookButton();
+    Look.onchange(renderSettingsPage);
   }
   el.querySelector(".side-errors").innerHTML = customAgentErrors.map(error => `<div class="err-box">${esc(error)}</div>`).join("");
   renderCrew();
@@ -1861,14 +1858,6 @@ function refreshAgentPopover() {
     renderAgentPopoverContent(popState.agent);
     floatBy($("#agentPopover"), popState.at);
   }
-}
-
-function renderLookButton() {
-  const b = $("#lookBtn"), label = Look.dark ? "換成淺色" : "換成深色";
-  b.innerHTML = Look.dark ? SUN_SVG : MOON_SVG;
-  b.setAttribute("aria-label", label);
-  b.title = label + (Look.follow ? "（現在跟隨系統）" : "");
-  if (!$("#settingsPage").hidden && settingsData) renderSettingsPage();
 }
 
 /* the same four in the corner, and everyone in the empty room */
@@ -2412,6 +2401,7 @@ function renderSettingsPage() {
 }
 
 $("#settingsPage").addEventListener("mousedown", (e) => { if (e.target.id === "settingsPage") closeSettings(); });
+$("#settingsPage .sp-skills").onclick = openSkills;
 $("#settingsPage .sp-guide").onclick = () => { closeSettings(); Setup.start(true); };
 $("#settingsPage .sp-x").onclick = closeSettings;
 $("#settingsPage .sp-recheck").onclick = async () => {
@@ -2841,12 +2831,18 @@ lgEl(".lg-form").onsubmit = lgSubmit;
 const sk = { tab: "add", staged: null, places: null, busy: false, picked: new Set(), targets: new Set(JSON.parse(store.get("skTargets", "[]"))) };
 const skEl = (s) => document.querySelector("#skillsBox " + s);
 
+let skillsReturn;
 function openSkills() {
+  skillsReturn = document.activeElement;
   $("#skillsBox").hidden = false;
   skTab(sk.tab);
-  if (sk.tab === "add") setTimeout(() => skEl(".sk-in").focus(), 0);
+  setTimeout(() => skEl(sk.tab === "add" ? ".sk-in" : ".sk-tabs .on").focus(), 0);
 }
-function closeSkills() { if (!sk.busy) $("#skillsBox").hidden = true; }
+function closeSkills() {
+  if (sk.busy) return;
+  $("#skillsBox").hidden = true;
+  skillsReturn?.focus({preventScroll: true});
+}
 
 function skTab(tab) {
   sk.tab = tab;
@@ -3201,6 +3197,7 @@ async function removeProject(id) {
 }
 
 function showEmpty() {
+  closeComposerMenu();
   ++projectRequest;
   Teams.set(null,true);
   $("#journalBtn").hidden = true;
@@ -3215,6 +3212,7 @@ function showEmpty() {
 let projectRequest = 0;
 async function openProject(id) {
   const request = ++projectRequest;
+  closeComposerMenu();
   closeModes();
   closeAgentPopover();
   document.body.classList.remove("drawer");
@@ -3234,7 +3232,7 @@ async function openProject(id) {
   showAgentStatus(catalog);
   store.set("project", id);
   if (NATIVE) bridge.postMessage({ action: "viewing", pid: id });  // no notification for the project on screen
-  $("#msgs").hidden = false; $("#empty").hidden = true; $("#composer").hidden = false; $("#resetBtn").hidden = false;
+  $("#msgs").hidden = false; $("#empty").hidden = true; $("#composer").hidden = false;
   $("#previewBtn").hidden = false;
   pv.info = null; pv.url = "";
   if (store.get("pvOpen", "") && window.innerWidth > 760) openPreview();
@@ -3762,6 +3760,44 @@ $("#msgs").addEventListener("click", (e) => {
   if (/\.html?$/i.test(path) && !(e.metaKey || e.ctrlKey)) return openPreview(path);
   reveal(path);
 });
+// Keep secondary actions in one menu. Focus the trigger before opening a
+// dialog so cancelling it returns to the same place in the composer.
+const composerMenu = $("#composerMenu"), composerMore = $("#composerMore");
+function closeComposerMenu(refocus = false) {
+  if (composerMenu.hidden) return;
+  composerMenu.hidden = true;
+  composerMore.setAttribute("aria-expanded", "false");
+  if (refocus) composerMore.focus({preventScroll: true});
+}
+function openComposerMenu() {
+  closeAgentPopover();
+  closeModes();
+  closeSlash();
+  composerMenu.hidden = false;
+  composerMore.setAttribute("aria-expanded", "true");
+  floatBy(composerMenu, composerMore);
+  $("#attachBtn").focus({preventScroll: true});
+}
+composerMore.onclick = () => composerMenu.hidden ? openComposerMenu() : closeComposerMenu();
+composerMenu.addEventListener("focusout", e => {
+  if (e.relatedTarget && !composerMenu.contains(e.relatedTarget) && e.relatedTarget !== composerMore) closeComposerMenu();
+});
+composerMenu.addEventListener("click", e => {
+  if (e.target.closest("button")) closeComposerMenu(true);
+}, true);
+composerMenu.onkeydown = e => {
+  if (e.key === "Escape") {
+    e.preventDefault(); e.stopPropagation(); closeComposerMenu(true);
+  } else if (e.key === "Tab") {
+    closeComposerMenu(true);
+  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const items = [...composerMenu.querySelectorAll("button:not([hidden])")];
+    const next = items.indexOf(document.activeElement) + (e.key === "ArrowDown" ? 1 : -1);
+    items[(next + items.length) % items.length].focus();
+  }
+};
+$("#skillsBtn").onclick = openSkills;
 $("#attachBtn").onclick = () => $("#fileInput").click();
 $("#fileInput").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; $("#input").focus(); };
 $("#pending").addEventListener("click", (e) => {
@@ -3828,8 +3864,9 @@ $("#input").addEventListener("keydown", (e) => {
 document.addEventListener("pointerdown", (e) => {
   if (popState.agent && !$("#agentPopover").contains(e.target) && !popState.at?.contains(e.target)) closeAgentPopover();
   if (!e.target.closest("#modeMenu, #modeBtn")) closeModes();
+  if (!e.target.closest("#composerMenu, #composerMore")) closeComposerMenu();
 });
-window.addEventListener("resize", () => { closeModes(); closeAgentPopover(); });
+window.addEventListener("resize", () => { closeModes(); closeComposerMenu(); closeAgentPopover(); });
 document.addEventListener("keydown", (e) => {
   if (e.repeat && (e.key === "Enter" || e.key === " ") && e.target.closest(".approval button")) {
     e.preventDefault();

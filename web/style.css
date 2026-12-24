@@ -693,6 +693,13 @@ body:has(:is(#settingsPage, #setup):not([hidden])) #toast, dialog #toast { left:
 .menu small { grid-column: 2; font-size: 13.5px; color: var(--ink-2); line-height: 1.5; }
 .menu svg { width: 14px; height: 14px; margin-top: 6px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }
 .menu [aria-checked=true] svg { visibility: visible; }
+#composerMore[aria-expanded=true] { background: var(--hover); color: var(--ink); }
+#composerMenu { width: fit-content; min-width: 224px; }
+#composerMenu button { grid-template-columns: 20px auto minmax(0, 1fr); gap: 10px; align-items: center; min-height: 44px; }
+#composerMenu svg { visibility: visible; width: 18px; height: 18px; stroke-width: 1.8; margin: 0; color: var(--ink-2); }
+#composerMenu :is(kbd, small) { grid-column: 3; text-align: right; color: var(--ink-2); font-size: 13px; overflow-wrap: anywhere; }
+#composerMenu kbd { justify-self: end; padding: 0 6px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--line); }
+#composerMenu #quotaOption { border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; }
 @keyframes up { from { opacity: 0; transform: translateY(5px); } }
 @keyframes caret { 50% { opacity: 0; } }
 @keyframes popIn { from { opacity: 0; transform: translateY(10px) scale(.985); } }
