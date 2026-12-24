@@ -1780,18 +1780,21 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
 # ------------------------------------------------------------------ turns
 
 RUNNING: dict = {}  # run_id -> Turn
+PAUSED: dict = {}  # explicit pauses only; never restart a writer on service startup
 STOP_GRACE_SECONDS = 3
 FILES_ONLY_GRACE_SECONDS = 12  # Longer than hermes_gateway.py waits for an edit that is being written.
 
 
 def project_turns(pid):
     with LOCK:
-        return [turn for turn in RUNNING.values() if turn.pid == pid]
+        return sorted((t for t in RUNNING.values() if t.pid == pid), key=lambda t: bool(t.assisting))
 
 
 def live_state(pid):
     runs = [turn.snapshot() for turn in project_turns(pid)]
-    return {"runs": runs, "running": runs[0] if runs else None, "teams": team_state(pid)}
+    paused = PAUSED.get(pid)
+    return {"runs": runs, "running": runs[0] if runs else None, "teams": team_state(pid),
+            "paused": paused.snapshot() if paused and not runs else None}
 
 
 def activity_state(pid):
@@ -1853,6 +1856,12 @@ class Turn:
         self.run_id = uuid.uuid4().hex[:16]
         self.shared_history = None  # shared send-time snapshot for independent, fresh sessions
         self.steps = []  # one message split between several agents, in order (see step_turn)
+        self.task = None
+        self.assisting = None
+        self.replacement = None
+        self.correction = None
+        self.pause_requested = False
+        self.live_message = None
         self.step = 0
         self.team_item = None
         self.team_files = None
@@ -1984,7 +1993,41 @@ class Turn:
                                      local_project=self.project["path"] if not self.host else "",
                                      scratch=bool(route["scratch_id"]))
         self.approvals = inbox
+        if self.task and self.agent == "codex" and not self.controlled and not self.parallel:
+            inbox.take_steer = self.take_steer
         return inbox
+
+    def take_steer(self):
+        with LOCK:
+            update = self.correction
+            if not update or update.sent or self.stopped:
+                return None
+            update.sent = True
+
+            def acknowledged(ok, unsupported=False):
+                with LOCK:
+                    if self.correction is not update:
+                        return
+                    if ok and not self.stopped:
+                        append_message(self.pid, update.message)
+                        self.task.notes.append(update.message["text"])
+                        self.files = self.files + update.message.get("files", [])
+                        update.accepted = True
+                    elif unsupported and not self.stopped:
+                        # The peer explicitly rejected the method. Never replay
+                        # an unacknowledged instruction on a transport error.
+                        self.correction = None
+                        self.replacement = update.order
+                        self.stop(replacing=True)
+                        update.accepted = True
+                    elif update.from_queue and not self.stopped:
+                        self.task.queue = update.from_queue
+                    self.correction = None
+                    update.done.set()
+                    if ok and update.accepted:
+                        self.task.update_helpers(update.prompt)
+                    task_sync(self.pid)
+            return update.message["id"], update.prompt, acknowledged
 
     def approve_launch(self, capability, execution_cwd):
         """Wait only on this worker, without the room lock or an open CLI."""
@@ -2029,9 +2072,15 @@ class Turn:
         return fields
 
     def snapshot(self):
-        return {**self.identity, "approvals": self.approvals.snapshot() if self.approvals else [],
+        live = {}
+        if self.task:
+            live = {"assisting": bool(self.assisting), "recipient": self.nickname_key or self.agent,
+                    "live": self.task.snapshot(), "switching": bool(self.replacement or self.correction or self.stopped),
+                    "stopping": self.stopped}
+        return {**self.identity, **live, "approvals": self.approvals.snapshot() if self.approvals else [],
                 "approval": self.approval(), "auto_revision": self.auto_revision,
-                "step": self.step_info(), "run_id": self.run_id, "team": bool(self.team_item), "analysis": self.parallel and not self.steps and not self.team_item, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "thought_end": self.live_thought_end, "tools": list(self.tools),
+                "readonly": self.parallel and not (self.worktree or self.direct_write),
+                "step": self.step_info(), "run_id": self.run_id, "team": bool(self.team_item), "analysis": self.parallel and not self.steps and not self.team_item and not self.task, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "thought_end": self.live_thought_end, "tools": list(self.tools),
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
 
     @property
@@ -2145,8 +2194,17 @@ class Turn:
                 announced = True
             time.sleep(2)
 
-    def stop(self):
+    def stop(self, *, replacing=False):
         with LOCK:
+            if not replacing:
+                self.replacement = None
+                if self.task and not self.assisting:
+                    self.task.cancel()
+            if self.correction:
+                if self.correction.from_queue:
+                    self.task.discard(self.correction.from_queue, "分工已停止，排隊訊息沒有送出。")
+                self.correction.done.set()
+                self.correction = None
             if self.stop_deadline is None:
                 self.stop_deadline = time.monotonic() + (FILES_ONLY_GRACE_SECONDS if self.files_only else STOP_GRACE_SECONDS)
             if self.approvals:
@@ -2705,6 +2763,15 @@ class Turn:
             if self.stopped:
                 msg.pop("error", None)
                 msg["stopped"] = True
+            if self.correction:
+                if self.correction.from_queue:
+                    self.task.discard(self.correction.from_queue, "尚未收到 Codex 的確認，請先核對對話再重試。")
+                self.correction.done.set()
+                self.correction = None
+            if self.assisting:
+                msg["assisting"] = True
+            if self.live_message and msg.get("error") and not acc.activity:
+                msg["unsent"] = self.live_message
             if self.phase:
                 msg["phase"] = self.phase
             msg.update(self.identity)
@@ -2741,6 +2808,8 @@ class Turn:
             msg["run_id"] = self.run_id
             if self.parallel or self.steps or msg.get("phase") or msg.get("limit_reached"):
                 msg["request_id"] = self.user_msg["id"]
+            if self.replacement:
+                msg["interrupted"] = True
             append_message(self.pid, msg)
             if following and following.parallel:
                 following.shared_history = messages(self.pid)
@@ -2765,11 +2834,17 @@ class Turn:
             save_state(self.pid, st)
             touch_project(self.pid)
             RUNNING.pop(self.run_id, None)
+            if self.task and self.task.changed:
+                following = self.task.advance(self, msg, following)
+            elif following and self.task:
+                following.task = self.task
             if following:
                 RUNNING[following.run_id] = following
-            else:
+            elif not self.assisting and not self.replacement:
                 record_activity(self.pid, msg)
             publish(self.pid, {"type": "turn_end", "run_id": self.run_id, "message": msg, "next": following.snapshot() if following else None})
+            if self.task and self.task.changed:
+                task_sync(self.pid)
             self.finished.set()
         return following
 
@@ -2938,7 +3013,7 @@ def step_prompt(steps, index, results, everything=False):
     return "\n\n".join([*parts, "【你的工作】\n" + task])
 
 
-def step_turn(project, steps, index, cfg, files=None, results=()):
+def step_turn(project, steps, index, cfg, files=None, results=(), *, literal=False):
     """Resolve one assigned step and compare it with what the message box showed.
 
     This runs for every step before anything starts, and again when its turn comes,
@@ -2946,7 +3021,7 @@ def step_turn(project, steps, index, cfg, files=None, results=()):
     step = steps[index]
     custom = step["agent"] not in AGENTS
     turn, err = single_turn(project, step["agent"], step_prompt(steps, index, results, custom), files,
-                            step["instance"], step["mention"], cfg)
+                            step["instance"], step["mention"], cfg, literal=literal)
     if err:
         return None, err
     if index:
@@ -2981,6 +3056,309 @@ def step_turn(project, steps, index, cfg, files=None, results=()):
     if step["expected_approval"] != ("readonly" if step["readonly"] else turn.approval()["mode"]):
         return None, "這位夥伴問你的方式變了，看一下旁邊的提示再送出。"
     return turn, None
+
+
+def task_sync(pid):
+    publish(pid, {"type": "task", "messages": messages(pid), **live_state(pid)})
+
+
+class Correction:
+    """Wait for the App Server to confirm the actual target turn, outside LOCK."""
+    def __init__(self, order, prompt, from_queue):
+        self.order, self.prompt = order, prompt
+        self.message = order["message"]
+        self.from_queue = from_queue
+        self.sent = self.accepted = False
+        self.done = threading.Event()
+
+
+def live_order(project, current, body, action):
+    # Store the requested identity and permission limits, not a resolved
+    # process or grant. Resolve again whenever the order actually starts.
+    text = body.get("text")
+    raw = body.get("files", [])
+    if not isinstance(text, str) or not isinstance(raw, list) or len(raw) > 20:
+        raise ValueError("訊息或附件格式錯誤。")
+    files = att.valid(project["path"], raw, local=not is_host(project))
+    if len(files) != len(raw) or (not text.strip() and not files):
+        raise ValueError("請再確認訊息和附件。")
+    step = {k: body.get(k, "") for k in ("agent", "instance", "mention", "expected_recipient", "expected_approval")}
+    if any(not isinstance(v, str) for v in step.values()) or step["agent"] not in AGENTS:
+        raise ValueError("請選擇內建夥伴。")
+    step.update(text=text.strip() or "請看附件。", context="", expected_remote_revision=body.get("expected_remote_revision"),
+                readonly=action == "assist" or current.parallel)
+    return {"step": step, "policy": body.get("expected_policy_revision"), "english": body.get("ui_language") == "en",
+            "message": {"id": "m_" + uuid.uuid4().hex[:12], "role": "user", "agent": step["agent"],
+                        "text": text.strip(), "files": files, "action": action, "ts": now_ms()}}
+
+
+def resolve_order(pid, order, previous=None):
+    project = find_project(pid)
+    if not project or (not is_host(project) and not os.path.isdir(project["path"])):
+        raise ValueError("專案資料夾不見了")
+    policy = project_policy(project)
+    if policy["revision"] != order["policy"]:
+        raise ValueError(POLICY_CHANGED)
+    step = dict(order["step"])
+    files = order["message"]["files"]
+    if len(att.valid(project["path"], files, local=not is_host(project))) != len(files):
+        raise ValueError("請再確認訊息和附件。")
+    index = previous.step if previous else 0
+    steps = list(previous.steps) if previous and previous.steps else [step]
+    if previous and previous.steps:
+        step.update(text=steps[index]["text"], context=steps[index]["context"])
+    steps[index] = step
+    step["name"] = AGENTS[step["agent"]]["name"]
+    turn, error = step_turn(project, steps, index, load_config(), files, previous.results if previous else (),
+                            literal=not step["mention"])
+    if error:
+        raise ValueError(error)
+    if turn.controlled and not turn.ssh_current():
+        raise ValueError(ssh_approvals.CHANGED)
+    if turn.controlled and not turn.phase:
+        # run_once probes the gate again before a continuation sends a prompt.
+        turn.phase = "assigned"
+    step["name"] = turn.identity.get("instance_name") or step["name"]
+    if previous and previous.steps:
+        turn.text = step_prompt(steps, index, previous.results)
+    else:
+        turn.steps = []
+        turn.text = step["text"]
+    turn.english_replies = order["english"]
+    if not turn.remote and policy["mode"] != "manual" and not turn.parallel:
+        turn.auto_revision = policy["revision"]
+    order["message"].update(turn.identity, agent=turn.agent, recipient=turn.nickname_key or turn.agent)
+    turn.live_message = order["message"]
+    if turn.profile:
+        order["message"]["profile"] = turn.profile
+    return turn
+
+
+class LiveTask:
+    """One ordered request, with at most one writer. All transitions hold LOCK."""
+    def __init__(self, first):
+        self.pid = first.pid
+        self.request = first.user_msg
+        self.changed = False
+        self.ended = False
+        self.queue = None
+        self.helpers = {}
+        self.notes = []
+        self.reports = {}
+
+    def snapshot(self):
+        return {"queue": self.queue["message"] if self.queue else None, "ended": self.ended,
+                "helpers": [item["order"]["message"] for item in self.helpers.values()]}
+
+    def discard(self, order, reason):
+        # Leave the unsent text recoverable, without adding it to agent prompts.
+        append_message(self.pid, {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent",
+                                  "agent": order["step"]["agent"], "text": "", "error": reason,
+                                  "unsent": order["message"]})
+
+    def cancel(self):
+        self.ended = True
+        if self.queue:
+            self.discard(self.queue, "分工已停止，排隊訊息沒有送出。")
+            self.queue = None
+        for key in list(self.helpers):
+            self.leave(key)
+
+    def leave(self, key):
+        item = self.helpers.pop(key, None)
+        if item and item.get("run"):
+            item["run"].stop()
+
+    def assist(self, key, progress, prepared=None):
+        # Coalesce updates while the reviewer is busy. Reviews use the same
+        # isolated read-only route as group analysis, never the writer session.
+        item = self.helpers[key]
+        if item.get("run"):
+            item["pending"] = progress
+            return
+        order = item["order"]
+        try:
+            helper = prepared or resolve_order(self.pid, order)
+        except (ValueError, OSError) as exc:
+            self.leave(key)
+            self.discard(order, str(exc))
+            return
+        helper.user_msg = self.request
+        helper.assisting = key
+        helper.task = self
+        helper.shared_history = messages(self.pid) + [order["message"]]
+        helper.text = ("你是唯讀協助者，檢查最新進展，回報可採取的建議，不要接手實作。"
+                       "\n【原始任務】\n" + self.request["text"] + "\n【最新進展】\n" + progress[-6000:]
+                       + "\n【協助事項】\n" + order["step"]["text"])
+        item["run"] = helper
+        RUNNING[helper.run_id] = helper
+        threading.Thread(target=run_chain, args=(helper,), daemon=True).start()
+
+    def update_helpers(self, progress):
+        for key in list(self.helpers):
+            self.assist(key, progress)
+
+    def restart(self, current, order, partial):
+        if current.controlled and current.proc and current.proc.returncode != 0:
+            raise ValueError("無法確認遠端工作已停止，請檢查後再接續。")
+        turn = resolve_order(self.pid, order, current)
+        turn.task = self
+        turn.user_msg = self.request
+        self.ended = False
+        self.leave(turn.nickname_key or turn.agent)
+        self.notes.append(order["step"]["text"])
+        turn.files = current.files + turn.files
+        original = turn.text if turn.steps else self.request["text"]
+        turn.text = ("接續剛才中斷的任務。先確認現有檔案與已完成的操作，避免重做。"
+                     "\n【原本工作】\n" + original + "\n【中斷前的回覆】\n" + partial[-6000:]
+                     + "\n【使用者補充，最新指示優先】\n" + "\n".join(self.notes)[-24000:])
+        append_message(self.pid, order["message"])
+        return turn
+
+    def advance(self, current, msg, following):
+        # The old CLI has exited and its approval inbox has closed by now.
+        if current.assisting:
+            key = current.assisting
+            item = self.helpers.get(key)
+            if item and item.get("run") is current:
+                item.pop("run")
+                if msg.get("error") or current.stopped:
+                    self.leave(key)
+                else:
+                    self.reports[key] = msg["text"][-3000:]
+                    if "pending" in item:
+                        self.assist(key, item.pop("pending"))
+        elif current.replacement:
+            try:
+                following = self.restart(current, current.replacement, msg["text"])
+                self.update_helpers(current.replacement["step"]["text"])
+            except (ValueError, OSError) as exc:
+                self.discard(current.replacement, str(exc))
+                self.cancel()
+        elif current.pause_requested:
+            PAUSED[self.pid] = current
+        elif msg.get("error") or current.stopped or not current.proc or not msg["text"].strip():
+            self.cancel()
+        else:
+            self.notes.clear()
+            self.ended = following is None
+            if following:
+                self.leave(following.nickname_key or following.agent)
+            self.update_helpers(msg["text"])
+        if following:
+            following.task = self
+            if self.reports and not following.custom:
+                following.text += "\n\n【唯讀協助者的建議，請自行核對】\n" + "\n".join(self.reports.values())[-6000:]
+                self.reports.clear()
+            if following.parallel:
+                following.shared_history = messages(self.pid)
+        elif self.ended and not project_turns(self.pid) and self.queue:
+            order, self.queue = self.queue, None
+            try:
+                following = resolve_order(self.pid, order)
+            except (ValueError, OSError) as exc:
+                self.discard(order, str(exc))
+                return None
+            following.user_msg = dict(order["message"], ts=now_ms())
+            append_message(self.pid, following.user_msg)
+            if following.parallel:
+                following.shared_history = messages(self.pid)
+            following.task = LiveTask(following)
+        return following
+
+
+def update_task(project, body):
+    pid, action = project["id"], body.get("action")
+    stale = "工作已切換，請確認目前的夥伴再送出。"
+    if not isinstance(body.get("run_id"), str):
+        raise ValueError(stale)
+    correction = None
+    with LOCK:
+        resting = action in ("resume", "dismiss")
+        current = PAUSED.get(pid) if resting else RUNNING.get(body["run_id"])
+        if (not current or current.pid != pid or not current.task or current.assisting or current.custom
+                or current.run_id != body.get("run_id") or current.user_msg["id"] != body.get("request_id")
+                or team_busy(pid)):
+            raise ValueError(stale)
+        task = current.task
+        task.changed = True
+        if resting:
+            if project_turns(pid):
+                raise ValueError(stale)
+        elif current.stopped or task.ended:
+            raise ValueError(stale)
+        if action == "dismiss":
+            PAUSED.pop(pid)
+        elif action == "pause":
+            current.pause_requested = True
+            current.stop()
+        elif action == "leave":
+            key = next((k for k, item in task.helpers.items()
+                        if item["order"]["message"]["id"] == body.get("id")), None)
+            if not key:
+                raise ValueError(stale)
+            task.leave(key)
+        elif action == "cancel_queue":
+            if not task.queue or task.queue["message"]["id"] != body.get("id"):
+                raise ValueError(stale)
+            task.queue = None
+        elif action not in ("steer", "takeover", "queue", "assist", "resume"):
+            raise ValueError("未知的工作操作。")
+        else:
+            if current.correction:
+                raise ValueError("上一則補充還在傳送，請稍候。")
+            queued = body.get("queued_id")
+            if queued:
+                if action != "steer" or not task.queue or task.queue["message"]["id"] != queued:
+                    raise ValueError(stale)
+                order = dict(task.queue, message=dict(task.queue["message"], action="steer"))
+                if order["step"]["readonly"] != current.parallel:
+                    raise ValueError(stale)
+            else:
+                order = live_order(project, current, body, action)
+            target = resolve_order(pid, order, current if action in ("steer", "takeover", "resume") else None)
+            key = target.nickname_key or target.agent
+            same = key == (current.nickname_key or current.agent)
+            if (action in ("steer", "queue") and not same) or (action in ("assist", "takeover") and same):
+                raise ValueError(stale)
+            if not target.parallel and target.approval()["mode"] in ("legacy_hermes", "legacy_handoff"):
+                raise ValueError("這位夥伴無法逐筆核准，請改用單獨對話。")
+            if action == "queue":
+                if task.queue:
+                    raise ValueError("已有訊息排隊，請先送出或取消。")
+                task.queue = order
+            elif action == "assist":
+                append_message(pid, order["message"])
+                task.helpers.setdefault(key, {})["order"] = order
+                task.assist(key, current.live_text or current.text, target)
+            elif action == "resume":
+                following = task.restart(current, order, current.live_text)
+                if following.parallel:
+                    following.shared_history = messages(pid)
+                PAUSED.pop(pid)
+                RUNNING[following.run_id] = following
+                threading.Thread(target=run_chain, args=(following,), daemon=True).start()
+            else:
+                prior = task.queue if queued else None
+                if queued:
+                    task.queue = None
+                inbox = current.approvals
+                if (action == "steer" and current.agent == "codex" and not current.parallel and not current.controlled
+                        and inbox and not inbox.closed and not inbox.waiters):
+                    prompt = order["step"]["text"]
+                    if order["message"]["files"]:
+                        prompt += "\n\n" + att.prompt_note(order["message"]["files"], project["path"], "codex", True)
+                    current.correction = correction = Correction(order, prompt, prior)
+                else:
+                    current.replacement = order
+                    current.stop(replacing=True)
+        task_sync(pid)
+    if not correction:
+        return {"ok": True}
+    correction.done.wait(15)
+    if not correction.accepted:
+        raise ValueError("尚未收到 Codex 的確認，請先核對對話再重試。")
+    return {"ok": True}
 
 
 def valid_steps(raw, context):
@@ -3156,10 +3534,13 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             if names:
                 user_msg["participant_names"] = names
         append_message(pid, user_msg)
+        PAUSED.pop(pid, None)
         history = messages(pid) if analysis or first.parallel else None
         for turn in turns:
             turn.user_msg = user_msg
             turn.allow_handoff = allow_handoff and not (steps or analysis)
+            if not (analysis or turn.allow_handoff or turn.custom or any(s["agent"] not in AGENTS for s in turn.steps)):
+                turn.task = LiveTask(turn)
             turn.english_replies = ui_language == "en"
             if policy["mode"] != "manual" and not analysis and not turn.remote:
                 turn.auto_revision = policy["revision"]
@@ -3378,6 +3759,7 @@ def team_request(project, body):
             task = team_room.create(mid, goal, members, options)
             files = att.valid(project["path"], body.get("files"), local=not is_host(project))
             task.update(policy=policy, english=body.get("ui_language") == "en", files=files)
+            PAUSED.pop(pid, None)
             book["tasks"].append(task)
             # Only remember explicitly scoped roles. Never carry forward work or write consent.
             defaults = {**options, "members": {k: {f: m[f] for f in ("pm", "work", "area", "scope", "key")}
@@ -3977,6 +4359,7 @@ class Handler(BaseHTTPRequestHandler):
                     if project_turns(pid) or team_busy(pid):
                         return self.send_json({"error": "有 agent 正在工作"}, 409)
                     save_projects([x for x in projects() if x["id"] != pid])
+                    PAUSED.pop(pid, None)
                 return self.send_json({"ok": True})
             if rest == ["messages"] and method == "GET":
                 st = state(pid)
@@ -4055,6 +4438,11 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     return self.send_json(team_request(pr, self.body_json()))
                 except team_room.Invalid as exc:
+                    return self.send_json({"error": str(exc)}, 409)
+            if rest == ["live"] and method == "POST":
+                try:
+                    return self.send_json(update_task(pr, self.body_json()))
+                except (ValueError, OSError) as exc:
                     return self.send_json({"error": str(exc)}, 409)
             if rest == ["send"] and method == "POST":
                 b = self.body_json()
@@ -4229,6 +4617,8 @@ class Handler(BaseHTTPRequestHandler):
                     turns = project_turns(pid)
                     if "request_id" in body:
                         matched = [t for t in turns if t.user_msg["id"] == body["request_id"]]
+                        if matched and matched[0].task:
+                            matched[0].task.cancel()
                         for t in matched:
                             t.stop()
                         return self.send_json({"ok": True, "was_running": bool(matched)})
@@ -4245,6 +4635,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     if project_turns(pid) or team_busy(pid):
                         return self.send_json({"error": "有 agent 正在工作"}, 409)
+                    PAUSED.pop(pid, None)
                     d = room(pid)
                     if d.exists() and any((d / n).exists() for n in ("chat.jsonl", "state.json")):
                         arc = d / "archive" / time.strftime("%Y%m%d-%H%M%S")
@@ -4578,6 +4969,8 @@ def shutdown(signum, frame):
     with LOCK:
         turns = list(RUNNING.values()) + [t for t in CLI_TESTS.values() if not t.finished.is_set()]
         for t in turns:
+            if t.task:
+                t.task.cancel()
             t.stop()
     if any(not t.custom for t in turns):
         time.sleep(2)

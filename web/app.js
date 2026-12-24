@@ -563,7 +563,8 @@ function agentMsgHTML(m) {
     ${(m.approvals || []).map((a) => approvalHTML(a)).join("")}
     ${m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
     ${m.limit_reached ? `<div class="stopped">接力到上限了（${esc(m.limit)} 次），先停下來等你。</div>` : ""}
-    ${m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
+    ${m.unsent ? `<button type="button" class="btn soft sm" data-unsent="${esc(m.id)}">還原未送出的草稿</button>` : ""}
+    ${m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
     </div>
   </div>`;
 }
@@ -720,7 +721,7 @@ function render() {
     if (pairs.has(m.request_id)) pairedReplies.set(m.request_id + m.agent, m);
   }
   const assigned = new Map(msgs.filter(m => m.role === "user" && m.steps).map(m => [m.id, {m, done: 0}]));
-  for (const m of msgs) if (assigned.has(m.request_id)) assigned.get(m.request_id).done++;
+  for (const m of msgs) if (assigned.has(m.request_id) && m.step && !m.interrupted) assigned.get(m.request_id).done = m.step.index + 1;
   for (const m of msgs) {
     if (m.role === "user") {
       if (m.team) {
@@ -731,12 +732,13 @@ function render() {
       // one relay marker per hand-over: the message that brings in another agent (or another Hermes agent) says so
       const who = speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
       const to = m.steps ? "steps" : m.agents ? (m.worktrees ? "worktrees" : "analysis") : m.agent + "|" + (m.instance || "") + "|" + (m.profile || "");
-      const handover = !m.agents && !m.steps && lastTo !== null && lastTo !== to;
-      lastTo = to;
+      const handover = !m.action && !m.agents && !m.steps && lastTo !== null && lastTo !== to;
+      if (!m.action || m.action === "takeover") lastTo = to;
       if (handover) h += `<div class="pass"><span class="tiny">${portrait(speakerId(m))}</span><span>換 <b class="no-i18n">${esc(who)}</b> 接手</span></div>`;
       const mode = m.agents && (m.worktrees ? "各做一版" : m.direct_writer ? `${anyName(m.direct_writer, aname(m.direct_writer))} 動手改，其他人看` : "大家一起看");
       h += `<div class="m user" style="--c:${color(speakerId(m))}">${filesHTML(m.files)}${m.text ? `<div class="bubble">${bubbleText(m.text)}</div>` : ""}` +
         (m.agents ? `<div class="to">${mode}</div>` : "") +
+        (m.action ? `<div class="to"><span class="no-i18n">${esc(who)}</span> · <span>${esc(LiveTask.labels[m.action])}</span></div>` : "") +
         (m.steps ? `<div class="to">依序進行：<span class="no-i18n">${m.steps.map(s => esc(s.name)).join(" → ")}</span></div>` : "") + `</div>`;
       if (m.steps && !assigned.get(m.id).done) h += skippedHTML(m, 0);
       if (m.agents) {
@@ -754,7 +756,7 @@ function render() {
     } else if (!pairs.has(m.request_id)) {
       h += agentMsgHTML(m);
       const task = assigned.get(m.request_id);
-      if (task && m.step?.index + 1 === task.done) h += skippedHTML(task.m, task.done);
+      if (task && !m.interrupted && m.step?.index + 1 === task.done) h += skippedHTML(task.m, task.done);
     }
   }
   for (const r of runs) {
@@ -1337,6 +1339,7 @@ function showApproval(rid) {
 }
 
 function renderComposer() {
+  LiveTask.follow();
   const written = $("#input").value.trim();
   if (!written) assign = newAssign();
   const draft = addressedDraft(written);
@@ -1390,6 +1393,7 @@ function renderComposer() {
     btn.disabled = !!issue || invalid || !selected || hostOffline(cur) || (!draft.text && !pending.some(p => p.status === "ok"));
     btn.title = issue || (paired === "nogit" && !plan ? "先按「存一份，開始」。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行");
   }
+  LiveTask.render(draft);
 }
 
 /* ------------------------------------------------------------ attachments */
@@ -3122,6 +3126,7 @@ async function openProject(id) {
   if (request !== projectRequest) return;
   reviewCache.clear();
   cur = j.project; msgs = j.messages; runs = j.runs;
+  LiveTask.setPaused(j.paused);
   Teams.set(j.teams, true);
   chatPolicy = j.policy;
   hermesProfile = j.hermes_profile || "";
@@ -3147,12 +3152,14 @@ function connect(id) {
   es.onmessage = (e) => {
     if (!cur || cur.id !== id) return;
     const ev = JSON.parse(e.data);
-    if (ev.type === "team") {
+    if (ev.type === "team" || ev.type === "task") {
+      LiveTask.setPaused(ev.paused);
       msgs = ev.messages; runs = ev.runs;
       Teams.set(ev.teams);
       render();
       loadProjects();
     } else if (ev.type === "sync") {
+      LiveTask.setPaused(ev.paused);
       Teams.set(ev.teams);
       chatPolicy = ev.policy;
       policyManager.sync(id, ev.policy);
@@ -3173,6 +3180,7 @@ function connect(id) {
       reviewCache.set(ev.review.id, {review: ev.review});
       render();
     } else if (ev.type === "turn_start") {
+      LiveTask.setPaused(null);
       if (!msgs.find((m) => m.id === ev.message.id)) msgs.push(ev.message);
       runs = ev.runs;
       render(); loadProjects();
@@ -3192,6 +3200,7 @@ function connect(id) {
       if (index < 0) run.approvals.push(a);
       else run.approvals[index] = a;
       renderSwitch(); renderRunStatus();
+      if (LiveTask.lead()) LiveTask.render(addressedDraft($("#input").value.trim()));
       const list = document.getElementById("live-" + run.run_id)?.querySelector(".live-approvals");
       if (list) {
         const box = $("#msgs");
@@ -3216,6 +3225,7 @@ function connect(id) {
         if (pvEl(".pv-auto").checked) reloadPreview();
       }
     } else if (ev.type === "reset") {
+      LiveTask.setPaused(null);
       Teams.set(null, true);
       paired = false;
       msgs = []; runs = []; render();
@@ -3622,7 +3632,8 @@ if (store.get("pvPhone", "")) { pvEl(".pv-stage").classList.add("phone"); pvEl("
 $("#addProject").onclick = askFolder;
 $("#emptyAdd").onclick = askFolder;
 $("#resetBtn").onclick = resetChat;
-$("#sendBtn").onclick = send;
+LiveTask.wire();
+$("#sendBtn").onclick = () => LiveTask.lead() ? LiveTask.control("pause") : send();
 $("#sendBtn").addEventListener("keydown", e => {
   // A button dispatches another native click for every repeated Enter.
   if (e.key === "Enter" && e.repeat) e.preventDefault();
@@ -3631,6 +3642,8 @@ $("#menuBtn").onclick = () => document.body.classList.toggle("drawer");
 $("#scrim").onclick = () => document.body.classList.remove("drawer");
 $("#pname").onclick = () => { if (cur) reveal(cur.path); };
 $("#msgs").addEventListener("click", (e) => {
+  const unsent = e.target.closest("[data-unsent]");
+  if (unsent) return LiveTask.recover(msgs.find(m => m.id === unsent.dataset.unsent)?.unsent);
   const img = e.target.closest("img.zoom");
   if (img) return zoom(img.src);
   const af = e.target.closest(".att-file");
@@ -3701,7 +3714,8 @@ $("#input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
     if (e.repeat) return;
-    // Enter never stops anyone: the text stays, and the message says why it wasn't sent
+    if (LiveTask.lead()) return LiveTask.submit();
+    // Parallel copies and teams have their own controls.
     if (runs.length) {
       if (!$("#input").value.trim() && !pending.length) return;
       const waiting = runs.filter(awaitingApproval);

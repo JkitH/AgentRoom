@@ -452,6 +452,30 @@ summary::-webkit-details-marker { display: none; }
 #sendBtn.stop::before { mask: none; width: 13px; height: 13px; border-radius: 3.5px; }
 #sendBtn:disabled { opacity: .32; cursor: default; }
 #sendBtn:active:not(:disabled) { transform: scale(.93); }
+#taskBar { font-size: 13px; color: var(--ink-2); }
+.task-row, #liveActions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.task-row > :first-child, #liveHint { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
+.task-row b, #liveHint b { color: var(--ink); font-weight: 600; }
+#taskBar button { padding: 6px 9px; font-size: 13px; border-radius: 9px; min-height: 32px; }
+#taskBar button:hover { background: var(--hover); color: var(--ink); }
+#taskStop #sendBtn { display: inline-flex; align-items: center; gap: 7px; width: auto; height: auto; color: var(--ink-2); background: var(--hover); }
+#taskStop #sendBtn::before { position: static; margin: 0; width: 9px; height: 9px; background: currentColor; }
+#taskStop #sendBtn:hover { color: var(--ink); background: var(--press); }
+#taskQueue { margin-top: 4px; background: var(--hover); border-radius: 10px; padding: 3px 7px 3px 10px; }
+#taskQueue .queued-text { display: block; max-height: 4.5em; line-height: 1.5; overflow: auto; white-space: pre-wrap; color: var(--ink); }
+.box:has(#liveActions:not([hidden])) { flex-wrap: wrap; }
+.box:has(#liveActions:not([hidden])) #approvalHint { max-width: 55%; overflow-wrap: anywhere; }
+.box:has(#liveActions:not([hidden])) #approvalHint .approval-mode { white-space: normal; }
+#liveActions { order: 2; flex: 1 0 100%; font-size: 13px; color: var(--ink-2); padding: 3px 2px 1px 5px; justify-content: flex-end; }
+#liveActions button { min-height: 34px; padding-inline: 12px; }
+#liveSend { background: var(--btn); color: var(--btn-ink); }
+#liveSend::after { content: "↵"; margin-left: 6px; }
+#liveActions button:disabled { opacity: .45; cursor: default; }
+@media (max-width: 560px) {
+  #liveHint { flex-basis: 100%; }
+  #taskBar button, #liveActions button { min-height: 40px; }
+  #composer:has(#liveActions:not([hidden])) #input { max-height: 17dvh; }
+}
 
 /* how this companion asks before acting. In the message box it sits beside the send button, so it never moves the desk */
 .approval-mode { display: flex; align-items: flex-start; gap: 7px; min-width: 0; color: var(--danger); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
