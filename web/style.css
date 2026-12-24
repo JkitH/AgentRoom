@@ -471,7 +471,14 @@ summary::-webkit-details-marker { display: none; }
 #taskBar #taskChange { color: var(--ink); background: var(--paper); border: 1px solid var(--line); font-weight: 600; }
 #taskBar #taskChange:hover { background: var(--press); }
 #taskBar #taskResume { background: var(--btn); color: var(--btn-ink); }
-#taskBar #taskQuota, #draftQuota { max-width: 100%; overflow-wrap: anywhere; }
+#taskBar #taskMore { font-size:20px; line-height:1; min-width:40px; }
+#taskBar #taskMore[aria-expanded=true] { background:var(--press); }
+#taskMenu { width:fit-content; min-width:210px; max-width:min(320px,100vw - 20px); font-size:14px; }
+#taskMenu button { display:block; min-height:42px; overflow-wrap:anywhere; }
+#taskMenu button:disabled { opacity:.5; }
+#taskMenu svg { display:none; }
+#taskMenu #taskQuota { border-top:1px solid var(--line); border-radius:0 0 11px 11px; color:var(--ink-2); }
+#draftQuota { max-width: 100%; overflow-wrap: anywhere; }
 #taskBar svg, #draftQuota svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2;
   stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; margin-left: 4px; }
 #taskState { padding: 4px; color: var(--ok); max-height: 4em; overflow-y: auto; overflow-wrap: anywhere; }
@@ -498,8 +505,7 @@ details.err-box[open] summary::after { content: "⌃"; }
   cursor: pointer; border-radius: 9px; max-width: 100%; }
 #liveActions option { background: var(--paper); color: var(--ink); }
 #liveButtons { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-left: auto; max-width: 100%; }
-#liveButtons #liveAdd { padding-inline: 6px; }
-#liveActions #liveAdd[aria-pressed=true] { background: var(--hover); }
+#liveButtons #cancelAdd { background: var(--hover); padding-inline: 6px; }
 #liveSend { background: var(--btn); color: var(--btn-ink); }
 #liveSend::after { content: "↵"; margin-left: 6px; }
 #liveActions button:disabled { opacity: .45; cursor: default; }
@@ -509,19 +515,21 @@ details.err-box[open] summary::after { content: "⌃"; }
   #liveButtons button { min-width: 0; padding-inline: 7px; white-space: normal; }
   #liveSend::after { content: none; }
   #taskBar .task-row { gap: 2px; }
+  #taskBar:not([hidden]) + .bench { margin-top:2px; }
+  #taskBar:not([hidden]) + .bench .pill .hold { width:36px; }
   #taskBar .task-row button { padding-inline: 6px; }
   #taskBar #taskLead { min-width: 128px; flex-basis: 128px; line-height: 1.25; }
   #taskBar #taskStop, #taskBar #taskDismiss { margin-left: auto; }
   #taskStop:has(#sendBtn[hidden]) { display: none; }
-  #composer:has(#liveActions:not([hidden])) #input { max-height: 17dvh; }
+  #composer:has(#taskBar:not([hidden])) #input { max-height: 17dvh; }
 }
 
 /* Keep the desk visible on small screens even with a queued job, reviewers and an open keyboard. */
 #taskBar { max-height: min(220px, 25dvh); overflow-y: auto; scrollbar-width: thin; }
 @media (max-height: 520px) {
-  #composer:has(#liveActions:not([hidden])) { padding-bottom: max(6px,env(safe-area-inset-bottom)); }
-  #composer:has(#liveActions:not([hidden])) .bench { margin-top: 2px; }
-  #composer:has(#liveActions:not([hidden])) .pill .hold { width: 29px; }
+  #composer:has(#taskBar:not([hidden])) { padding-bottom: max(6px,env(safe-area-inset-bottom)); }
+  #composer:has(#taskBar:not([hidden])) .bench { margin-top: 2px; }
+  #composer:has(#taskBar:not([hidden])) .pill .hold { width: 29px; }
 }
 #livePlanBox { padding: 0; width: min(520px,94vw); max-width: none; max-height: 88dvh; border: 0;
   border-radius: 20px; background: var(--paper); color: var(--ink); box-shadow: var(--lift); font-size: 14px; }
@@ -596,24 +604,46 @@ details.err-box[open] summary::after { content: "⌃"; }
 .box:has(#plan:not([hidden])) #input { max-height: min(220px, 18dvh); }
 #plan { max-height: clamp(110px, min(44dvh, 100dvh - 370px), 420px); overflow-y: auto; scrollbar-width: thin;
   font-size: 14px; line-height: 1.5; padding: 4px 5px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
-#plan ol { list-style: none; }
-#plan li { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 7px 0; }
-#plan li + li { border-top: 1px solid var(--line); }
-#plan .job { overflow-wrap: anywhere; }
-#plan .job b { font-weight: 650; margin-right: 4px; }
-#plan .job small { display: block; font-size: 13px; color: var(--ink-2); }
-#plan .job .bad { color: var(--danger); }
-.access { display: flex; background: var(--hover); border-radius: 10px; padding: 2px; }
-.access button { min-height: 30px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
-.access button:hover { color: var(--ink); }
-.access button[aria-pressed=true] { background: var(--btn); color: var(--btn-ink); font-weight: 600; }
-#plan .shared { color: var(--ink-2); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; padding-bottom: 3px; }
+#plan .route { display:grid; grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere; min-width:0; flex:1; }
+#plan .route b { color:var(--ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#plan .bad, #assignSteps .bad { color:var(--danger); }
+#plan [data-review]:enabled { color:var(--ink); font-weight:600; text-decoration:none; }
+#plan [data-review]:disabled { opacity:.5; }
+#assignBox { border:0; border-radius:20px; padding:0; width:min(560px,94vw); max-width:none;
+  max-height:88dvh; background:var(--paper); color:var(--ink); box-shadow:var(--lift); font-size:14px; }
+#assignBox[open] { display:flex; flex-direction:column; }
+#assignBox::backdrop { background:var(--veil); }
+#assignBox header, #assignBox footer { display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:14px 18px; }
+#assignBox header { border-bottom:1px solid var(--line); }
+#assignBox h2 { font-size:18px; }
+#assignCount, #assignSteps small, #assignSteps .shared { color:var(--ink-2); }
+#assignSteps { overflow-y:auto; padding:4px 18px; overflow-wrap:anywhere; }
+#assignSteps ol { list-style:none; }
+#assignSteps li { display:grid; grid-template-columns:34px minmax(0,1fr) auto; align-items:center; gap:10px; padding:12px 0; }
+#assignSteps li + li { border-top:1px solid var(--line); }
+#assignSteps .job { display:grid; gap:3px; white-space:pre-wrap; }
+#assignSteps .shared { padding:8px 0; font-size:13px; white-space:pre-wrap; }
+#assignSteps select { background:var(--hover); color:var(--ink); border:1px solid transparent; border-radius:10px;
+  font-size:13px; padding:6px; min-height:38px; cursor:pointer; }
+#assignSteps select:has([value=write]:checked) { background:#fff0cc; color:#714607; border-color:#e9bf66; }
+#assignBox footer { border-top:1px solid var(--line); justify-content:flex-end; }
+#assignRights { margin-right:auto; font-size:13px; }
+#assignEdit { background:var(--hover); }
+#assignConfirm:disabled { opacity:.5; cursor:default; }
+@media (max-width:520px) {
+  #assignRights { width:100%; }
+  #assignBox :is(select,button) { min-height:44px; }
+  #assignSteps, #assignBox :is(header,footer) { padding-inline:12px; }
+  #assignSteps li { gap:6px; grid-template-columns:28px minmax(0,1fr) auto; }
+  #plan .rule:has(.route) { gap:8px; }
+  #plan .rule:has(.bad), :lang(en) #plan .rule:has(.route) { flex-wrap:wrap; }
+  #plan .rule:has(.bad) .route, :lang(en) #plan .rule .route { flex-basis:100%; }
+}
 #plan .lost { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 0; color: var(--danger); border-top: 1px solid var(--line); }
 #plan .lost > span { margin-right: 4px; overflow-wrap: anywhere; }
 #plan .lost button { min-height: 32px; padding: 0 11px; border-radius: 10px; background: var(--hover); color: var(--ink); font-size: 13px; font-weight: 600; }
 #plan .lost button:hover { background: var(--press); }
 #plan .rule { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--ink-2); font-size: 13px; }
-#plan ol ~ .rule { border-top: 1px solid var(--line); padding-top: 6px; }
 #plan .rule button { flex: none; min-height: 30px; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
 #plan .rule button:hover { color: var(--ink); }
 .sl-opt.who-opt { align-items: center; }
@@ -1126,8 +1156,7 @@ code.pvlink:hover { color: var(--ink); }
   .says .m.agent .av { width: 58px; }
   .stop-reply .no-i18n { display: none; }
   .skipped { margin-left: 50px; }
-  #plan li { gap: 8px; }
-  .access button, #plan .lost button, #plan .rule button { min-height: 44px; }
+  #plan .lost button, #plan .rule button { min-height: 44px; }
   .sl-opt.who-opt { min-height: 46px; }
   .group.cards { gap: 92px; }
   .pass { margin-left: 50px; }

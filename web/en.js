@@ -3,6 +3,26 @@
 // Keep source keys in the same Traditional Chinese used by HTML and JS.
 const englishUI = (() => {
   const labels = {
+    "請先輸入要排隊的訊息": "Enter a message to queue first",
+    "更多任務操作": "More task actions",
+    "查看完整分工": "View all steps",
+    "本次接力": "In order",
+    "調整分工": "Review steps",
+    "檢查分派": "Review steps",
+    "確認分派": "Assign steps",
+    "返回編輯": "Back to draft",
+    "可改原檔": "Can edit",
+    "誰要參加？": "Who’s on the team?",
+    "誰來分工？": "Who assigns the work?",
+    "誰可以改檔案？": "Who can edit files?",
+    "我自己": "I will",
+    "指定工作（選填）": "Task (optional)",
+    "進階設定": "Advanced settings",
+    "參與實作": "Works on tasks",
+    "不參與實作": "No assigned work",
+    "可選多位 PM。改檔權限需另外勾選。": "You can select multiple PMs. Grant edit access separately.",
+    "沒指定工作時，每位實作成員會各自回答。": "If you leave tasks blank, each worker responds independently.",
+    "預設只看。勾選後，這次任務可以直接修改原檔。": "Read only by default. Checked members can edit the original files for this task.",
     "換人接手": "Switch agent",
     "暫時受到限流": "Temporarily rate limited",
     "暫時受到限流，分工已保留。請稍後繼續或換人接手。": "Temporarily rate limited. Your steps are saved. Retry later or switch agents.",
@@ -1033,6 +1053,11 @@ const englishUI = (() => {
   const Machine = name => machine(name).replace(/^t/, machines[name] ? "T" : "t");  // at the start of a sentence
   const rules = [
     [/^第 ([\d、]+) 步$/, (_, n) => (n.includes("、") ? "Steps " : "Step ") + names(n)],
+    [/^共 (\d+) 步$/, "$1 steps"],
+    [/^第 ([\d、]+) 步可直接修改原檔$/, (_, n) => "Original files can be edited in " + (n.includes("、") ? "steps " : "step ") + names(n)],
+    [/^((?!第 ).+) 可以改檔案$/, "$1 can edit files"],
+    [/^(.+) 的工作$/, "Task for $1"],
+    [/^(.+) 負責領域$/, "Area for $1"],
     [/^第 ([\d、]+) 步可以改檔案$/, (_, n) => "Can edit in " + (n.includes("、") ? "steps " : "step ") + names(n)],
     [/^連同這位夥伴的第 ([\d、]+) 步一起換$/, (_, n) => "Also reassign " + (n.includes("、") ? "steps " : "step ") + names(n)],
     [/^已暫存 (\d+) 則補充，接續時送出$/, "Saved for resume: $1"],

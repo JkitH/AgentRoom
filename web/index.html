@@ -46,8 +46,7 @@
         <div class="task-row">
           <button type="button" id="taskLead" aria-haspopup="dialog" title="查看分工與補充需求"></button>
           <button type="button" id="taskResume" hidden>繼續</button>
-          <button type="button" id="taskChange" aria-haspopup="dialog">換人接手</button>
-          <button type="button" id="taskQuota" aria-haspopup="dialog"></button>
+          <button type="button" id="taskMore" aria-controls="taskMenu" aria-expanded="false" aria-label="更多任務操作" title="更多任務操作">⋯</button>
           <div id="taskStop"></div>
           <button type="button" id="taskDismiss" hidden>另開任務</button>
         </div>
@@ -85,7 +84,7 @@
           </select>
           <span id="liveHint" role="status"></span>
           <div id="liveButtons">
-            <button type="button" id="liveAdd" class="btn bare sm" aria-pressed="false">＋ 新增步驟</button>
+            <button type="button" id="cancelAdd" class="btn bare sm" hidden>取消新增</button>
             <button type="button" id="liveAlt" class="btn soft sm"></button>
             <button type="button" id="liveSend" class="btn sm" aria-describedby="liveHint"></button>
           </div>
@@ -119,6 +118,15 @@
 <div id="toast" role="status" hidden></div>
 <div id="dropzone">放開就會附上</div>
 <div id="lightbox" hidden><img alt=""></div>
+<dialog id="assignBox" aria-labelledby="assignTitle">
+  <header><h2 id="assignTitle">本次接力</h2><span id="assignCount"></span></header>
+  <section id="assignSteps"></section>
+  <footer>
+    <strong id="assignRights" role="status"></strong>
+    <button type="button" id="assignEdit" class="btn">返回編輯</button>
+    <button type="button" id="assignConfirm" class="primary">確認分派</button>
+  </footer>
+</dialog>
 <dialog id="livePlanBox" aria-labelledby="livePlanTitle">
   <header><h2 id="livePlanTitle"></h2><button type="button" data-close aria-label="關閉">×</button></header>
   <section id="livePlanBody"></section>
@@ -129,6 +137,13 @@
   <section id="teamBody"></section>
   <footer id="teamFoot"></footer>
 </dialog>
+<div id="taskMenu" class="menu" role="group" aria-label="更多任務操作" hidden>
+  <button type="button" id="taskSummary" aria-haspopup="dialog">查看完整分工</button>
+  <button type="button" id="taskChange" aria-haspopup="dialog">換人接手</button>
+  <button type="button" id="liveAdd">新增步驟</button>
+  <button type="button" id="taskQueueDraft">排到最後</button>
+  <button type="button" id="taskQuota" aria-haspopup="dialog"></button>
+</div>
 <div id="modeMenu" class="menu" role="menu" aria-label="怎麼回答" hidden></div>
 <div id="askMenu" class="menu" role="menu" aria-label="要不要先問你" hidden></div>
 <div id="agentPopover" role="dialog" aria-label="夥伴" hidden></div>
