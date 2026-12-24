@@ -68,6 +68,10 @@ def analyze(proc, prompt, model, effort, write):
             emit("agent_message.delta", text=params["delta"])
         elif method == "item/started" and params["item"]["type"] == "commandExecution":
             emit("item.started", item={"type": "command_execution", "command": params["item"].get("command", "")})
+        elif write and method == "item/completed" and params["item"]["type"] == "commandExecution":
+            item = params["item"]
+            emit("item.completed", item={"type": "command_execution", "command": item.get("command", ""),
+                                         "status": item.get("status"), "exit_code": item.get("exitCode")})
         elif method == "item/completed" and params["item"]["type"] == "agentMessage":
             item = params["item"]
             # Stream all progress but give the meeting only the terminal answer.
