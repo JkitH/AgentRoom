@@ -36,7 +36,7 @@ To build a universal DMG on a development Mac, run `./mac/build.sh --dmg` at the
 
 ## Choose how to work
 
-Use the **One agent** menu above the message box. Each project has one active request at a time. Multiple agents can work on that request together.
+Choose **Collaborate** above the empty message box to see all modes. **One agent** remains the default. When you start typing, the button shows your current mode. Each project has one active request at a time. Multiple agents can work on that request together.
 
 | Mode | What happens |
 | --- | --- |
@@ -45,7 +45,9 @@ Use the **One agent** menu above the message box. Each project has one active re
 | **Teamwork** | Choose 2 to 8 built-in agents that support read-only work. Assign jobs yourself or authorize one or more PMs to negotiate a plan. Open **Meeting log** in the same chat to review it. |
 | **Separate copies** | Give two to four built-in agents the same task. Each starts from what is in your folder now and edits its own copy. Compare them and pick one. |
 
-You can paste screenshots, attach files, type `/` to use installed skills, or open **Preview** beside the chat.
+Open **+** to attach files or manage skills. You can also drag in files, paste screenshots, or type `/` to use installed skills. For eligible tasks, **+ → On quota limit** appears after you type or attach a file. If you select a backup, click its name below the message box to change it.
+
+**Preview** stays available in the top bar. **New chat** appears after the first message. Open **Settings → Theme & language** to choose a light or dark theme or follow the system.
 
 ### Give several agents a job in one message
 
