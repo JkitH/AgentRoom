@@ -204,7 +204,8 @@ def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *
         parse(event, acc)
 
     try:
-        run_session(request, channel.send, channel.messages(proc, limit, stopped, stderr_tail), publish)
+        run_session(request, channel.send, channel.messages(proc, limit, stopped, stderr_tail), publish,
+                    provider_failure=getattr(acc, "provider_failure", None))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
         if not stopped():
             acc.error = (str(exc) if type(exc) in (ValueError, ProtocolError)

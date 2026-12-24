@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import sys
+import time
 
 
 def send(**frame):
@@ -76,6 +77,9 @@ def run():
         assert "id" not in notification and notification["method"] == "session/cancel"
         assert notification["params"] == {"sessionId": sid}
         Path("cancel-received").touch()
+        if mode == "hold-cancel":
+            while not Path("release-cancel").exists():
+                time.sleep(.01)
         send(id=req, result={"stopReason": "cancelled"})
 
     def ask(rid, tool, *, session=sid):
@@ -96,6 +100,14 @@ def run():
 
     if "STOP_CHAIN" in prompt:
         return cancel()
+    if mode in ("quota", "rate-limit", "quoted-quota", "quota-notice"):
+        exhausted = "You have exhausted your quota for this model."
+        if mode in ("quoted-quota", "quota-notice"):
+            text(exhausted if mode == "quota-notice" else f'The CLI may say "{exhausted}"')
+            return send(id=req, result={"stopReason": "end_turn"})
+        text("partial work before interruption")
+        error = exhausted if mode == "quota" else "Rate limit exceeded, please retry in 10 seconds."
+        return send(id=req, error={"code": -32603, "message": error})
     if "RELAY_TEST" in prompt and not mode:
         text("@Codex\nRELAY_TEST check this")
     elif mode in ("", "load", "gone", "setup-mode", "setup-config"):
@@ -159,7 +171,7 @@ def run():
             ask(0, tool)
             assert sys.stdin.readline() == ""
             return
-        if mode == "stop":
+        if mode in ("stop", "hold-cancel"):
             decision(0, None)
             return cancel()
         if mode in ("deny", "remote-deny", "persistent", "withdraw"):

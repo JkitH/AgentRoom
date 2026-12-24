@@ -177,7 +177,10 @@ class Channel(rpc_stdio.Channel):
                 raise ProtocolError("Antigravity session not found")
             if code == -32000:
                 raise ProtocolError("請先用 agy login 登入 Antigravity。")
-            raise ProtocolError(f"Antigravity ACP {method} 失敗（{code}）")
+            message = f"Antigravity ACP {method} 失敗（{code}）"
+            if method == "session/prompt" and not self.requests and getattr(self.acc, "provider_failure", None):
+                self.acc.provider_failure("gemini", message, event["error"])
+            raise ProtocolError(message)
         result = event["result"]
         require(isinstance(result, dict), "ACP 回應格式錯誤")
         if method == "initialize":

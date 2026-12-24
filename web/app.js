@@ -594,6 +594,11 @@ async function submitApproval(button) {
 const stepHTML = (s) => !s ? "" : `<div class="part"><span>第 ${s.index + 1} 段，共 ${s.count} 段</span><b class="no-i18n">${esc(s.text)}</b>${s.readonly ? "<span>只看</span>" : ""}</div>`;
 /* steps nobody started: someone stopped, failed or was refused before them */
 function skippedHTML(m, done) {
+  const active = LiveTask.lead();
+  if (active?.request_id === m.id) {
+    if (active.live.blocked !== "paused") return "";
+    done = active.live.index + 1;
+  }
   const left = m.steps.slice(done);
   if (!left.length || runs.some((r) => r.user_id === m.id)) return "";
   return `<div class="skipped"><span>沒有執行：</span>${left.map((s) => `<span class="no-i18n">${esc(s.name)}（${esc(s.text)}）</span>`).join("")}</div>`;
@@ -612,10 +617,11 @@ function agentMsgHTML(m) {
     ${processHTML(said, m.tools || [], (m.approvals || []).filter(settled))}
     <div class="body">${md(m.text.slice(end).trimStart())}</div>
     ${waitingHTML(m.approvals || [])}
-    ${m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
+    ${m.quota === "exhausted" || m.rate_limited ? `<details class="err-box"><summary>${m.rate_limited ? "暫時受到限流" : "額度已用完"}</summary><div class="no-i18n">${esc(m.error || "")}</div></details>` :
+      m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
     ${m.limit_reached ? `<div class="stopped">接力到上限了（${esc(m.limit)} 次），先停下來等你。</div>` : ""}
     ${m.unsent ? `<button type="button" class="btn soft sm" data-unsent="${esc(m.id)}">還原未送出的草稿</button>` : ""}
-    ${m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
+    ${m.quota || m.rate_limited ? "" : m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
     </div>
   </div>`;
 }
@@ -772,6 +778,10 @@ function render() {
     if (pairs.has(m.request_id)) pairedReplies.set(m.request_id + m.agent, m);
   }
   const assigned = new Map(msgs.filter(m => m.role === "user" && m.steps).map(m => [m.id, {m, done: 0}]));
+  // A solo task can become an ordered plan. Keep the initial message intact
+  // while deriving the remaining work from the latest accepted edits.
+  // Solo handoffs have an audit entry but no numbered step results to count.
+  for (const m of msgs) if (m.plan_id && m.plan?.length > 1) assigned.set(m.plan_id, {m:{id:m.plan_id, steps:m.plan}, done:0});
   for (const m of msgs) if (assigned.has(m.request_id) && m.step && !m.interrupted) assigned.get(m.request_id).done = m.step.index + 1;
   for (const m of msgs) {
     if (m.role === "user") {
@@ -781,7 +791,10 @@ function render() {
         continue;
       }
       // one relay marker per hand-over: the message that brings in another agent (or another Hermes agent) says so
-      const who = speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
+      const who = m.name || speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
+      const route = m.previous_name ? esc(m.previous_name) + " → " : "";
+      const indices = m.indices || (Number.isInteger(m.index) ? [m.index] : []);
+      const position = indices.length ? ` · <span>第 ${indices.map(i => i + 1).join("、")} 步</span>` : "";
       const to = m.steps ? "steps" : m.agents ? (m.worktrees ? "worktrees" : "analysis") : m.agent + "|" + (m.instance || "") + "|" + (m.profile || "");
       const handover = !m.action && !m.agents && !m.steps && lastTo !== null && lastTo !== to;
       if (!m.action || m.action === "takeover") lastTo = to;
@@ -789,9 +802,10 @@ function render() {
       const mode = m.agents && (m.worktrees ? "各做一版" : m.direct_writer ? `${anyName(m.direct_writer, aname(m.direct_writer))} 動手改，其他人看` : "大家一起看");
       h += `<div class="m user" style="--c:${color(speakerId(m))}">${filesHTML(m.files)}${m.text ? `<div class="bubble">${bubbleText(m.text)}</div>` : ""}` +
         (m.agents ? `<div class="to">${mode}</div>` : "") +
-        (m.action ? `<div class="to"><span class="no-i18n">${esc(who)}</span> · <span>${esc(LiveTask.labels[m.action])}</span></div>` : "") +
+        (m.action ? `<div class="to"><span class="no-i18n">${route}${esc(who)}</span> · <span>${esc(LiveTask.labels[m.action])}</span>${position}</div>` : "") +
         (m.steps ? `<div class="to">依序進行：<span class="no-i18n">${m.steps.map(s => esc(s.name)).join(" → ")}</span></div>` : "") + `</div>`;
-      if (m.steps && !assigned.get(m.id).done) h += skippedHTML(m, 0);
+      const task = assigned.get(m.id);
+      if (task && !task.done) h += skippedHTML(task.m, 0);
       if (m.agents) {
         h += `<div class="group ${m.worktrees ? "cards" : "says"}">`;
         for (const a of m.agents) {
@@ -1021,7 +1035,7 @@ function renderSwitch() {
     if (why) { b.disabled = false; b.setAttribute("aria-label", aname(a) + "，" + why); }
   });
   const mode = $("#modeBtn");
-  mode.hidden = !!runs.length || !!Teams.current() || ORDER.length < 2;
+  mode.hidden = !!runs.length || !!LiveTask.lead() || !!Teams.current() || ORDER.length < 2;
   const modeName = paired;
   const label = modeName === "team" ? "團隊協作" : !modeName ? "一位回答" : modeName === "analysis" ? "大家一起看" : "各做一版";
   if (mode.dataset.label !== label) { mode.dataset.label = label; mode.innerHTML = label + DOWN_SVG; }
@@ -3527,14 +3541,15 @@ async function send() {
   if (!text.trim() && !files.length) return;
   const submission = ++lastSubmission;
   const project = projectRequest;
-  const saved = {pid: cur.id, raw: input.value, approval: draftApproval, assign,
+  const saved = {pid: cur.id, raw: input.value, approval: draftApproval, assign, liveFallback: LivePlan.backup(),
     attachments: pending.map(p => ({...p, url: null}))};
   // Uploaded images can be displayed from their project path on recovery.
   clearPending();
   input.value = ""; autosize();
   try {
     await api(`/projects/${saved.pid}/send`, { method: "POST", body: {
-      ...target, text, files, ui_language: I18N.lang, expected_policy_revision: chatPolicy?.revision
+      ...target, text, files, ui_language: I18N.lang, expected_policy_revision: chatPolicy?.revision,
+      live_fallback: saved.liveFallback
     } });
   } catch (e) {
     if (cur?.id === saved.pid && project === projectRequest && submission === lastSubmission && composerEmpty()) {

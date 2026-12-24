@@ -56,6 +56,10 @@ def run(initialize):
     result(req, {"turn": {"id": turn}})
     event("turn/started", turn={"id": turn})
     status = "completed"
+    if mode == "quota":
+        event("turn/completed", turn={"status": "failed", "id": turn,
+              "error": {"codexErrorInfo": "usageLimitExceeded", "message": "Usage limit reached"}})
+        return
     if mode == "steer":
         event("item/agentMessage/delta", itemId="msg", delta="working")
         correction = read()

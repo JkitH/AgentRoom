@@ -3,9 +3,10 @@
 // The visible stop button always targets the active request. Enter and the
 // separate submit button address a specific run and a specific recipient.
 const LiveTask = (() => {
-  const labels = {steer: "立即插話", takeover: "接手這一步", assist: "加入協助", queue: "排到最後", resume: "接續這一步"};
+  const labels = {steer: "立即插話", takeover: "接手這一步", assist: "加入協助", queue: "排到最後", resume: "接續這一步",
+    reassign:"改派", auto_takeover:"額度用完，自動接手", insert:"新增步驟", stash:"暫存需求"};
   const lead = () => runs.find(r => r.live && !r.assisting) || (!runs.length && paused);
-  let paused = null, previous = "", busy = false;
+  let paused = null, previous = null, busy = false, adding = false;
   const setPaused = r => { paused = r || null; };
   function binding() {
     const r = lead();
@@ -26,27 +27,49 @@ const LiveTask = (() => {
   const row = (button, text, id) => '<button type="button" data-action="' + button + '" data-id="' +
     esc(id) + '">' + text + '</button>';
 
+  function add(enable) {
+    adding = enable;
+    $("#liveAccess").value = "read";
+    $("#livePosition").value = "next";
+    renderComposer();
+    $("#input").focus();
+  }
+
   function follow() {
     const r = lead();
-    if (previous !== r?.run_id && r && !$("#input").value && !pending.length) {
-      const key = r.instance ? "hermes:" + r.instance : r.agent;
-      if (ORDER.includes(key)) selected = key;
-      paired = false;
+    if (r?.request_id !== previous?.request_id) {
+      adding = false;
+      $("#liveScope").value = "all";
     }
-    previous = r?.run_id;
+    // Unaddressed instructions follow a handoff within the same step. Keep
+    // the old task binding so canSend still asks for a review before sending.
+    const followHandoff = r && previous && r.request_id === previous.request_id &&
+      r.live.index === previous.live.index && r.recipient !== previous.recipient &&
+      draftApproval?.key === previous.recipient && !draftApproval.name && !draftApproval.group;
+    if (previous?.run_id !== r?.run_id && r && !adding && (followHandoff || (!$("#input").value && !pending.length))) {
+      const key = r.instance ? "hermes:" + r.instance : r.agent;
+      if (ORDER.includes(key)) {
+        selected = key;
+        paired = false;
+        if (followHandoff) Object.assign(draftApproval, draftTarget({}));
+      }
+    }
+    previous = r;
   }
 
   function intent(r, draft) {
     const target = draftTarget(draft);
     const same = r.recipient === target.key;
     const helper = r.live.helpers.some(h => h.recipient === target.key);
-    const action = paused === r ? "resume" : same ? "steer" : "assist";
+    const action = adding ? "insert" : same && (paused === r || r.stopping) ? "stash" :
+      paused === r ? "resume" : same ? "steer" : "assist";
     const invalid = draft.steps || draft.mode || draft.unknown?.length || !ORDER.includes(target.agent) || AG[target.agent]?.custom;
     return {target, same, helper, action, invalid};
   }
 
   function render(draft) {
     const r = lead(), stop = $("#sendBtn"), bar = $("#taskBar"), actions = $("#liveActions");
+    LivePlan.sync(r, draft);
     bar.hidden = actions.hidden = !r;
     stop.hidden = !!r && r === paused;
     if (!r) {
@@ -54,46 +77,74 @@ const LiveTask = (() => {
       return;
     }
     const {target, same, helper, action, invalid} = intent(r, draft);
-    const resting = r === paused, queue = r.live.queue;
+    const resting = r === paused, queue = r.live.queue, switching = !resting && r.switching;
+    const held = r.live.blocked === "queue";
     const alt = $("#liveAlt"), go = $("#liveSend");
     if (stop.parentNode !== $("#taskStop")) $("#taskStop").append(stop);
     stop.disabled = resting || r.stopping;
-    $("#taskLead").innerHTML = name(r) + " · <span>" + (resting ? "已暫停" : r.switching ? "正在更新任務…" :
+    $("#taskResume").hidden = !resting;
+    $("#taskResume").textContent = held ? "重試原夥伴" : "繼續";
+    $("#taskDismiss").hidden = !resting || held;
+    $("#taskChange").textContent = held ? "改派排隊訊息" : "換人接手";
+    $("#taskLead").hidden = actions.hidden = held;
+    $("#taskLead").innerHTML = name(r) + " · <span>" + (resting ? "已暫停" : switching ? "正在更新任務…" :
       awaitingApproval(r) ? "在等你決定" : "正在忙") + "</span>" +
-      (r.step ? " · " + (r.step.index + 1) + " / " + r.step.count : "");
+      " · <span>" + (r.live.index + 1) + "/" + r.live.steps.length + DOWN_SVG + "</span>";
     $("#taskHelpers").innerHTML = r.live.helpers.map(h =>
       '<div class="task-row"><span>' + name(h) + " · <span>唯讀協助中</span></span>" +
       row("leave", "結束協助", h.id) + "</div>").join("");
     $("#taskQueue").hidden = !queue;
-    $("#taskQueue").innerHTML = !queue ? "" : "<div><span>分工結束後送給</span> " + name(queue) +
+    const canMove = queue && !switching && queue.recipient === r.recipient && queue.readonly === r.readonly;
+    $("#taskQueue").innerHTML = !queue ? "" : "<div><span>" + (held ? "原收件人" : "分工結束後送給") + "</span> " + name(queue) +
       '<span class="queued-text no-i18n">' + esc(queue.text || queue.files.map(f => f.name).join(", ")) +
-      "</span></div>" + (queue.recipient === r.recipient ? row("now", "現在插話", queue.id) : "") +
-      row("cancel_queue", "取消排隊", queue.id);
+      "</span></div>" + (held || !canMove ? "" : resting ? row("stash_queue", "暫存需求", queue.id) :
+        row("now", "現在插話", queue.id)) + row("cancel_queue", held ? "還原草稿" : "取消排隊", queue.id);
+    if (held) {
+      $("#input").placeholder = "請先確認排隊訊息的收件人…";
+      return;
+    }
     const selectedName = '<b class="no-i18n">' + esc(draft.handle?.nickname || aname(target.agent)) + "</b>";
-    const hint = invalid ? "請一次選一位內建夥伴。" : resting ? "接續目前步驟，保留後續分工" :
-      same ? "依新指示繼續，保留後續分工" : "只看不改，原本的夥伴繼續做";
-    $("#liveHint").innerHTML = (invalid ? "" : selectedName + " · ") + "<span>" + hint + "</span>";
-    $("#input").placeholder = resting ? "輸入新指示，接續這一步…" : same ? "隨時補充或調整方向…" : "想請它怎麼協助？";
-    go.textContent = busy ? "傳送中…" : helper && !same ? "傳給協助者" : labels[action];
-    go.disabled = busy || (!resting && r.switching) || !!invalid || (!draft.text?.trim() && !pending.length);
-    alt.textContent = resting ? "另開任務" : same ? labels.queue : labels.takeover;
-    alt.hidden = !resting && (!!invalid || (same && !!queue));
-    alt.disabled = resting ? busy : go.disabled;
+    const tooMany = r.live.steps.length >= MAX_STEPS;
+    const cannotRead = adding && $("#liveAccess").value === "read" && !eligible("analysis").includes(target.agent);
+    const restarting = action === "steer" && (r.agent !== "codex" || r.readonly || onHost() || awaitingApproval(r));
+    const hint = invalid ? "請一次選一位內建夥伴。" : adding && tooMany ? `一次最多分派 ${MAX_STEPS} 段。` :
+      cannotRead ? "這位現在沒辦法限制成只看。" : adding ? "新增步驟" : action === "stash" ? "接續時交給負責人" :
+      resting ? "接續目前步驟，保留後續分工" : restarting ? "先暫停，再依補充接續" :
+      same ? "補充需求" : "只看不改，原本的夥伴繼續做";
+    $("#liveHint").innerHTML = hint === "新增步驟" ? selectedName :
+      (invalid || action === "stash" ? "" : selectedName + " · ") + "<span>" + hint + "</span>";
+    $("#input").placeholder = adding ? "輸入新步驟，點夥伴選負責人…" : action === "stash" ? "接續時要一起處理的需求…" :
+      resting ? "輸入新指示，接續這一步…" : same ? "隨時補充或調整方向…" : "想請它怎麼協助？";
+    const plus = $("#liveAdd");
+    plus.setAttribute("aria-pressed", adding);
+    plus.textContent = adding ? "取消新增" : "＋ 新增步驟";
+    plus.disabled = !adding && (switching || tooMany);
+    $("#liveScope").hidden = adding || !same;
+    $("#livePosition").hidden = $("#liveAccess").hidden = !adding;
+    go.textContent = busy ? "傳送中…" : adding ? "加入分工" : restarting ? "補充並接續" :
+      helper && action === "assist" ? "傳給協助者" : labels[action];
+    go.disabled = busy || (switching && action !== "stash") || !!invalid || cannotRead || (adding && tooMany)
+      || (!draft.text?.trim() && !pending.length);
+    alt.textContent = resting ? "送出並接續" : same ? labels.queue : labels.takeover;
+    alt.hidden = adding || switching || !!invalid || (resting ? !same : same && !!queue);
+    alt.disabled = go.disabled;
   }
 
   async function post(r, body) {
     const pid = cur.id;
     return api("/projects/" + pid + "/live", {method: "POST", body: {
-      run_id: r.run_id, request_id: r.request_id, ...body
+      run_id: r.run_id, request_id: r.request_id, revision: r.live.revision, ui_language:I18N.lang,
+      expected_policy_revision:chatPolicy?.revision, ...body
     }});
   }
 
   async function submit(alternate = false) {
     const r = lead();
-    if (!r || busy || (r !== paused && r.switching)) return;
+    if (!r || busy) return;
+    if (r.live.blocked === "queue") return toast(r.live.reason);
     const input = $("#input"), raw = input.value, draft = addressedDraft(raw.trim());
     const {target, same, action, invalid} = intent(r, draft);
-    if (alternate && r === paused) return control("dismiss");
+    if (r !== paused && r.switching && (action !== "stash" || alternate)) return;
     if (invalid) return toast("請一次選一位內建夥伴。");
     if (pending.some(p => p.status !== "ok")) return toast("請再確認訊息和附件。");
     if (!draft.text.trim() && !pending.length) return;
@@ -107,11 +158,12 @@ const LiveTask = (() => {
       draftApproval.mode = target.mode; draftApproval.remoteRevision = target.remoteRevision;
       return toast(modeChanged);
     }
-    const op = alternate ? (same ? "queue" : "takeover") : action;
-    const read = op === "assist" || r.readonly;
-    if (read && !eligible("analysis").includes(target.agent)) return toast("這位現在沒辦法限制成只看。");
+    const op = alternate ? (r === paused ? "resume" : same ? "queue" : "takeover") : action;
+    const read = adding ? $("#liveAccess").value === "read" : op === "assist" || r.readonly;
+    if (op !== "stash" && read && !eligible("analysis").includes(target.agent)) return toast("這位現在沒辦法限制成只看。");
     const next = draft.handle?.nickname || aname(target.agent);
-    if (op === "takeover" && !confirm(I18N.t("先停止目前的夥伴，再交給以下夥伴接手這一步？") +
+    if ((op === "takeover" || (op === "resume" && !same)) && !confirm(I18N.t(r === paused ?
+        "交給以下夥伴接續這一步？" : "先停止目前的夥伴，再交給以下夥伴接手這一步？") +
         "\n" + next + " · " + I18N.t(read ? "只看" : "可以改檔案"))) return;
     const project = projectRequest, attachments = pending.slice();
     const mode = read ? "readonly" : target.mode;
@@ -119,14 +171,18 @@ const LiveTask = (() => {
     busy = true;
     renderComposer();
     try {
-      await post(r, {action: op, agent: participantType(target.agent), instance: AG[target.agent]?.instance,
-        mention: draft.handle?.nickname, expected_recipient: target.key, expected_approval: mode,
-        expected_policy_revision: chatPolicy?.revision, expected_remote_revision: revision, ui_language: I18N.lang,
+      await post(r, {action: op, ...(op !== "stash" && {agent: participantType(target.agent), instance: AG[target.agent]?.instance,
+        mention: draft.handle?.nickname, expected_recipient: target.key, expected_approval: mode, expected_remote_revision: revision}),
+        ...(adding && {position:$("#livePosition").value, readonly:read}),
+        scope:same && !adding ? $("#liveScope").value : "all",
         text: draft.text, files: attachments.map(({name, path}) => ({name, path}))});
       if (project !== projectRequest) return;
       if (raw === input.value && pending.length === attachments.length && attachments.every((p,i) => pending[i] === p)) {
+        adding = false;
+        $("#liveScope").value = "all";
         input.value = "";
         clearPending();
+        if (op === "insert") previous = null;
         autosize();
         input.focus();
       }
@@ -143,7 +199,17 @@ const LiveTask = (() => {
     if (!r) return;
     const project = projectRequest;
     try {
-      await post(r, action === "now" ? {action: "steer", queued_id: id} : {action, id});
+      if (action === "dismiss" && !confirm("結束目前分工並保留草稿？")) return;
+      if (action === "retry") {
+        const step = r.live.steps[r.live.index], info = recipientApproval(speakerId(step), step.recipient);
+        const command = r.live.blocked === "queue" ? {action:"send_queue", id:r.live.queue.id} : {action:"resume"};
+        await post(r, {...command, agent:step.agent,
+          instance:step.instance, mention:step.mention, expected_recipient:step.recipient,
+          expected_approval:step.readonly ? "readonly" : info?.mode,
+          expected_remote_revision:step.readonly ? (onHost() ? groupRevision : undefined) : info?.remote_revision});
+      } else if (action === "stash_queue") {
+        await post(r, {action:"stash", queued_id:id});
+      } else await post(r, action === "now" ? {action: "steer", queued_id: id} : {action, id});
       if (action === "cancel_queue" && project === projectRequest) recover(r.live.queue);
     } catch (e) { if (project === projectRequest) toast(e.message); }
   }
@@ -163,6 +229,11 @@ const LiveTask = (() => {
   }
 
   function wire() {
+    LivePlan.wire();
+    $("#liveAdd").onclick = () => add(!adding);
+    $("#liveAccess").onchange = renderComposer;
+    $("#taskResume").onclick = () => control("retry");
+    $("#taskDismiss").onclick = () => control("dismiss");
     $("#liveSend").onclick = () => submit();
     $("#liveAlt").onclick = () => submit(true);
     $("#taskBar").onclick = e => {
@@ -173,5 +244,5 @@ const LiveTask = (() => {
       if (e.key === "Enter" && e.repeat) e.preventDefault();
     };
   }
-  return {wire, render, follow, submit, control, lead, setPaused, recover, labels, binding, canSend};
+  return {wire, render, follow, submit, control, lead, setPaused, recover, labels, binding, canSend, post, add};
 })();

@@ -25,7 +25,7 @@ def exchange(proc, req):
     run_session(req, send, messages(), emit)
 
 
-def run_session(req, send, messages, publish):
+def run_session(req, send, messages, publish, *, provider_failure=None):
     stored = req.get("session")
     params = {k: req[k] for k in ("cwd", "model", "provider", "profile") if req.get(k)}
     params["source"] = "tool"
@@ -37,7 +37,10 @@ def run_session(req, send, messages, publish):
         if not isinstance(msg, dict):
             continue
         if msg.get("error"):
-            raise ValueError(msg["error"].get("message") or "Hermes 無法開啟對話")
+            message = msg["error"].get("message") or "Hermes 無法開啟對話"
+            if sid and msg.get("id") == 2 and provider_failure:
+                provider_failure("hermes", message, msg["error"])
+            raise ValueError(message)
         if msg.get("id") == 1:
             result = msg["result"]
             sid = result["session_id"]
@@ -82,7 +85,10 @@ def run_session(req, send, messages, publish):
         elif kind == "agentroom.blocked":
             publish("tool_result", output="BLOCKED: " + data["text"])
         elif kind == "error":
-            raise ValueError(data.get("message") or "Hermes 執行失敗")
+            message = data.get("message") or "Hermes 執行失敗"
+            if provider_failure:
+                provider_failure("hermes", message, data)
+            raise ValueError(message)
         elif kind and kind.endswith(".request"):
             raise ValueError("Hermes 等待互動確認（" + kind + "），請在 Hermes 裡完成設定後再試。")
     raise ValueError("Hermes 提早結束，這一輪沒有做完。請再試一次；一直這樣請重新啟動 Hermes。")

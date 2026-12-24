@@ -43,7 +43,15 @@
       <div id="worktreeHint" hidden></div>
       <div id="teamBar" hidden></div>
       <div id="taskBar" hidden>
-        <div class="task-row"><div id="taskLead"></div><div id="taskStop"></div></div>
+        <div class="task-row">
+          <button type="button" id="taskLead" aria-haspopup="dialog" title="查看分工與補充需求"></button>
+          <button type="button" id="taskResume" hidden>繼續</button>
+          <button type="button" id="taskChange" aria-haspopup="dialog">換人接手</button>
+          <button type="button" id="taskQuota" aria-haspopup="dialog"></button>
+          <div id="taskStop"></div>
+          <button type="button" id="taskDismiss" hidden>另開任務</button>
+        </div>
+        <div id="taskState" role="status" hidden></div>
         <div id="taskHelpers"></div>
         <div class="task-row" id="taskQueue" hidden></div>
       </div>
@@ -63,11 +71,27 @@
         <div id="deskNote" hidden></div>
         <button id="sendBtn" aria-describedby="approvalHint plan" title="Enter 送出，Shift+Enter 換行">送出</button>
         <div id="liveActions" hidden>
+          <select id="liveScope" aria-label="補充需求適用範圍">
+            <option value="all">這步與後續</option>
+            <option value="step">只限這一步</option>
+          </select>
+          <select id="livePosition" aria-label="新增位置" hidden>
+            <option value="next">插在下一步</option>
+            <option value="last">排在最後</option>
+          </select>
+          <select id="liveAccess" aria-label="新增步驟權限" hidden>
+            <option value="read">只看</option>
+            <option value="write">可以改檔案</option>
+          </select>
           <span id="liveHint" role="status"></span>
-          <button type="button" id="liveAlt" class="btn soft sm"></button>
-          <button type="button" id="liveSend" class="btn sm" aria-describedby="liveHint"></button>
+          <div id="liveButtons">
+            <button type="button" id="liveAdd" class="btn bare sm" aria-pressed="false">＋ 新增步驟</button>
+            <button type="button" id="liveAlt" class="btn soft sm"></button>
+            <button type="button" id="liveSend" class="btn sm" aria-describedby="liveHint"></button>
+          </div>
         </div>
       </div>
+      <button type="button" id="draftQuota" aria-haspopup="dialog" hidden></button>
       <div id="ideas"></div>
     </footer>
   </main>
@@ -95,6 +119,11 @@
 <div id="toast" role="status" hidden></div>
 <div id="dropzone">放開就會附上</div>
 <div id="lightbox" hidden><img alt=""></div>
+<dialog id="livePlanBox" aria-labelledby="livePlanTitle">
+  <header><h2 id="livePlanTitle"></h2><button type="button" data-close aria-label="關閉">×</button></header>
+  <section id="livePlanBody"></section>
+  <footer id="livePlanFoot"></footer>
+</dialog>
 <dialog id="teamBox" aria-labelledby="teamTitle">
   <header><button type="button" data-back aria-label="返回" hidden>‹</button><h2 id="teamTitle"></h2><button type="button" data-close aria-label="關閉">×</button></header>
   <section id="teamBody"></section>
@@ -253,6 +282,7 @@
 <script src="setup.js"></script>
 <script src="assign.js"></script>
 <script src="team.js"></script>
+<script src="live-plan.js"></script>
 <script src="live-task.js"></script>
 <script src="app.js"></script>
 <script src="custom-agents.js"></script>

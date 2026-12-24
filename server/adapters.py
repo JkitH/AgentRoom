@@ -14,6 +14,7 @@ import codex_cli
 import codex_stdio
 import handoff
 import hermes_stdio
+import quota
 
 import base64
 import json
@@ -72,6 +73,8 @@ class Acc:
         self.handoff_rejected = False
         self.delegation = None
         self.error = None
+        self.quota_error = None
+        self.rate_error = None
         self.text = ""
         self.streamed = False
         self.need_sep = False
@@ -82,6 +85,12 @@ class Acc:
         self.help = None    # which way out the chat offers beside the error: retry, check, pair or folder
         self.model = None   # the model that actually answered, when the CLI says
         self.denied = []    # commands refused because nobody can approve them
+
+    def provider_failure(self, agent, message, error):
+        # Only the local accumulator classifies provider failures. The paired
+        # host keeps its existing protocol and never forwards raw RPC frames.
+        self.quota_error = (agent, message) if quota.is_limit(agent, error) else None
+        self.rate_error = (agent, message) if not self.quota_error and quota.is_rate_limit(error) else None
 
     def text_delta(self, s: str):
         if not s:
@@ -162,6 +171,8 @@ def claude_parse(ev: dict, acc: Acc):
         res = ev.get("result")
         if ev.get("is_error"):
             acc.error = res or ev.get("subtype") or "Claude 執行失敗"
+            if ev.get("is_error") is True and not ev.get("parent_tool_use_id"):
+                acc.provider_failure("claude", acc.error, ev.get("error") or res)
             if res and acc.text.strip() == res.strip():  # the error echoed as a fake reply
                 acc.text = ""
                 acc.activity = False
@@ -220,7 +231,9 @@ def hermes_parse(ev: dict, acc: Acc):
     elif t == "result":
         acc.session_id = ev.get("session_id") or acc.session_id
         if ev.get("exit_code", 0) != 0 or ev.get("error"):
-            acc.error = ev.get("error") or "Hermes 執行失敗"
+            err = ev.get("error")
+            acc.error = (err.get("message") if isinstance(err, dict) else err) or "Hermes 執行失敗"
+            acc.provider_failure("hermes", acc.error, err)
             if ev.get("text"):
                 acc.final = ev["text"]
         else:
@@ -293,6 +306,8 @@ def gemini_parse(ev: dict, acc: Acc):
             elif status != "SUCCESS":
                 err = body.get("error")
                 acc.error = (err.get("message") if isinstance(err, dict) else err) or resp or f"Antigravity 結束狀態 {status}"
+                if status not in ("CANCELED", "CANCELLED", "DENIED"):
+                    acc.provider_failure("gemini", acc.error, err)
                 if resp:
                     acc.final, acc.whole = resp, True
             else:
@@ -324,6 +339,7 @@ def gemini_parse(ev: dict, acc: Acc):
         if ev.get("is_error") or ev.get("status") == "error" or (ev.get("error") and not res):
             err = ev.get("error")
             acc.error = (err.get("message") if isinstance(err, dict) else err) or res or "Antigravity 執行失敗"
+            acc.provider_failure("gemini", acc.error, err)
         else:
             acc.completed = True
             acc.final = res if res is not None else acc.final
@@ -373,6 +389,7 @@ def codex_parse(ev: dict, acc: Acc):
         acc.session_id = ev.get("thread_id")
     elif kind == "turn.failed":
         acc.error = (ev.get("error") or {}).get("message") or "Codex 執行失敗"
+        acc.provider_failure("codex", acc.error, ev.get("error"))
     elif kind == "error":
         # The CLI also emits error events for recoverable retries. A completed turn clears them.
         acc.error = ev.get("message") or "Codex 執行失敗"

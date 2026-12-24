@@ -198,7 +198,10 @@ class Channel(rpc_stdio.Channel):
             message = (event["error"] or {}).get("message", "")
             if rid == "thread/resume" and "no rollout found" in message.lower():
                 message = "thread not found: " + message
-            raise ProtocolError(f"Codex {rid} 失敗：{message}")
+            failure = f"Codex {rid} 失敗：{message}"
+            if rid == "turn/start" and getattr(self.acc, "provider_failure", None):
+                self.acc.provider_failure("codex", failure, event["error"])
+            raise ProtocolError(failure)
         result = event["result"]
         if rid == "initialize":
             self.enqueue({"method": "initialized"})
@@ -307,7 +310,11 @@ class Channel(rpc_stdio.Channel):
             if self.acc.completed and self.requests:
                 raise ProtocolError("Codex 在核准請求完成前結束回合")
             if not self.acc.completed:
-                self.acc.error = (p["turn"].get("error") or {}).get("message") or "Codex 回合已中止"
+                error = p["turn"].get("error") or {}
+                self.acc.error = error.get("message") or "Codex 回合已中止"
+                if (p["turn"]["status"] == "failed" and not self.interrupting and not self.requests
+                        and getattr(self.acc, "provider_failure", None)):
+                    self.acc.provider_failure("codex", self.acc.error, error)
         elif self.turn and p.get("turnId") == self.turn:
             if method == "item/agentMessage/delta":
                 iid, delta = p["itemId"], p["delta"]
