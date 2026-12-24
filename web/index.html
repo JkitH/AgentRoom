@@ -42,6 +42,11 @@
       <div id="pending" hidden></div>
       <div id="worktreeHint" hidden></div>
       <div id="teamBar" hidden></div>
+      <div id="taskBar" hidden>
+        <div class="task-row"><div id="taskLead"></div><div id="taskStop"></div></div>
+        <div id="taskHelpers"></div>
+        <div class="task-row" id="taskQueue" hidden></div>
+      </div>
       <div class="bench">
         <div id="switch" role="group" aria-label="誰來回答"></div>
         <button type="button" id="modeBtn" class="how" aria-haspopup="menu" aria-expanded="false" hidden></button>
@@ -53,10 +58,15 @@
         </div>
         <button id="attachBtn" class="icon" title="附加檔案，也可以直接貼上或拖進視窗" aria-label="附加檔案"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5 12.6 19.4a5 5 0 0 1-7.1-7.1l8.3-8.3a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg></button>
         <input type="file" id="fileInput" multiple hidden>
-        <textarea id="input" rows="1" aria-label="訊息" aria-describedby="approvalHint"></textarea>
+        <textarea id="input" rows="1" aria-label="訊息" aria-describedby="approvalHint liveHint"></textarea>
         <div id="approvalHint" role="status" hidden></div>
         <div id="deskNote" hidden></div>
         <button id="sendBtn" aria-describedby="approvalHint plan" title="Enter 送出，Shift+Enter 換行">送出</button>
+        <div id="liveActions" hidden>
+          <span id="liveHint" role="status"></span>
+          <button type="button" id="liveAlt" class="btn soft sm"></button>
+          <button type="button" id="liveSend" class="btn sm" aria-describedby="liveHint"></button>
+        </div>
       </div>
       <div id="ideas"></div>
     </footer>
@@ -243,6 +253,7 @@
 <script src="setup.js"></script>
 <script src="assign.js"></script>
 <script src="team.js"></script>
+<script src="live-task.js"></script>
 <script src="app.js"></script>
 <script src="custom-agents.js"></script>
 </body>

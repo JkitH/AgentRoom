@@ -172,6 +172,8 @@ class ProjectPolicyBrowser(ProjectService):
                 (self.project / "scenario").write_text(scenario)
                 self.api(self.base + "send", dict(agent="claude", text="check"))
                 card = self.pending_card()
+                # While it waits, the one line shows its newest step and the file it is about.
+                expect(page.locator(".m.live .thought > summary")).to_have_text(re.compile(r"^思考\s*改\s*\S*file-1$"), timeout=15_000)
                 self.api(self.base + f'runs/{card["run_id"]}/approvals/{card["approval_id"]}', {"decision": "allow_once"})
                 expect(page.locator(".m.live")).to_have_count(0, timeout=15_000)
                 reply = page.locator(".m.agent").last

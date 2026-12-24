@@ -167,6 +167,7 @@ class Channel(rpc_stdio.Channel):
         self.cwd = inbox.context["cwd"]
         self.thread = self.turn = None
         self.pending_rpc = set()
+        self.steering = None
         self.before_turn_ack = []
         self.requests = {}
         self.seen = set()
@@ -183,6 +184,14 @@ class Channel(rpc_stdio.Channel):
         self.enqueue({"method": method, "id": method, "params": params})
 
     def response(self, rid, event):
+        if self.steering and rid == self.steering[0]:
+            _, done = self.steering
+            self.steering = None
+            result = event.get("result") or {}
+            error = event.get("error") or {}
+            done("error" not in event and isinstance(result, dict) and result.get("turnId") == self.turn
+                 and not self.interrupting, isinstance(error, dict) and error.get("code") == -32601)
+            return
         require(rid in self.pending_rpc, "Codex 回覆了未知的協議請求")
         self.pending_rpc.remove(rid)
         if "error" in event:
@@ -371,6 +380,17 @@ class Channel(rpc_stdio.Channel):
             self.acc.tool(item["tool"], item["server"])
 
     def queue_decisions(self):
+        # The driver is the only writer to the channel. Bind each correction
+        # to the acknowledged turn, never a subsequent turn in the thread.
+        take = getattr(self.inbox, "take_steer", None)
+        if take and self.turn and not self.steering:
+            update = take()
+            if update:
+                rid, text, done = update
+                self.steering = rid, done
+                self.enqueue({"method": "turn/steer", "id": rid,
+                              "params": {"threadId": self.thread, "expectedTurnId": self.turn,
+                                         "input": [{"type": "text", "text": text}]}})
         for rid, request in self.requests.items():
             future = request.future
             if future is None or not future.done() or future.cancelled():

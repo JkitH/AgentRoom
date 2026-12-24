@@ -275,18 +275,23 @@ const toolKinds = [
   [/(web|fetch|browser|url)/i, "查", (n) => `查了 ${n} 次網頁`],
   [/^reconnect$/, "重新連線", (n) => `自動重新連線 ${n} 次`],
 ];
-function toolsHTML(tools, open) {
-  if (!tools || !tools.length) return "";
-  const shown = open ? tools.slice(-6) : tools;
-  const short = (d) => (cur && d ? d.split(cur.path + "/").join("./").split(cur.path).join(".") : d || "");
-  const kind = (t) => toolKinds.find(([re]) => re.test(t.name));
-  const rows = shown.map((t) =>
-    `<div class="tool${t.error ? " err" : ""}"><b title="${esc(t.name)}">${kind(t)?.[1] || esc(t.name)}</b><span>${esc(short(t.detail))}</span></div>`).join("");
-  const counts = toolKinds.map((k) => [k, tools.filter((t) => kind(t) === k).length]).filter(([, n]) => n);
+const toolKind = (t) => toolKinds.find(([re]) => re.test(t.name));
+const shortPath = (d) => (cur && d ? d.split(cur.path + "/").join("./").split(cur.path).join(".") : d || "");
+const toolVerb = (t, tag = "b") => `<${tag} title="${esc(t.name)}">${toolKind(t)?.[1] || esc(t.name)}</${tag}>`;
+/* How many steps of each kind, in one line. */
+function toolCounts(tools) {
+  const counts = toolKinds.map((k) => [k, tools.filter((t) => toolKind(t) === k).length]).filter(([, n]) => n);
   const other = tools.length - counts.reduce((sum, [, n]) => sum + n, 0);
   const blocked = tools.filter((t) => t.error).length;
-  const label = [...counts.map(([k, n]) => k[2](n)), other ? `用了 ${other} 次其他工具` : "", blocked ? `${blocked} 次沒有成功` : ""].filter(Boolean).join("，");
-  return `<details class="tools"${open ? " open" : ""}><summary>${label}</summary>${rows}</details>`;
+  return [...counts.map(([k, n]) => k[2](n)), other ? `用了 ${other} 次其他工具` : "", blocked ? `${blocked} 次沒有成功` : ""].filter(Boolean).join("，");
+}
+/* Every step: the count, then a row each. Antigravity's steps, and Codex's from the other computer, don't say what they
+   worked on: a list would only repeat 跑 and 看, so the count says it all. */
+function stepsHTML(tools) {
+  if (!tools.length) return "";
+  const rows = !tools.some((t) => t.detail) ? "" : tools.map((t) =>
+    `<div class="tool${t.error ? " err" : ""}">${toolVerb(t)}<span>${esc(shortPath(t.detail))}</span></div>`).join("");
+  return `<div class="tools"><div class="tools-sum">${toolCounts(tools)}</div>${rows}</div>`;
 }
 
 /* What it said on the way folds into one line: its newest note, with everything one tap away. */
@@ -296,8 +301,21 @@ function thoughtLine(text) {
   const lines = text.split("\n").map(plainLine).filter(Boolean);
   return lines[lines.length - 1] || "";
 }
-const thoughtHTML = (text) => !text.trim() ? "" :
-  `<details class="thought"><summary><b>思考</b><span class="no-i18n">${esc(thoughtLine(text))}</span></summary><div class="body">${md(text)}</div></details>`;
+/* Everything it did on the way — its notes, its steps and the answers you gave — is one line showing only the newest.
+   The rest opens by hand. latest says what came last while it works: "step", "answer" or "note". */
+function processLine(said, tools, answers, latest) {
+  const step = tools[tools.length - 1], note = said.trim() ? thoughtLine(said) : "";
+  const now = latest === "step" && step?.detail ? `<span class="now">${toolVerb(step, "i")}<em class="no-i18n">${esc(shortPath(step.detail))}</em></span>`
+    : latest === "answer" && answers.length ? `<span>${stackLabel(answers)}</span>`
+    : note && latest !== "step" ? `<span class="no-i18n">${esc(note)}</span>`
+    : `<span>${tools.length ? toolCounts(tools) : stackLabel(answers)}</span>`;
+  return `<b>思考</b>${now}`;
+}
+// Its words stay as it wrote them (.body is never translated); the steps and answers are the app's own words.
+const processInside = (said, tools, answers) => (said.trim() ? `<div class="body">${md(said)}</div>` : "") +
+  (tools.length || answers.length ? `<div class="more">${stepsHTML(tools)}${answersHTML(answers)}</div>` : "");
+const processHTML = (said, tools = [], answers = [], latest = "") => !said.trim() && !tools.length && !answers.length ? "" :
+  `<details class="thought"><summary>${processLine(said, tools, answers, latest)}</summary>${processInside(said, tools, answers)}</details>`;
 /* Where the first n characters of text end. The server counts an emoji as one character; here it takes two. */
 function charsEnd(text, n) {
   let end = 0;
@@ -402,6 +420,40 @@ function approvalLog(a, op, launch) {
   const place = a.remote_target && !onHost() ? onPlace(a.remote_target) : "";
   return `<div class="approval-log" data-approval="${esc(a.approval_id)}" data-status="${esc(a.status)}">` +
     [`<span>${result}</span>`, `<span>${op}</span>${target && " " + target}`, place, outcome && `<span>${outcome}</span>`].filter(Boolean).join(" · ") + `</div>`;
+}
+
+/* Answers given go into the line of what it did on the way. Cards still waiting, an answer on its way
+   and one that may not have arrived stay out where they can be seen. */
+const settled = (a) => !["pending", "responding", "unknown"].includes(a.status);
+function stackLabel(done) {
+  const count = (test) => done.filter(test).length, policy = (a) => a.decision_source === "project_policy";
+  return [
+    [count((a) => a.status === "allowed" && !policy(a)), (n) => `你同意了 ${n} 件`],
+    [count((a) => a.status === "allowed" && policy(a)), (n) => `照你的設定同意了 ${n} 件`],
+    [count((a) => a.status === "denied"), (n) => `拒絕了 ${n} 件`],
+    [count((a) => a.status === "cancelled"), (n) => `${n} 件已取消`],
+    [count((a) => a.status === "expired"), (n) => `${n} 件已過期`],
+  ].filter(([n]) => n).map(([n, say]) => say(n)).join("，");
+}
+/* The answers you gave, a line each. Lines in a row that would read the same are one line with a count:
+   one "allow this run" covering four commands reads "×4" instead of four lines alike. */
+function answersHTML(answers) {
+  const lines = [];
+  for (const a of answers) {
+    const html = approvalHTML(a), look = html.replace(/ data-approval="[^"]*"/, ""), last = lines[lines.length - 1];
+    if (last?.look === look) last.n++;
+    else lines.push({html, look, n: 1});
+  }
+  return lines.map(({html, n}) => n < 2 ? html : html.replace(/<\/div>$/, ` <span class="times">×${n}</span></div>`)).join("");
+}
+const waitingHTML = (list, run) => list.filter((a) => !settled(a)).map((a) => approvalHTML(a, run)).join("");
+/* Draw the cards again. A card someone may be reading stays as it is; only the one that changed is new. */
+function fillApprovals(list, run, changed) {
+  const keep = new Map([...list.querySelectorAll(".approval")].filter((c) => c.dataset.approval !== changed).map((c) => [c.dataset.approval, c]));
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  list.innerHTML = waitingHTML(run.approvals, run);
+  for (const card of list.querySelectorAll(".approval")) if (keep.has(card.dataset.approval)) card.replaceWith(keep.get(card.dataset.approval));
+  if (focused?.isConnected) focused.focus({preventScroll: true});
 }
 
 function approvalHTML(a, run) {
@@ -556,14 +608,14 @@ function agentMsgHTML(m) {
     <div class="said">
     <div class="who"><b class="no-i18n">${esc(speaker(m))}</b>${m.phase && !m.step && handoffPhase[m.phase] ? `<span class="phase">${handoffPhase[m.phase]}</span>` : ""}<span class="meta">${esc(meta)}</span></div>
     ${stepHTML(m.step)}
-    ${toolsHTML(m.tools, false)}
     ${m.assignment ? `<details class="assignment"><summary>看它收到的交代</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
-    ${thoughtHTML(said)}
+    ${processHTML(said, m.tools || [], (m.approvals || []).filter(settled))}
     <div class="body">${md(m.text.slice(end).trimStart())}</div>
-    ${(m.approvals || []).map((a) => approvalHTML(a)).join("")}
+    ${waitingHTML(m.approvals || [])}
     ${m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
     ${m.limit_reached ? `<div class="stopped">接力到上限了（${esc(m.limit)} 次），先停下來等你。</div>` : ""}
-    ${m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
+    ${m.unsent ? `<button type="button" class="btn soft sm" data-unsent="${esc(m.id)}">還原未送出的草稿</button>` : ""}
+    ${m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
     </div>
   </div>`;
 }
@@ -720,7 +772,7 @@ function render() {
     if (pairs.has(m.request_id)) pairedReplies.set(m.request_id + m.agent, m);
   }
   const assigned = new Map(msgs.filter(m => m.role === "user" && m.steps).map(m => [m.id, {m, done: 0}]));
-  for (const m of msgs) if (assigned.has(m.request_id)) assigned.get(m.request_id).done++;
+  for (const m of msgs) if (assigned.has(m.request_id) && m.step && !m.interrupted) assigned.get(m.request_id).done = m.step.index + 1;
   for (const m of msgs) {
     if (m.role === "user") {
       if (m.team) {
@@ -731,12 +783,13 @@ function render() {
       // one relay marker per hand-over: the message that brings in another agent (or another Hermes agent) says so
       const who = speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
       const to = m.steps ? "steps" : m.agents ? (m.worktrees ? "worktrees" : "analysis") : m.agent + "|" + (m.instance || "") + "|" + (m.profile || "");
-      const handover = !m.agents && !m.steps && lastTo !== null && lastTo !== to;
-      lastTo = to;
+      const handover = !m.action && !m.agents && !m.steps && lastTo !== null && lastTo !== to;
+      if (!m.action || m.action === "takeover") lastTo = to;
       if (handover) h += `<div class="pass"><span class="tiny">${portrait(speakerId(m))}</span><span>換 <b class="no-i18n">${esc(who)}</b> 接手</span></div>`;
       const mode = m.agents && (m.worktrees ? "各做一版" : m.direct_writer ? `${anyName(m.direct_writer, aname(m.direct_writer))} 動手改，其他人看` : "大家一起看");
       h += `<div class="m user" style="--c:${color(speakerId(m))}">${filesHTML(m.files)}${m.text ? `<div class="bubble">${bubbleText(m.text)}</div>` : ""}` +
         (m.agents ? `<div class="to">${mode}</div>` : "") +
+        (m.action ? `<div class="to"><span class="no-i18n">${esc(who)}</span> · <span>${esc(LiveTask.labels[m.action])}</span></div>` : "") +
         (m.steps ? `<div class="to">依序進行：<span class="no-i18n">${m.steps.map(s => esc(s.name)).join(" → ")}</span></div>` : "") + `</div>`;
       if (m.steps && !assigned.get(m.id).done) h += skippedHTML(m, 0);
       if (m.agents) {
@@ -754,7 +807,7 @@ function render() {
     } else if (!pairs.has(m.request_id)) {
       h += agentMsgHTML(m);
       const task = assigned.get(m.request_id);
-      if (task && m.step?.index + 1 === task.done) h += skippedHTML(task.m, task.done);
+      if (task && !m.interrupted && m.step?.index + 1 === task.done) h += skippedHTML(task.m, task.done);
     }
   }
   for (const r of runs) {
@@ -765,6 +818,7 @@ function render() {
   document.body.classList.toggle("fresh", fresh);
   if (fresh) h = `<h2 class="hello">「<span class="no-i18n">${esc(cur.name)}</span>」今天要做什麼？</h2>`;
   // A sync or another writer's review can redraw the room while someone is reading a card. Keep that card as it is.
+  const expanded = [...box.querySelectorAll(".live .live-process details[open]")].map(el => el.closest(".live").id);
   const reading = new Map([...box.querySelectorAll(".live-approvals .approval")].map(card => [card.dataset.approval, card]));
   const focused = document.activeElement?.closest(".live-approvals .approval") && document.activeElement;
   box.innerHTML = h;
@@ -776,6 +830,10 @@ function render() {
   renderIdeas(fresh);
   loadVisibleReviews();
   renderLive();
+  for (const id of expanded) {
+    const details = document.getElementById(id)?.querySelector(".live-process details");
+    if (details) details.open = true;
+  }
   if (nearBottom) box.scrollTop = box.scrollHeight;
   renderComposer();
 }
@@ -803,11 +861,38 @@ function liveHTML(r) {
     <div class="who"><b class="no-i18n">${esc(speaker(r))}</b><span class="elapsed"></span>
     ${r.analysis ? `<button type="button" class="stop-reply" data-stop="${esc(r.run_id)}" aria-label="停止 ${esc(speaker(r))}">停止 <span class="no-i18n">${esc(speaker(r))}</span></button>` : ""}</div>
     ${stepHTML(r.step)}
-    <div class="live-tools"></div><div class="live-thought"></div><div class="body"></div><div class="live-approvals">${(r.approvals || []).map((a) => approvalHTML(a, r)).join("")}</div>
+    <div class="live-process"></div><div class="body"></div><div class="live-approvals">${waitingHTML(r.approvals || [], r)}</div>
     </div>
   </div>`;
 }
 const liveState = (r) => (awaitingApproval(r) ? "ask" : "busy");
+/* What came last while it works, so its line shows the newest: a step, an answer you gave, or its words.
+   Its words fold away when something new starts. Folded with a step or an answer, they came before it. */
+function foldAt(r, end) {
+  if (end == null || end === r.thought_end) return;
+  const from = r.thought_end > 0 ? charsEnd(r.text, r.thought_end) : 0;
+  if (r.text.slice(from, charsEnd(r.text, end)).trim()) r.latest = "note";
+  r.thought_end = end;
+}
+function takeStep(r, ev) {
+  foldAt(r, ev.thought_end);
+  if (ev.type === "delta") r.text += ev.text;
+  else { r.tools.push(ev.tool); r.latest = "step"; }
+}
+/* The server's list of live runs. A run still going keeps which came last, unless this page missed some of it. */
+function liveRuns(next) {
+  return next.map((r) => {
+    const old = runs.find((o) => o.run_id === r.run_id);
+    return old && old.thought_end === r.thought_end && old.tools.length === r.tools.length ? {...r, latest: old.latest} : r;
+  });
+}
+function takeApproval(run, ev) {
+  const a = ev.approval, index = run.approvals.findIndex((old) => old.approval_id === a.approval_id);
+  foldAt(run, ev.thought_end);
+  if (settled(a) && !(index >= 0 && settled(run.approvals[index]))) run.latest = "answer";
+  if (index < 0) run.approvals.push(a);
+  else run.approvals[index] = a;
+}
 
 function awaitingApproval(run) {
   return run.approvals?.some(a => a.status === "pending");
@@ -823,21 +908,23 @@ function renderLive() {
     el.querySelector(".elapsed").textContent = [r.profile && profileName(r.profile), awaitingApproval(r) ? "在等你決定" : (!r.step && handoffPhase[r.phase]) || "正在忙", dur(secs * 1000)].filter(Boolean).join(" · ");
     const av = el.querySelector(".av");
     if (av.dataset.st !== liveState(r)) { av.dataset.st = liveState(r); av.innerHTML = portrait(speakerId(r), liveState(r)); }
-    if (el.toolCount !== r.tools.length) {
-      el.querySelector(".live-tools").innerHTML = toolsHTML(r.tools, true);
-      el.toolCount = r.tools.length;
-    }
-    // Words before its latest step fold into the thought line. The box below shows only its newest words.
-    const end = r.thought_end > 0 ? charsEnd(r.text, r.thought_end) : 0, key = r.text.length + ":" + end;
-    if (el.liveKey !== key) {
-      const said = r.text.slice(0, end), fold = el.querySelector(".live-thought"), open = fold.querySelector("details");
-      if (!said.trim()) fold.innerHTML = "";
-      else if (!open) fold.innerHTML = thoughtHTML(said);
-      else if (el.thoughtEnd !== end) {  // keep it open if someone is reading it
-        open.querySelector("summary span").textContent = thoughtLine(said);
-        open.querySelector(".body").innerHTML = md(said);
+    // What it did on the way is one line showing the newest. Someone who opened it keeps it open while it grows.
+    const end = r.thought_end > 0 ? charsEnd(r.text, r.thought_end) : 0, said = r.text.slice(0, end);
+    const answers = (r.approvals || []).filter(settled);
+    const steps = [said.length, r.tools.length, answers.map((a) => a.status + (a.tool_outcome || "")).join(), r.latest].join("|");
+    if (el.stepsKey !== steps) {
+      const box = el.querySelector(".live-process"), open = box.querySelector("details[open]");
+      if (!open) box.innerHTML = processHTML(said, r.tools, answers, r.latest);
+      else {
+        open.querySelector("summary").innerHTML = processLine(said, r.tools, answers, r.latest);
+        open.querySelectorAll(":scope > :not(summary)").forEach((part) => part.remove());
+        open.insertAdjacentHTML("beforeend", processInside(said, r.tools, answers));
       }
-      el.thoughtEnd = end;
+      el.stepsKey = steps;
+    }
+    // The box below shows only its newest words.
+    const key = r.text.length + ":" + end;
+    if (el.liveKey !== key) {
       el.querySelector(".said > .body").innerHTML = md(r.text.slice(end).trimStart()) + '<span class="cursor"></span>';
       el.liveKey = key;
     }
@@ -948,7 +1035,7 @@ function renderSwitch() {
 
 function pickFromBench(a, button) {
   const run = runOf(a);
-  if (run && awaitingApproval(run)) return showApproval(run.run_id);
+  if (run && awaitingApproval(run) && (selected === a || !run.live)) return showApproval(run.run_id);
   if (Teams.current() || paired === "team") return Teams.edit();
   if (groupDraft?.address) return toast("請修改訊息開頭的 @點名來更換夥伴。");
   const called = plan && !runs.length && mentionItems().find(x => x.agent === a);
@@ -1199,7 +1286,8 @@ function renderApprovalHint(draft, running) {
   if (!cur || (!text && !pending.length)) {
     draftApproval = null;
   } else if (draftApproval?.pid !== cur.id || addressEdited(text)) {
-    draftApproval = {pid: cur.id, text, names: handleNames().map(n => n.name), revision: chatPolicy?.revision, ...target};
+    draftApproval = {pid: cur.id, text, names: handleNames().map(n => n.name), revision: chatPolicy?.revision,
+      task: LiveTask.binding(), ...target};
   } else {
     draftApproval.text = text;
   }
@@ -1337,6 +1425,7 @@ function showApproval(rid) {
 }
 
 function renderComposer() {
+  LiveTask.follow();
   const written = $("#input").value.trim();
   if (!written) assign = newAssign();
   const draft = addressedDraft(written);
@@ -1390,6 +1479,7 @@ function renderComposer() {
     btn.disabled = !!issue || invalid || !selected || hostOffline(cur) || (!draft.text && !pending.some(p => p.status === "ok"));
     btn.title = issue || (paired === "nogit" && !plan ? "先按「存一份，開始」。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行");
   }
+  LiveTask.render(draft);
 }
 
 /* ------------------------------------------------------------ attachments */
@@ -3122,6 +3212,7 @@ async function openProject(id) {
   if (request !== projectRequest) return;
   reviewCache.clear();
   cur = j.project; msgs = j.messages; runs = j.runs;
+  LiveTask.setPaused(j.paused);
   Teams.set(j.teams, true);
   chatPolicy = j.policy;
   hermesProfile = j.hermes_profile || "";
@@ -3147,17 +3238,19 @@ function connect(id) {
   es.onmessage = (e) => {
     if (!cur || cur.id !== id) return;
     const ev = JSON.parse(e.data);
-    if (ev.type === "team") {
-      msgs = ev.messages; runs = ev.runs;
+    if (ev.type === "team" || ev.type === "task") {
+      LiveTask.setPaused(ev.paused);
+      msgs = ev.messages; runs = liveRuns(ev.runs);
       Teams.set(ev.teams);
       render();
       loadProjects();
     } else if (ev.type === "sync") {
+      LiveTask.setPaused(ev.paused);
       Teams.set(ev.teams);
       chatPolicy = ev.policy;
       policyManager.sync(id, ev.policy);
       reviewCache.clear();
-      msgs = ev.messages; runs = ev.runs; render();
+      msgs = ev.messages; runs = liveRuns(ev.runs); render();
       refreshAgentPopover();
       refreshSettingsAsk();
     } else if (ev.type === "policy_changed") {
@@ -3173,33 +3266,28 @@ function connect(id) {
       reviewCache.set(ev.review.id, {review: ev.review});
       render();
     } else if (ev.type === "turn_start") {
+      LiveTask.setPaused(null);
       if (!msgs.find((m) => m.id === ev.message.id)) msgs.push(ev.message);
-      runs = ev.runs;
+      runs = liveRuns(ev.runs);
       render(); loadProjects();
     } else if (ev.type === "delta" || ev.type === "tool") {
       const r = runs.find(r => r.run_id === ev.run_id);
       if (!r) return;
-      if (ev.type === "delta") r.text += ev.text;
-      else r.tools.push(ev.tool);
-      if (ev.thought_end != null) r.thought_end = ev.thought_end;
+      takeStep(r, ev);
       queueLive();
     } else if (["approval_requested", "approval_responding", "approval_resolved", "approval_cancelled"].includes(ev.type)) {
       const run = runs.find(r => r.run_id === ev.run_id);
       if (!run) return;
       const a = ev.approval;
-      if (ev.thought_end != null) run.thought_end = ev.thought_end;
-      const index = run.approvals.findIndex(old => old.approval_id === a.approval_id);
-      if (index < 0) run.approvals.push(a);
-      else run.approvals[index] = a;
+      takeApproval(run, ev);
       renderSwitch(); renderRunStatus();
+      if (LiveTask.lead()) LiveTask.render(addressedDraft($("#input").value.trim()));
       const list = document.getElementById("live-" + run.run_id)?.querySelector(".live-approvals");
       if (list) {
         const box = $("#msgs");
         const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
-        const old = Array.from(list.children).find(el => el.dataset.approval === a.approval_id);
-        const answered = old?.matches(".approval") && a.status !== "pending";
-        if (old) old.outerHTML = approvalHTML(a, run);
-        else list.insertAdjacentHTML("beforeend", approvalHTML(a, run));
+        const answered = !!list.querySelector(`.approval[data-approval="${CSS.escape(a.approval_id)}"]`) && a.status !== "pending";
+        fillApprovals(list, run, a.approval_id);
         if (answered) holdOthers();
         if (nearBottom) box.scrollTop = box.scrollHeight;
       }
@@ -3216,6 +3304,7 @@ function connect(id) {
         if (pvEl(".pv-auto").checked) reloadPreview();
       }
     } else if (ev.type === "reset") {
+      LiveTask.setPaused(null);
       Teams.set(null, true);
       paired = false;
       msgs = []; runs = []; render();
@@ -3341,12 +3430,17 @@ let lastSubmission = 0;
 const composerEmpty = () => !$("#input").value && !pending.length;
 
 function restoreDraft(saved) {
+  if (saved.recipient) pick(saved.agent);
   $("#input").value = saved.raw;
   pending = saved.attachments;
   draftApproval = saved.approval;
   assign = saved.assign;
   renderPending();
   autosize();
+  if (saved.recipient && draftApproval) {
+    draftApproval.key = saved.recipient;
+    draftApproval.agent = saved.agent;
+  }
 }
 
 $("#restoreDraft").onclick = () => {
@@ -3371,6 +3465,7 @@ async function send() {
   if (pending.some((p) => p.status === "up")) { toast("檔案還在上傳，好了再送"); return; }
   const files = pending.filter((p) => p.status === "ok").map((p) => ({ name: p.name, path: p.path }));
   if (!text.trim() && !files.length) return;
+  if (!LiveTask.canSend()) return;
   if (hostOffline(cur)) { toast("先重新連上這個資料夾所在的電腦。"); return; }
   if (paired === "team") return Teams.submit(text, files);
   const draft = addressedDraft(text);
@@ -3622,7 +3717,8 @@ if (store.get("pvPhone", "")) { pvEl(".pv-stage").classList.add("phone"); pvEl("
 $("#addProject").onclick = askFolder;
 $("#emptyAdd").onclick = askFolder;
 $("#resetBtn").onclick = resetChat;
-$("#sendBtn").onclick = send;
+LiveTask.wire();
+$("#sendBtn").onclick = () => LiveTask.lead() ? LiveTask.control("pause") : send();
 $("#sendBtn").addEventListener("keydown", e => {
   // A button dispatches another native click for every repeated Enter.
   if (e.key === "Enter" && e.repeat) e.preventDefault();
@@ -3631,6 +3727,8 @@ $("#menuBtn").onclick = () => document.body.classList.toggle("drawer");
 $("#scrim").onclick = () => document.body.classList.remove("drawer");
 $("#pname").onclick = () => { if (cur) reveal(cur.path); };
 $("#msgs").addEventListener("click", (e) => {
+  const unsent = e.target.closest("[data-unsent]");
+  if (unsent) return LiveTask.recover(msgs.find(m => m.id === unsent.dataset.unsent)?.unsent);
   const img = e.target.closest("img.zoom");
   if (img) return zoom(img.src);
   const af = e.target.closest(".att-file");
@@ -3701,7 +3799,8 @@ $("#input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
     if (e.repeat) return;
-    // Enter never stops anyone: the text stays, and the message says why it wasn't sent
+    if (LiveTask.lead()) return LiveTask.submit();
+    // Parallel copies and teams have their own controls.
     if (runs.length) {
       if (!$("#input").value.trim() && !pending.length) return;
       const waiting = runs.filter(awaitingApproval);

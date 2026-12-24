@@ -1,4 +1,5 @@
 """When the other computer cannot be reached, the page itself shows the way out."""
+import re
 import unittest
 
 from test_companions_browser import sync_playwright
@@ -37,7 +38,7 @@ class ReconnectBrowser(remote.RemoteService):
         page = self.open()
         box = page.locator(".m.agent .err-box")
         expect(box).to_contain_text("還沒送出")
-        expect(page.locator(".m.agent .tools summary")).to_have_text("自動重新連線 2 次")
+        expect(page.locator(".m.agent .thought > summary")).to_have_text(re.compile(r"^思考\s*自動重新連線 2 次$"))
         box.get_by_role("button", name="再試一次").click()
         expect(page.locator("#input")).to_have_value("test")
         self.assertEqual(len(self.api(self.base + "messages")["messages"]), 2)

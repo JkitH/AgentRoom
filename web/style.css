@@ -285,11 +285,12 @@ body.native #top { -webkit-user-select: none; }
 .body a { text-decoration-color: var(--c); text-decoration-thickness: 2px; }
 
 .tools, .assignment { margin: 0 0 6px; font-size: 13.5px; color: var(--ink-2); }
-:is(.tools, .assignment, .approval details, .face-more, .review details) > summary { cursor: pointer; list-style: none; width: fit-content; display: flex; align-items: center; gap: 6px; padding: 3px 8px; margin-left: -8px; border-radius: 8px; color: var(--ink-2); font-size: 13.5px; }
-:is(.tools, .assignment, .approval details, .face-more, .review details) > summary:hover { background: var(--hover); color: var(--ink); }
+:is(.assignment, .approval details, .face-more, .review details) > summary { cursor: pointer; list-style: none; width: fit-content; display: flex; align-items: center; gap: 6px; padding: 3px 8px; margin-left: -8px; border-radius: 8px; color: var(--ink-2); font-size: 13.5px; }
+:is(.assignment, .approval details, .face-more, .review details) > summary:hover { background: var(--hover); color: var(--ink); }
 summary::-webkit-details-marker { display: none; }
-:is(.tools, .assignment, .approval details, .face-more, .review details) > summary::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.6px 1.6px 0; transform: rotate(-45deg); transition: transform .2s; margin: 0 2px; }
-:is(.tools, .assignment, .approval details, .face-more, .review details)[open] > summary::after { transform: rotate(45deg) translate(-1px, -1px); }
+:is(.assignment, .approval details, .face-more, .review details) > summary::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.6px 1.6px 0; transform: rotate(-45deg); transition: transform .2s; margin: 0 2px; }
+:is(.assignment, .approval details, .face-more, .review details)[open] > summary::after { transform: rotate(45deg) translate(-1px, -1px); }
+.tools-sum { padding: 2px 0; }
 .tool { display: flex; gap: 10px; padding: 2px 0; min-width: 0; }
 .tool b { font-weight: 500; color: var(--ink-3); flex: none; min-width: 1.4em; }
 .tool span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 13px/1.7 ui-monospace, "SF Mono", Menlo, monospace; }
@@ -304,8 +305,15 @@ summary::-webkit-details-marker { display: none; }
 .thought > summary::after { content: ""; flex: none; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.6px 1.6px 0; transform: rotate(-45deg); transition: transform .2s; margin: 0 2px; }
 .thought[open] > summary::after { transform: rotate(45deg) translate(-1px, -1px); }
 .thought[open] > summary span { display: none; }
-.thought > .body { margin: 2px 0 4px; padding: 2px 0 2px 12px; border-left: 2px solid var(--line); color: var(--ink-2); font-size: 13.5px; line-height: 1.65; }
+.thought > :is(.body, .more) { margin: 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--line); color: var(--ink-2); font-size: 13.5px; line-height: 1.65; }
+.thought > summary + * { margin-top: 2px; }
+.thought > :last-child:not(summary) { margin-bottom: 4px; }
 .thought > .body p { margin-bottom: 8px; }
+/* the newest step in the line, and the answers you gave inside it */
+.thought > summary .now i { font-style: normal; margin-right: 6px; }
+.thought > summary .now em { font: 12.5px/1.5 ui-monospace, "SF Mono", Menlo, monospace; font-style: normal; }
+.thought > .more .approval-log { margin: 2px 0; font-size: 13.5px; }
+.approval-log .times { margin-left: 2px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .err-box { color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, transparent); border-radius: 12px; padding: 10px 14px; font-size: 14px; margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .side-errors .err-box { font-size: 13px; }
 .err-help { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; white-space: normal; }
@@ -452,6 +460,30 @@ summary::-webkit-details-marker { display: none; }
 #sendBtn.stop::before { mask: none; width: 13px; height: 13px; border-radius: 3.5px; }
 #sendBtn:disabled { opacity: .32; cursor: default; }
 #sendBtn:active:not(:disabled) { transform: scale(.93); }
+#taskBar { font-size: 13px; color: var(--ink-2); }
+.task-row, #liveActions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.task-row > :first-child, #liveHint { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
+.task-row b, #liveHint b { color: var(--ink); font-weight: 600; }
+#taskBar button { padding: 6px 9px; font-size: 13px; border-radius: 9px; min-height: 32px; }
+#taskBar button:hover { background: var(--hover); color: var(--ink); }
+#taskStop #sendBtn { display: inline-flex; align-items: center; gap: 7px; width: auto; height: auto; color: var(--ink-2); background: var(--hover); }
+#taskStop #sendBtn::before { position: static; margin: 0; width: 9px; height: 9px; background: currentColor; }
+#taskStop #sendBtn:hover { color: var(--ink); background: var(--press); }
+#taskQueue { margin-top: 4px; background: var(--hover); border-radius: 10px; padding: 3px 7px 3px 10px; }
+#taskQueue .queued-text { display: block; max-height: 4.5em; line-height: 1.5; overflow: auto; white-space: pre-wrap; color: var(--ink); }
+.box:has(#liveActions:not([hidden])) { flex-wrap: wrap; }
+.box:has(#liveActions:not([hidden])) #approvalHint { max-width: 55%; overflow-wrap: anywhere; }
+.box:has(#liveActions:not([hidden])) #approvalHint .approval-mode { white-space: normal; }
+#liveActions { order: 2; flex: 1 0 100%; font-size: 13px; color: var(--ink-2); padding: 3px 2px 1px 5px; justify-content: flex-end; }
+#liveActions button { min-height: 34px; padding-inline: 12px; }
+#liveSend { background: var(--btn); color: var(--btn-ink); }
+#liveSend::after { content: "↵"; margin-left: 6px; }
+#liveActions button:disabled { opacity: .45; cursor: default; }
+@media (max-width: 560px) {
+  #liveHint { flex-basis: 100%; }
+  #taskBar button, #liveActions button { min-height: 40px; }
+  #composer:has(#liveActions:not([hidden])) #input { max-height: 17dvh; }
+}
 
 /* how this companion asks before acting. In the message box it sits beside the send button, so it never moves the desk */
 .approval-mode { display: flex; align-items: flex-start; gap: 7px; min-width: 0; color: var(--danger); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
