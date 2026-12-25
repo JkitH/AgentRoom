@@ -11,6 +11,67 @@ import worktree_reviews as wt
 from worktree_editor import edit
 
 
+class TestEvidence(unittest.TestCase):
+    def test_requires_a_real_test_command_and_completed_exit_status(self):
+        from adapters import Acc, codex_parse
+
+        acc = Acc(lambda _: None, lambda _: None)
+
+        def event(command, status="completed", code=0, kind="item.completed"):
+            codex_parse({"type": kind, "item": {"type": "command_execution", "command": command,
+                                                "exit_code": code, "status": status}}, acc)
+
+        for cmd in ("echo pytest", "pytest --help", "npm test -v", "pytest --collect-only", "npm test || true",
+                    "go test; true", "cargo test --no-run", "pytest -q && true", "python3 -m unittest --help"):
+            event(cmd)
+        event("pytest", kind="item.started")
+        event("pytest", code=None)
+        event("pytest", status="declined")
+        event("pytest", status="failed")
+        codex_parse({"type": "agent_message.delta", "text": "12 tests passed"}, acc)
+        self.assertEqual(acc.test_runs, [])
+        event("/bin/zsh -lc 'python3 -m pytest -q tests'")
+        event("npm test", status="failed", code=1)
+        self.assertEqual(acc.test_runs, [{"runner": "python3 -m pytest", "exit_code": 0},
+                                         {"runner": "npm test", "exit_code": 1}])
+
+    def test_counts_come_from_paired_completed_commands_only(self):
+        from adapters import Acc, claude_parse, codex_parse, gemini_parse, hermes_parse
+        from review_evidence import passed_count
+        acc = Acc(lambda _: None, lambda _: None)
+        stats = "8 passed, 2 skipped in 0.23s"
+        codex_parse({"type": "item.completed", "item": {"type": "command_execution", "status": "completed",
+                     "command": "pytest -q", "exit_code": 0, "aggregated_output": stats}}, acc)
+        self.assertEqual(acc.test_runs[-1], {"runner": "pytest", "exit_code": 0, "passed": 8})
+        for parse in (hermes_parse, gemini_parse):
+            start = {"type": "tool_use", "id": "a", "name": "terminal", "input": {"command": "pytest -q"}}
+            finish = {"type": "tool_result", "tool_use_id": "a", "exit_code": 0, "output": stats}
+            n = len(acc.test_runs)
+            parse(start, acc)
+            parse(dict(finish, tool_use_id="other"), acc)
+            parse(dict(finish, status="denied"), acc)
+            parse(finish, acc)
+            self.assertEqual(len(acc.test_runs), n)
+            parse(start, acc)
+            parse(finish, acc)
+            parse(finish, acc)
+            self.assertEqual(len(acc.test_runs), n + 1)
+            self.assertEqual(acc.test_runs[-1]["passed"], 8)
+            parse(start, acc)
+            parse(dict(finish, exit_code=1), acc)
+            self.assertEqual(acc.test_runs[-1], {"runner": "pytest", "exit_code": 1})
+        claude_parse({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
+                      "id": "call", "input": {"command": "python3 -m unittest"}}]}}, acc)
+        claude_parse({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "call"}]},
+                      "tool_use_result": {"exit_code": 0, "stderr": "Ran 4 tests in 1.332s\n\nOK"}}, acc)
+        self.assertEqual(acc.test_runs[-1]["passed"], 4)
+        for text in ("I ran 7 tests", "5 passed in .1s\n6 passed in 1s", "3 failed, 8 passed in 1s"):
+            self.assertIsNone(passed_count("pytest", text))
+        self.assertIsNone(passed_count("python -m unittest", "Ran 8 tests in 1s\nOK (skipped=3)"))
+        self.assertEqual(passed_count("cargo test", "test result: ok. 5 passed; 0 failed;"), 5)
+        self.assertEqual(passed_count("npm test", "Tests:  3 passed, 3 total"), 3)
+
+
 class Worktrees(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -39,6 +100,31 @@ class Worktrees(unittest.TestCase):
     def assert_cleaned(self):
         self.assertEqual(len(self.git("worktree", "list", "--porcelain").split("worktree ")) - 1, 1)
         self.assertEqual(self.git("branch", "--list", "agentroom/*"), "")
+
+    def test_preview_uses_regular_changed_blobs_at_reviewed_commit(self):
+        with wt.writer(self.store, self.repo, self.ids["claude"], "claude") as (cwd, _):
+            d = Path(cwd)
+            (d / "page.html").write_text('<link rel="stylesheet" href="theme.css"><b>snapshot</b>')
+            (d / "theme.css").write_text("b{color:red}")
+            (d / "guide.md").write_text("# Title")
+            (d / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            (d / "binary.bin").write_bytes(b"binary\x00")
+            (d / "large.txt").write_text("a" * 270000)
+            (d / "alias.html").symlink_to(self.repo / "shared.txt")
+        self.repo.joinpath("page.html").write_text("live")
+        self.decide("claude", "discard")
+        def preview(path):
+            return self.review("claude", "diff", path=path)["snapshot"]
+        self.assertEqual(preview("icon.png"), {"kind": "image", "data": "data:image/png;base64,iVBORw0KGgo="})
+        page = preview("page.html")
+        self.assertIn("snapshot", page["data"])
+        self.assertEqual(page["assets"], {"theme.css": "b{color:red}"})
+        self.assertEqual(preview("guide.md"), {"kind": "markdown", "data": "# Title"})
+        for path in ("alias.html", "large.txt", "binary.bin"):
+            self.assertIsNone(preview(path))
+        for path in ("shared.txt", "../shared.txt"):
+            with self.assertRaises(wt.ReviewError):
+                preview(path)
 
     def test_merge_one_recover_other(self):
         for agent in self.ids:

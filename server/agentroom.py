@@ -2648,6 +2648,8 @@ class Turn:
         msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": self.agent,
                "text": text if self.custom else (text or "").strip(), "tools": self.tools, "ms": now_ms() - self.started}
         msg.update(fold_thought(msg["text"], thought, said, whole))
+        if self.worktree and acc.test_runs:
+            msg["test_runs"] = acc.test_runs
         chosen = self.configured.get("model", "") if self.agent == "hermes" else cfg["agents"].get(self.agent, {}).get("model") or ""
         if self.agent == "gemini" and self.parallel and self.proc and not acc.model and not self.host:
             acc.model = gemini_model_from_log(self.started / 1000)

@@ -15,6 +15,7 @@ import codex_stdio
 import handoff
 import hermes_stdio
 import quota
+from review_evidence import passed_count, test_runner
 
 import base64
 import json
@@ -70,6 +71,8 @@ class Acc:
         self.handoff_text = None  # A phase-aware adapter can restrict nickname dispatch to a terminal answer.
         self.completed = False
         self.handoff_requests = {}
+        self.test_runs = []
+        self.test_tools = {}
         self.handoff_rejected = False
         self.delegation = None
         self.error = None
@@ -85,6 +88,35 @@ class Acc:
         self.help = None    # which way out the chat offers beside the error: retry, check, pair or folder
         self.model = None   # the model that actually answered, when the CLI says
         self.denied = []    # commands refused because nobody can approve them
+
+    def test_start(self, tid, name, params):
+        if not isinstance(tid, str) or not tid:
+            return
+        self.test_tools.pop(tid, None)
+        if not isinstance(params, dict) or name not in ("Bash", "terminal", "run_command", "run_shell_command", "command"):
+            return
+        runner = test_runner(params.get("command") or params.get("CommandLine"))
+        if runner:
+            self.test_tools[tid] = runner
+
+    def test_end(self, tid, result):
+        runner = self.test_tools.pop(tid, None) if isinstance(tid, str) else None
+        if not runner or not isinstance(result, dict) or result.get("interrupted"):
+            return
+        code = result.get("exit_code", result.get("exitCode"))
+        if result.get("status") not in (None, "completed", "success", "failed", "error"):
+            return
+        if code == 0 and (result.get("is_error") or result.get("error") or result.get("status") in ("error", "failed")):
+            return
+        output = result.get("output") or result.get("stdout") or result.get("stderr")
+        self.record_test(runner, code, passed_count(runner, output))
+
+    def record_test(self, runner, code, passed):
+        if runner and type(code) is int:
+            run = {"runner": runner, "exit_code": code}
+            if code == 0 and type(passed) is int and 0 < passed < 10**9:
+                run["passed"] = passed
+            self.test_runs.append(run)
 
     def provider_failure(self, agent, message, error):
         # Only the local accumulator classifies provider failures. The paired
@@ -149,12 +181,16 @@ def claude_parse(ev: dict, acc: Acc):
                         acc.handoff_requests[b["id"]] = task.strip()
                     acc.tool("委派給 Codex", str(task or "")[:160])
                 else:
+                    if not ev.get("parent_tool_use_id"):
+                        acc.test_start(b.get("id"), b.get("name"), b.get("input"))
                     acc.tool(b.get("name", "tool"), summarize_input(b.get("input")))
             elif b.get("type") == "text" and not acc.streamed:
                 acc.text_delta(b.get("text", ""))
     elif t == "user":
         for b in (ev.get("message") or {}).get("content") or []:
             if isinstance(b, dict) and b.get("type") == "tool_result" and not ev.get("parent_tool_use_id"):
+                result = ev.get("tool_use_result")
+                acc.test_end(b.get("tool_use_id"), {**result, "is_error": result.get("is_error") or b.get("is_error")} if isinstance(result, dict) else b)
                 task = acc.handoff_requests.pop(b.get("tool_use_id"), None)
                 if task:
                     if b.get("is_error"):
@@ -222,8 +258,17 @@ def hermes_parse(ev: dict, acc: Acc):
     elif t == "text":
         acc.text_delta(ev.get("text", ""))
     elif t == "tool_use":
+        acc.test_start(ev.get("id") or ev.get("tool_call_id"), ev.get("name"), ev.get("input"))
         acc.tool(ev.get("name", "tool"), summarize_input(ev.get("input")))
     elif t == "tool_result":
+        result = ev.get("output")
+        if isinstance(result, str) and result.startswith("{"):
+            try:
+                result = json.loads(result)
+            except (ValueError, RecursionError):
+                result = None
+        acc.test_end(ev.get("tool_use_id") or ev.get("tool_call_id") or ev.get("id"),
+                     {**result, **ev, "output": result.get("output")} if isinstance(result, dict) else ev)
         out = str(ev.get("output") or "")
         if "BLOCKED" in out[:400]:
             m = re.search(r"BLOCKED:[^\"\\]{0,180}", out)
@@ -327,9 +372,12 @@ def gemini_parse(ev: dict, acc: Acc):
     elif t == "text":
         acc.text_delta(ev.get("text", ""))
     elif t == "tool_use":
+        acc.test_start(ev.get("tool_id") or ev.get("id"), ev.get("tool_name") or ev.get("name"),
+                       ev.get("parameters") or ev.get("input"))
         acc.tool(ev.get("tool_name") or ev.get("name") or "tool",
                  summarize_input(ev.get("parameters") or ev.get("input")))
     elif t == "tool_result":
+        acc.test_end(ev.get("tool_id") or ev.get("tool_use_id"), ev)
         if ev.get("status") == "error" or ev.get("is_error"):
             msg = str(ev.get("error") or ev.get("output") or "")
             if _looks_blocked(msg):
@@ -408,8 +456,15 @@ def codex_parse(ev: dict, acc: Acc):
         elif item_type == "command_execution":
             if kind == "item.started":
                 acc.tool("執行指令", item.get("command", "")[:160])
-            elif item.get("exit_code") not in (0, None):
-                acc.tool("指令失敗", item.get("command", "")[:160], error=True)
+            else:
+                code = item.get("exit_code")
+                runner = test_runner(item.get("command"))
+                if runner and type(code) is int and item.get("status") in ("completed", "failed"):
+                    if code != 0 or item["status"] == "completed":
+                        acc.record_test(runner, code, item.get("passed") or
+                                        passed_count(runner, item.get("aggregated_output")))
+                if code not in (0, None):
+                    acc.tool("指令失敗", item.get("command", "")[:160], error=True)
         elif kind == "item.completed" and item_type == "file_change":
             for change in item.get("changes") or []:
                 acc.tool("修改檔案", change.get("path", ""))

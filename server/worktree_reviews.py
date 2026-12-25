@@ -3,6 +3,7 @@
 Review metadata and locks live outside the writable checkouts. The API accepts
 opaque run IDs; repository paths, refs and snapshot IDs come from service state.
 """
+import base64
 import contextlib
 import fcntl
 import json
@@ -400,6 +401,60 @@ def unchanged_since_prepare(meta):
     return meta["commit"] == meta["base"]
 
 
+_PICTURES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp", ".gif": "gif"}
+
+
+def snapshot_file(meta, path, limit):
+    """Only regular blobs from the reviewed commit. Never follow a link or read a checkout."""
+    entry = git(meta["root"], "ls-tree", "-z", "-l", meta["commit"], "--", path, check=False).stdout
+    fields = entry.partition(b"\t")[0].split()
+    if len(fields) != 4 or fields[0] not in (b"100644", b"100755") or not fields[3].isdigit():
+        return None
+    if int(fields[3]) > limit:
+        return None
+    data = git(meta["root"], "cat-file", "blob", fields[2].decode("ascii"), check=False)
+    if data.returncode:
+        return None
+    suffix = Path(path).suffix.lower()
+    if suffix in _PICTURES:
+        return {"kind": "image", "data": "data:image/" + _PICTURES[suffix] + ";base64," +
+                base64.b64encode(data.stdout).decode("ascii")}
+    if b"\0" in data.stdout:
+        return None
+    try:
+        text = data.stdout.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+    kind = {".html": "html", ".htm": "html", ".md": "markdown", ".markdown": "markdown"}.get(suffix, "text")
+    return {"kind": kind, "data": text}
+
+
+def snapshot_preview(meta, path, paths):
+    limit = 1024 * 1024 if Path(path).suffix.lower() in _PICTURES else 256 * 1024
+    result = snapshot_file(meta, path, limit)
+    if not result or result["kind"] != "html":
+        return result
+    # Include a bounded set of relative assets only from this review's changed files.
+    assets = result["assets"] = {}
+    remaining = 1024 * 1024
+    attempts = 0
+    for other in paths:
+        suffix = Path(other).suffix.lower()
+        if suffix != ".css" and suffix not in _PICTURES:
+            continue
+        relative = os.path.relpath(other, os.path.dirname(path) or ".")
+        if relative not in result["data"]:
+            continue
+        attempts += 1
+        asset = snapshot_file(meta, other, remaining)
+        if asset:
+            assets[relative] = asset["data"]
+            remaining -= len(asset["data"].encode())
+        if remaining <= 0 or attempts == 8:
+            break
+    return result
+
+
 def review(store, project, rid, action, *, commit=None, path=None, cancel_unstarted=False):
     folder = location(store, rid)
     if not folder.is_dir():
@@ -417,11 +472,13 @@ def review(store, project, rid, action, *, commit=None, path=None, cancel_unstar
                 save(folder, meta)
                 cleanup(folder, meta)
         if action == "diff":
-            if path not in [f["path"] for f in changed(meta)]:
+            paths = [f["path"] for f in changed(meta)]
+            if path not in paths:
                 raise ReviewError("這一版沒有改到這個檔案。")
             patch = git(meta["root"], "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
                         "--no-color", meta["base"], meta["commit"], "--", path).stdout
-            return {"diff": patch.decode("utf-8", "replace"), "commit": meta["commit"]}
+            return {"diff": patch.decode("utf-8", "replace"), "commit": meta["commit"],
+                    "snapshot": snapshot_preview(meta, path, paths)}
         if action in ("merge", "discard"):
             if commit != meta["commit"]:
                 raise ReviewError("這一版剛剛更新過，請再看一次。")

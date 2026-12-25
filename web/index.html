@@ -46,8 +46,7 @@
         <div class="task-row">
           <button type="button" id="taskLead" aria-haspopup="dialog" title="查看分工與補充需求"></button>
           <button type="button" id="taskResume" hidden>繼續</button>
-          <button type="button" id="taskChange" aria-haspopup="dialog">換人接手</button>
-          <button type="button" id="taskQuota" aria-haspopup="dialog"></button>
+          <button type="button" id="taskMore" aria-controls="taskMenu" aria-expanded="false" aria-label="更多任務操作" title="更多任務操作">⋯</button>
           <div id="taskStop"></div>
           <button type="button" id="taskDismiss" hidden>另開任務</button>
         </div>
@@ -64,7 +63,7 @@
           <div id="slashMenu" role="listbox" aria-label="技能" hidden></div>
           <div id="plan" role="group" aria-label="誰做什麼" hidden></div>
         </div>
-        <button id="attachBtn" class="icon" title="附加檔案，也可以直接貼上或拖進視窗" aria-label="附加檔案"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5 12.6 19.4a5 5 0 0 1-7.1-7.1l8.3-8.3a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg></button>
+        <button type="button" id="composerMore" class="icon" aria-haspopup="menu" aria-expanded="false" aria-controls="composerMenu" aria-label="更多選項" title="附加檔案、技能與更多選項"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
         <input type="file" id="fileInput" multiple hidden>
         <textarea id="input" rows="1" aria-label="訊息" aria-describedby="approvalHint liveHint"></textarea>
         <div id="approvalHint" role="status" hidden></div>
@@ -85,7 +84,7 @@
           </select>
           <span id="liveHint" role="status"></span>
           <div id="liveButtons">
-            <button type="button" id="liveAdd" class="btn bare sm" aria-pressed="false">＋ 新增步驟</button>
+            <button type="button" id="cancelAdd" class="btn bare sm" hidden>取消新增</button>
             <button type="button" id="liveAlt" class="btn soft sm"></button>
             <button type="button" id="liveSend" class="btn sm" aria-describedby="liveHint"></button>
           </div>
@@ -119,6 +118,17 @@
 <div id="toast" role="status" hidden></div>
 <div id="dropzone">放開就會附上</div>
 <div id="lightbox" hidden><img alt=""></div>
+<dialog id="assignBox" aria-labelledby="assignTitle">
+  <header><h2 id="assignTitle">本次接力</h2><span id="assignCount"></span>
+    <button type="button" id="assignAdjust" class="btn" aria-controls="assignSteps">調整分工</button>
+  </header>
+  <section id="assignSteps"></section>
+  <footer>
+    <strong id="assignRights" role="status"></strong>
+    <button type="button" id="assignEdit" class="btn">返回編輯</button>
+    <button type="button" id="assignConfirm" class="primary">確認分派</button>
+  </footer>
+</dialog>
 <dialog id="livePlanBox" aria-labelledby="livePlanTitle">
   <header><h2 id="livePlanTitle"></h2><button type="button" data-close aria-label="關閉">×</button></header>
   <section id="livePlanBody"></section>
@@ -129,8 +139,22 @@
   <section id="teamBody"></section>
   <footer id="teamFoot"></footer>
 </dialog>
-<div id="modeMenu" class="menu" role="menu" aria-label="怎麼回答" hidden></div>
+<div id="taskMenu" class="menu" role="group" aria-label="更多任務操作" hidden>
+  <button type="button" id="taskSummary" aria-haspopup="dialog">查看完整分工</button>
+  <button type="button" id="taskChange" aria-haspopup="dialog">換人接手</button>
+  <button type="button" id="liveAdd">新增步驟</button>
+  <button type="button" id="taskQueueDraft">排到最後</button>
+  <button type="button" id="taskQuota" aria-haspopup="dialog"></button>
+</div>
+<div id="modeMenu" tabindex="-1" class="menu" role="menu" aria-label="怎麼回答" hidden></div>
 <div id="askMenu" class="menu" role="menu" aria-label="要不要先問你" hidden></div>
+<div id="composerMenu" class="menu" role="menu" aria-label="更多選項" hidden>
+  <button type="button" role="menuitem" id="attachBtn" title="附加檔案，也可以直接貼上或拖進視窗"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5 12.6 19.4a5 5 0 0 1-7.1-7.1l8.3-8.3a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg><span>附加檔案</span></button>
+  <button type="button" role="menuitem" id="skillsBtn" aria-haspopup="dialog" title="技能：教夥伴新的做事方法"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l2.2 4.9 5.3.6-3.9 3.6 1.1 5.2L12 15.6l-4.7 2.7 1.1-5.2-3.9-3.6 5.3-.6z"/></svg><span>技能</span><kbd>/</kbd></button>
+  <button type="button" role="menuitem" id="quotaOption" aria-haspopup="dialog" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-4-4m5 12H5l4 4"/></svg><span>額度用完時</span><small>等我指示</small>
+  </button>
+</div>
 <div id="agentPopover" role="dialog" aria-label="夥伴" hidden></div>
 <dialog id="locationBox" aria-labelledby="locationTitle">
   <div class="pk-head"><b id="locationTitle">資料夾在哪裡？</b><button class="pk-x" aria-label="關閉">×</button></div>
@@ -217,6 +241,7 @@
       <h2 id="settingsTitle">設定</h2>
       <nav class="sp-nav" aria-label="設定分類"></nav>
       <div class="sp-side-foot">
+        <button type="button" class="sp-skills sp-nav-btn" aria-haspopup="dialog">技能</button>
         <button type="button" class="sp-recheck sp-nav-btn">重新檢查夥伴</button>
         <button type="button" class="sp-guide sp-nav-btn">重看新手教學</button>
       </div>

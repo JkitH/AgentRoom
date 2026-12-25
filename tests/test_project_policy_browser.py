@@ -278,9 +278,7 @@ class ProjectPolicyBrowser(ProjectService):
         page = self.view()
         page.locator("#settingsBtn").click()
         page.locator(".sp-guide").click()
-        steps = page.locator(".step")
-        for i in range(2):
-            steps.nth(i).get_by_role("button", name="下一步").click(timeout=30_000)
+        expect(page.locator(".first input")).to_be_visible(timeout=30_000)
         page.locator('[data-seat="codex"]').click()
         first = page.locator(".first input")
         first.fill("review before sending")
@@ -293,8 +291,7 @@ class ProjectPolicyBrowser(ProjectService):
         self.assertEqual(self.api(self.base + "messages")["messages"], [])
         page.locator("#settingsBtn").click()
         page.locator(".sp-guide").click()
-        for i in range(2):
-            steps.nth(i).get_by_role("button", name="下一步").click(timeout=30_000)
+        expect(page.locator(".first input")).to_be_visible(timeout=30_000)
         expect(page.locator(".first + .risk")).to_contain_text("一般的事不會先問你")
 
     def test_settings_sync_while_chat_stays_on_another_project(self):

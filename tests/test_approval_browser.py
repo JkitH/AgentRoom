@@ -90,6 +90,103 @@ class ApprovalBrowser(ProjectService):
             expect(page.locator(".review")).to_have_count(1)
             browser.close()
 
+    def test_snapshot_preview_isolated_and_test_count_matches_this_version(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        base = f"projects/{pid}/"
+        self.api(base + "repository", {})
+        self.api(f"agents/refresh?pid={pid}", {})
+        agents = ["claude", "codex"]
+        sent = self.api(base + "send", {"mode": "worktree", "agents": agents,
+                                       "text": "WORKTREE_TEST REVIEW_PAGE REVIEW_EVIDENCE"})
+        self.allow_writers(pid, agents)
+        self.wait_done(pid)
+        rid = sent["message"]["worktrees"]["codex"]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            attempts = []
+            page.route("https://example.invalid/**", lambda r: (attempts.append(r.request.url), r.abort()))
+            page.goto(self.url + "/?lang=zh-TW")
+            card = page.locator(f'.review[data-review="{rid}"]')
+            expect(card.locator(".review-check")).to_have_text("9 項測試通過", timeout=30_000)
+            card.locator('[data-decision="preview"]').click()
+            frame = card.frame_locator(".snapshot-frame")
+            expect(frame.locator("h1")).to_have_text("Review only", timeout=30_000)
+            expect(frame.locator("h1")).to_have_css("color", "rgb(10, 20, 30)")
+            expect(frame.locator("a[href], script, meta[http-equiv=refresh]")).to_have_count(0)
+            expect(card.locator("iframe")).to_have_attribute("sandbox", "")
+            snippet = card.locator('[data-part="snippet"]')
+            snippet.locator("summary").click()
+            expect(snippet.locator("pre")).to_contain_text("<h1>Review only</h1>")
+            self.assertFalse((self.project / "page.html").exists())
+            card.locator("[data-preview-file]").select_option(label="note.md")
+            expect(frame.locator("h3")).to_have_text("Summary", timeout=30_000)
+            page.evaluate("I18N.set('en')")
+            expect(card.locator(".review-check")).to_have_text("9 tests passed")
+            self.assertEqual(attempts, [])
+            browser.close()
+
+    def test_review_preview_and_evidence_follow_the_approved_version(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        base = f"projects/{pid}/"
+        self.api(base + "repository", {})
+        self.api(f"agents/refresh?pid={pid}", {})
+        agents = ["claude", "codex"]
+        sent = self.api(base + "send", {"mode": "worktree", "agents": agents, "text": "WORKTREE_TEST REVIEW_EVIDENCE"})
+        self.allow_writers(pid, agents)
+        self.wait_done(pid)
+        ids = sent["message"]["worktrees"]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            reads, errors = [], []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("request", lambda r: reads.append(r.url) if "/reviews/" in r.url and "path=" in r.url else None)
+            page.goto(self.url + "/?lang=zh-TW")
+            a, b = [page.locator(f'.review[data-review="{ids[k]}"]') for k in agents]
+            expect(b.locator('[data-decision="merge"]')).to_be_enabled(timeout=30_000)
+            expect(a.locator(".review-check")).to_have_text("尚未驗證")
+            expect(b.locator(".review-check")).to_have_text("測試指令成功")
+            expect(b.locator(".review-files")).to_be_hidden()
+            self.assertEqual(reads, [])
+            # Neither the reply nor a stale, incomplete or failing command can establish success.
+            states = page.evaluate("""id => {
+                const m = msgs.find(m => m.review?.id === id);
+                const result = (commit, test_runs) => {
+                    const html = reviewHTML(id, m.agent, {...m, review: {...m.review, commit}, test_runs},
+                        "", "12 tests passed");
+                    const el = document.createElement("div");
+                    el.innerHTML = html;
+                    return el.querySelector(".review-check").textContent;
+                };
+                return [result("older", m.test_runs), result(m.review.commit, [{runner: "pytest"}]),
+                    result(m.review.commit, [...m.test_runs, {runner: "pytest", exit_code: 1}])];
+            }""", ids["codex"])
+            self.assertEqual(states, ["尚未驗證", "尚未驗證", "測試指令失敗"])
+            b.locator('[data-decision="preview"]').click()
+            expect(b.locator(".review-preview pre")).to_have_text("codex")
+            expect(b.locator(".review-patch")).to_be_hidden()
+            self.assertFalse((self.project / "codex.txt").exists())
+            b.locator('[data-part="diff"] summary').click()
+            expect(b.locator(".review-patch")).to_contain_text("+codex")
+            b.locator('[data-part="log"] summary').click()
+            page.evaluate("render()")
+            expect(b.locator('[data-part="log"] code').first).to_contain_text("python3 -m pytest · exit 0")
+            self.assertEqual(len(reads), 1)
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            b.locator('[data-decision="merge"]').click()
+            expect(b.locator("header")).to_contain_text("已採用")
+            self.assertEqual((self.project / "codex.txt").read_text(), "codex")
+            a.locator('[data-decision="discard"]').click()
+            a.locator('[data-part="backup"] summary').click()
+            expect(a.locator('[data-part="backup"] code')).to_contain_text("git branch")
+            self.assertFalse((self.project / "claude.txt").exists())
+            page.reload()
+            expect(a.locator("header")).to_contain_text("沒有採用", timeout=30_000)
+            expect(b.locator(".review-check")).to_have_text("測試指令成功")
+            self.assertEqual(errors, [])
+            browser.close()
+
     def test_antigravity_command_on_mobile_after_reload(self):
         pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
         (self.project / "d4-mode").write_text("deny")
