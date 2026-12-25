@@ -69,6 +69,11 @@ if sys.argv[1:] == ["app-server"]:
                 if "HOLD_WRITER" in params["input"][0]["text"]:
                     await_release(Path(__file__).parent)
                 Path("codex.txt").write_text("codex")
+                if "REVIEW_EVIDENCE" in params["input"][0]["text"]:
+                    item = {"id":"test","type":"commandExecution","command":"/bin/zsh -lc 'python3 -m pytest -q'"}
+                    emit({"method":"item/started","params":{"threadId":thread,"item":item}})
+                    item.update(status="completed", exitCode=0)
+                    emit({"method":"item/completed","params":{"threadId":thread,"item":item}})
                 emit({"method":"turn/completed","params":{"threadId":thread,"turn":{"status":"completed"}}})
                 break
             assert "ANALYSIS_TEST" in params["input"][0]["text"]

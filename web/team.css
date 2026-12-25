@@ -34,23 +34,33 @@ body:not(.fresh) #teamBar:not([hidden]) + .bench { margin-top:16px; }
 #teamBox input[type=checkbox] { accent-color:var(--ink); width:16px; height:16px; flex:none; margin:0; }
 .tintro { font-size:13px; color:var(--ink-2); }
 .tunresolved { display:flex; gap:6px; font-size:13px; align-items:center; margin:12px 0; color:var(--danger); }
-.tpeople { margin:14px 0 18px; }
-.tmember { border-radius:14px; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:center;
-  border:1px solid var(--line); margin:8px 0; padding:8px 12px; }
-.tmember:has([name=joined]:checked) { background:color-mix(in srgb,var(--c) 8%,var(--paper)); border-color:color-mix(in srgb,var(--c) 45%,var(--line)); }
-.tmember label, .tm-flags, .tm-scope { display:flex; gap:6px; align-items:center; cursor:pointer; }
-.tm-flags, .tm-scope { gap:14px; flex-wrap:wrap; font-size:13px; }
-.tm-flags label:has(:disabled) { opacity:.48; cursor:default; }
-#teamBox .tm-detail textarea { display:block; min-height:39px; margin:0; }
+.tsetup { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+#teamBox .tsetup h3 { margin:10px 0 0; font-size:15px; }
+#teamBox .tsetup h3:first-child { margin-top:0; }
+.tpeople, .tmanagers, .tm-scope { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.tsetup :is(label:not(.tfields label),button) { display:flex; align-items:center; gap:6px; cursor:pointer; min-height:36px; }
+.tm-person, .tmanagers > * { border-radius:12px; padding:4px 10px; border:1px solid var(--line); max-width:100%; }
+.tm-person:has(:checked), .tmanagers label:has(:checked), #teamBox .tmanagers [aria-pressed=true] {
+  background:color-mix(in srgb,var(--c,var(--ink)) 9%,var(--paper)); border-color:color-mix(in srgb,var(--c,var(--ink)) 55%,var(--line)); }
+.tm-person:hover, .tmanagers label:hover { background:var(--hover); }
+.tmember { display:grid; grid-template-columns:minmax(80px,1fr) minmax(0,3fr) auto; align-items:center; gap:8px; }
+.tmember label { font-size:13px; }
+.tmember label:has(:disabled) { opacity:.48; cursor:default; }
+.tmember label:has(:checked) { color:var(--danger); }
+#teamBox .tmember textarea { display:block; min-height:38px; margin:0; }
+.tadvanced { border-top:1px solid var(--line); margin-top:6px; }
+.tadvanced summary { padding:12px 0 2px; cursor:pointer; font-weight:600; }
+.tadvanced small { color:var(--ink-2); margin-left:12px; font-weight:400; }
+.tm-detail { padding:4px 0; border-bottom:1px solid var(--line); }
+.tm-manager { margin:4px 0 4px 22px; }
+.tm-scope { font-size:13px; color:var(--ink-2); }
+.tm-scope:not(:has(label:not([hidden]))) { display:none; }
 .tstats { display:flex; justify-content:space-around; margin:14px 0; padding:12px 0; border-block:1px solid var(--line); }
 .tstats button { flex:1; display:grid; justify-items:center; color:var(--ink-2); font-size:12px; border-radius:10px; }
 .tstats button:disabled { opacity:.6; cursor:default; }
 .tstats button:enabled:hover, .tentry:focus { background:var(--hover); }
 .tentry:focus { border-radius:8px; outline:none; }
 .tstats b { color:var(--ink); font-size:19px; }
-.tm-detail { grid-column:1 / -1; padding-bottom:4px; }
-.tm-manager { margin-top:6px; }
-.tm-scope { margin:8px 0 2px; }
 .tfields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:10px 0; }
 .tfields label { display:grid; gap:4px; font-size:13px; color:var(--ink-2); min-width:0; }
 .tcard { display:block; width:100%; padding:14px 18px; text-align:left; border:1px solid var(--line); background:var(--paper);
@@ -109,11 +119,14 @@ body:not(.fresh) #teamBar:not([hidden]) + .bench { margin-top:16px; }
   .tcaption { gap:6px; font-size:12px; }
 }
 @media (max-width:520px) {
-  .tfields, .tmember { grid-template-columns:minmax(0,1fr); }
+  .tfields { grid-template-columns:minmax(0,1fr); }
   .tentry { gap:8px; }
   .tjobs li { flex-wrap:wrap; }
   .tjobs b { max-width:75%; }
   .tjobs span { order:1; width:100%; }
   .tcaption small { margin-left:0; }
-  .tm-flags { justify-content:space-between; gap:6px; }
+  .tmember { grid-template-columns:minmax(0,1fr) auto; gap:0 6px; }
+  .tmember :is(textarea,.tintro) { grid-row:2; grid-column:1/-1; }
+  .tsetup :is(label:not(.tfields label),button) { min-height:44px; }
+  .tadvanced summary { min-height:44px; }
 }

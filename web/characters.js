@@ -57,7 +57,7 @@ function character(face, state = "ok") {
 const portrait = (a, state) => character(faceOf(a), state);
 
 /* a hop when pointed at or picked */
-const calm = () => matchMedia("(prefers-reduced-motion:reduce)").matches;
+const calm = () => document.documentElement.classList.contains("reduce-motion") || matchMedia("(prefers-reduced-motion:reduce)").matches;
 function cheer(svg) {
   const g = svg && !svg.matches(".is-sleep,.is-missing") && svg.querySelector(".jump");
   if (!g || calm() || g.getAnimations().length) return;

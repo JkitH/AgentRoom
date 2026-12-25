@@ -16,7 +16,7 @@ The DMG includes Python and Git. You can use **Separate copies** on this Mac wit
 
 1. Open [AgentRoom-universal.dmg](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg), drag AgentRoom to **Applications** and eject the disk image.
 2. Install the agent CLIs on the Mac that holds the project. Start with one for a chat or two for **Separate copies**. Open AgentRoom from Applications.
-3. In the welcome window, sign in to an agent and choose a folder. If you skip setup, use **Add folder → This Mac** in the sidebar. You can return to **Settings → Replay setup** at any time.
+3. AgentRoom checks your agents automatically. When one is ready, choose a local or remote folder to open the chat. Expand the agent list for installation and sign-in options. If you skip setup, use **Add folder → This Mac** in the sidebar. Use **Settings → Replay setup** to try a guided first message.
 4. Select an agent above the message box and ask “Run `pwd` and show me the result.” Check that the reply names the folder you selected.
 
 **App and browser.** Launch the installed app to start the service. You can also open [AgentRoom in Safari or Chrome](http://127.0.0.1:8790/) on the same Mac. If port 8790 is busy, check `~/Library/Application Support/AgentRoom/port` for the port in use. Closing the window leaves the service running. **⌘Q** stops it and any active work.
@@ -36,7 +36,7 @@ To build a universal DMG on a development Mac, run `./mac/build.sh --dmg` at the
 
 ## Choose how to work
 
-Use the **One agent** menu above the message box. Each project has one active request at a time. Multiple agents can work on that request together.
+Choose **Collaborate** above the empty message box to see all modes. **One agent** remains the default. When you start typing, the button shows your current mode. Each project has one active request at a time. Multiple agents can work on that request together.
 
 | Mode | What happens |
 | --- | --- |
@@ -45,7 +45,9 @@ Use the **One agent** menu above the message box. Each project has one active re
 | **Teamwork** | Choose 2 to 8 built-in agents that support read-only work. Assign jobs yourself or authorize one or more PMs to negotiate a plan. Open **Meeting log** in the same chat to review it. |
 | **Separate copies** | Give two to four built-in agents the same task. Each starts from what is in your folder now and edits its own copy. Compare them and pick one. |
 
-You can paste screenshots, attach files, type `/` to use installed skills, or open **Preview** beside the chat.
+Open **+** to attach files or manage skills. You can also drag in files, paste screenshots, or type `/` to use installed skills. For eligible tasks, **+ → On quota limit** appears after you type or attach a file. If you select a backup, click its name below the message box to change it.
+
+**Preview** stays available in the top bar. **New chat** appears after the first message. Open **Settings → Theme & language** to choose a light or dark theme or follow the system.
 
 ### Give several agents a job in one message
 
@@ -53,21 +55,21 @@ Write `@` and a name before each job. Type `@` to choose from the menu.
 
 > Checkout keeps failing on phones. @hermes collect the reports @antigravity design a simpler flow @claude update the code
 
-Mentions keep your chosen mode. Confirm a one-off assignment to send it, or cancel to keep your draft. The preview lists each agent’s job and lets you choose **Read only** or **Can edit** for each built-in agent. In the group modes, everyone starts as **Read only**. The text before the first name goes to everyone.
+When each name has its own job, **In order** shows who goes first. Select **Review steps** or press Enter to check the jobs. Each step starts as **Read only**, even in single-agent mode. Choose **Can edit** only for steps that may change the original files. Select **Assign steps** to send or **Back to draft** to edit. Text before the first name goes to everyone. Your next message keeps your chosen mode.
 
 Agents work in order. Each step starts only after the previous one succeeds and passes along its result. Your approval settings still apply. If a name doesn’t match an agent, pick one or keep it as text before sending. To send the same question to everyone, put all the names first, such as `@claude @antigravity review this plan`.
 
 ### Change a task in progress
 
-When built-in agents work alone or in sequence, you can change the task as it runs or while it’s paused.
+While a built-in agent works, type to add instructions. Open **⋯** beside the step counter to switch agents, add a step, queue a message, choose a backup or view the plan. Stop and resume controls stay on the task bar.
 
 - **Switch agent** works even with an empty message box. Switch just this step or include the same agent’s later steps. To change a future step without interrupting the current one, click the step counter and choose **Reassign**.
-- Send instructions to the current agent for **This step only** or **This and later steps**. For a separate job, choose **+ Add step**, pick an agent and permissions, then choose **Insert next** or **Add to end**.
+- Send instructions to the current agent for **This step only** or **This and later steps**. For a separate job, choose **New step**, pick an agent and permissions, then choose **Insert next** or **Add to end**.
 - **On quota limit** defaults to **Wait for me**. Before sending or mid-task, choose a backup under **Switch automatically** for this task only. Only an explicit quota error from a local CLI triggers a switch. The backup takes over that agent’s unfinished steps with their original permissions. If it can’t take over, the task waits for you.
 
 ### Assign work and review meetings
 
-Select **Teamwork**. Check **PM** to authorize a manager, **Do work** to let them contribute, or both. Roles default to this task. Edit access always expires with the task, even if you remember roles. Edits affect the original project. Review each permission request the CLI sends.
+Select **Teamwork**, pick members and choose who assigns the work. Select **I will** or choose one or more PMs. Under **Advanced settings**, clear **Works on tasks** for a PM who only manages. Roles default to this task. **Can edit** allows changes to the original files for this task only, even if you remember roles. Review each permission request the CLI sends.
 
 - Without a PM, only agents with assignments work. Leave every job blank to send the goal to all workers. Members can ask questions and suggest changes. Only PMs can propose assignments.
 - PMs preserve your assignments. They may volunteer or assign authorized workers. Multiple PMs propose and vote in parallel. Conflicting assignments become alternative plans. By default you review the first plan and resolve deadlocks. Jobs run in sequence.
@@ -83,7 +85,9 @@ Legacy API clients must explicitly set `allow_handoff: true` on each single-agen
 
 The DMG uses its own Git for local reviews. For source installations or SSH projects, the project Mac needs Git 2.38 or later. Every version starts from the current content of the folder, including uncommitted changes. Each agent asks before it starts. Choosing **Yes, start editing** covers that run, with no further prompts for individual edits.
 
-- Choose **Use this version** to put a change in your folder or **Don’t use it, keep a backup** to set it aside. The card includes a recovery command.
+- Each card shows a reply or file summary, file count and verification status. **Preview** shows the edited text sections. Expand **View code changes** or **View activity** for details.
+- A test status requires a recorded result from a recognized Codex test command in that run. **Not verified** means no such result is available. A successful exit does not establish test coverage.
+- Choose **Use this version** to put a change in your folder or **Keep backup only** to set it aside. The card includes a recovery command.
 - When you select **Use this version**, AgentRoom checks for uncommitted changes, including new files created while you waited. If it finds any, it applies the edits without staging or committing anything. If both changed the same lines, the folder stays as it was.
 - If a merge conflicts, ask an agent to prepare a fix in a fresh worktree. Approve the new run and review the result before merging.
 - If the folder has no commits, choose **Save and start**, or let only Claude or Codex edit while the others read. **A single editor changes your original files immediately.**
@@ -92,7 +96,7 @@ The DMG uses its own Git for local reviews. For source installations or SSH proj
 
 Each folder starts with **Always ask**. The current setting is shown beside the send button. In a single-agent chat, a card appears when the CLI asks for permission. Its own rules may already allow an operation. Review the command or proposed changes, then choose **Allow once** or **Deny**. Where offered, **Allow this run** expires when that run ends. Handoffs and reviews start with fresh permissions.
 
-For a trusted local folder, click **Always ask** beside the send button, or open **Settings → Ask you first?**, then choose **Auto** or **Always allow** and confirm. It applies from the next message, and the chat records what was done. With **Auto**, less common actions such as extra permissions and Claude MCP tools still ask. **Always allow** lets every request go ahead. Both still ask before agents make separate copies, and Teamwork continues to show each permission request. Folders on another computer can’t use this setting.
+For a trusted local folder, click **Always ask** beside the send button, or open **Settings → Chat & permissions → Ask you first?**, then choose **Auto** or **Always allow** and confirm. It applies from the next message, and the chat records what was done. With **Auto**, less common actions such as extra permissions and Claude MCP tools still ask. **Always allow** lets every request go ahead. Both still ask before agents make separate copies, and Teamwork continues to show each permission request. Folders on another computer can’t use this setting.
 
 **Commands can modify or delete files outside the project.** The setting survives restarts. Switch back to **Always ask** at any time. Stop the current run if necessary. A decision already delivered cannot be recalled.
 
@@ -108,7 +112,7 @@ A request must offer both **Allow once** and **Allow for this run** to qualify. 
 | [Antigravity](docs/D4-acceptance.zh-TW.md) | Install Google’s `agy` CLI even if you have the desktop app. Select a Gemini model. Single-agent turns use `agy acp --stdio` in default mode. Tested with 1.5.31. | Recognized `run_command`, `write_file` and `edit_file` requests. |
 | [Hermes](docs/D3-acceptance.zh-TW.md) | Native and Docker TUI gateways use each instance’s rules. Check the profile and working directory. Next to other agents, Hermes 1.0 and later can read, search and edit files but not run commands, and AgentRoom refuses edits outside its copy. The legacy local CLI skips per-command approvals. | Gateway commands that support approval for the run. |
 
-Give Hermes instances nicknames in **Settings → Hermes profiles**. Mount the project directory in an existing Docker container. Change the model in Hermes, then click **Check agents again**. Unlinking an instance preserves its files and conversations.
+Give Hermes instances nicknames in **Settings → Agents → Hermes profiles**. Mount the project directory in an existing Docker container. Change the model in Hermes, then click **Check agents again**. Unlinking an instance preserves its files and conversations.
 
 [Agent controls screenshot](docs/images/sidebar-hover.png) · [Settings screenshot](docs/images/settings-agents.png) · [Approval notices](docs/D5-acceptance.zh-TW.md) · [Group approvals](docs/D6-acceptance.zh-TW.md) · [Project policies](docs/D7-acceptance.zh-TW.md)
 
@@ -130,7 +134,7 @@ SSH lets the app work on remote files. The web interface still listens on the lo
 
 Custom agents run individually on this Mac. **They can execute commands or edit files without approval cards.** A temporary test folder changes the working directory and leaves the CLI’s file permissions unchanged.
 
-1. Open **Settings → Custom agents → Add agent**. Enter a name, set **Command** to `python3` and click **Check**.
+1. Open **Settings → Agents → Custom agents → Add agent**. Enter a name, set **Command** to `python3` and click **Check**.
 2. Add two arguments in separate fields, `-u` and the absolute path to one of the examples below. Keep the path in one field, even if it contains spaces. Select the matching output format.
 3. Open **Test run**, enter a message and choose a temporary folder. Check the command and folder, then run the example. You should see the working directory and the first chunk, followed two seconds later by the second chunk and your message. Click **Save** and select the new agent in a local project.
 
