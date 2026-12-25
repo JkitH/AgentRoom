@@ -90,6 +90,161 @@ class ApprovalBrowser(ProjectService):
             expect(page.locator(".review")).to_have_count(1)
             browser.close()
 
+    def test_snapshot_preview_isolated_and_test_count_matches_this_version(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        base = f"projects/{pid}/"
+        self.api(base + "repository", {})
+        self.api(f"agents/refresh?pid={pid}", {})
+        agents = ["claude", "codex"]
+        sent = self.api(base + "send", {"mode": "worktree", "agents": agents,
+                                       "text": "WORKTREE_TEST REVIEW_PAGE REVIEW_EVIDENCE"})
+        self.allow_writers(pid, agents)
+        self.wait_done(pid)
+        rid = sent["message"]["worktrees"]["codex"]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            attempts = []
+            page.route("https://example.invalid/**", lambda r: (attempts.append(r.request.url), r.abort()))
+            page.goto(self.url + "/?lang=zh-TW")
+            card = page.locator(f'.review[data-review="{rid}"]')
+            expect(card.locator(".review-check")).to_have_text("9 項測試通過", timeout=30_000)
+            expect(card.locator(".review-summary li")).to_have_text(["修正結帳時的重複扣款", "新增付款確認提示"])
+            full = card.locator('[data-part="reply"]')
+            expect(full.locator(".body")).to_be_hidden()
+            full.locator("summary").click()
+            expect(full.locator(".body")).to_contain_text("99 項測試通過")
+            expect(full.locator(".body")).to_contain_text("新增退款頁面")
+            full.locator("summary").click()
+            card.locator('[data-decision="preview"]').click()
+            frame = card.frame_locator(".snapshot-frame")
+            expect(frame.locator("h1")).to_have_text("Review only", timeout=30_000)
+            expect(frame.locator("h1")).to_have_css("color", "rgb(10, 20, 30)")
+            expect(frame.locator("a[href], script, meta[http-equiv=refresh]")).to_have_count(0)
+            expect(card.locator("iframe")).to_have_attribute("sandbox", "")
+            snippet = card.locator('[data-part="snippet"]')
+            snippet.locator("summary").click()
+            expect(snippet.locator("pre")).to_contain_text("<h1>Review only</h1>")
+            self.assertFalse((self.project / "page.html").exists())
+            card.locator("[data-preview-file]").select_option(label="note.md")
+            expect(frame.locator("h3")).to_have_text("Summary", timeout=30_000)
+            page.evaluate("I18N.set('en')")
+            expect(card.locator(".review-check")).to_have_text("9 tests passed")
+            expect(card.locator(".review-summary b")).to_have_text("Reported changes")
+            expect(card.locator(".review-summary li").last).to_have_text("新增付款確認提示")
+            self.assertEqual(attempts, [])
+            browser.close()
+
+    def test_review_after_a_late_edit_keeps_old_results_only_in_the_log(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        self.api(f"projects/{pid}/repository", {})
+        self.api(f"agents/refresh?pid={pid}", {})
+        agents = ["claude", "codex"]
+        sent = self.api(f"projects/{pid}/send", {"mode":"worktree", "agents":agents,
+                        "text":"WORKTREE_TEST REVIEW_PAGE REVIEW_EVIDENCE EDIT_AFTER_TEST"})
+        self.allow_writers(pid, agents)
+        self.wait_done(pid)
+        rid = sent["message"]["worktrees"]["codex"]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page()
+            page.goto(self.url + "/?lang=zh-TW")
+            card = page.locator(f'.review[data-review="{rid}"]')
+            expect(card.locator(".review-check")).to_have_text("改檔後尚未驗證", timeout=30_000)
+            card.locator('[data-part="log"] summary').click()
+            expect(card.locator('[data-part="log"]')).to_contain_text("改檔前")
+            expect(card.locator('[data-part="log"]')).to_contain_text("9 項測試通過")
+            page.evaluate("I18N.set('en')")
+            expect(card.locator(".review-check")).to_have_text("Not verified since the last edit")
+            browser.close()
+
+    def test_review_preview_and_evidence_follow_the_approved_version(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        base = f"projects/{pid}/"
+        self.api(base + "repository", {})
+        self.api(f"agents/refresh?pid={pid}", {})
+        agents = ["claude", "codex"]
+        sent = self.api(base + "send", {"mode": "worktree", "agents": agents, "text": "WORKTREE_TEST REVIEW_EVIDENCE"})
+        self.allow_writers(pid, agents)
+        self.wait_done(pid)
+        ids = sent["message"]["worktrees"]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            reads, errors = [], []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("request", lambda r: reads.append(r.url) if "/reviews/" in r.url and "path=" in r.url else None)
+            page.goto(self.url + "/?lang=zh-TW")
+            a, b = [page.locator(f'.review[data-review="{ids[k]}"]') for k in agents]
+            expect(b.locator('[data-decision="merge"]')).to_be_enabled(timeout=30_000)
+            expect(a.locator(".review-check")).to_have_text("尚未驗證")
+            expect(b.locator(".review-check")).to_have_text("測試指令成功")
+            expect(b.locator(".review-files")).to_be_hidden()
+            self.assertEqual(reads, [])
+            expect(b.locator(".review-summary li")).to_have_text("已新增 codex.txt")
+            examples = page.evaluate(r"""id => {
+                const m = msgs.find(m => m.review?.id === id);
+                function summary(reply, commit=m.review.commit, extra={}) {
+                    const el = document.createElement("div");
+                    el.innerHTML = reviewHTML(id, m.agent, {...m, ...extra, review:{...m.review, commit}}, "", reply);
+                    if (el.querySelector(".review-summary img")) throw Error("Unescaped summary");
+                    return [...el.querySelectorAll(".review-summary li")].map(x => x.textContent.trim());
+                }
+                return [
+                    summary("## Changes\n- Fixed duplicate billing.\n- Updated cart.\n- Added help.\n- Created files."),
+                    summary("```js\nAdded fake\n```\n- [ ] Fixed item. Updated help\n- ✅ All 99 tests pass\n## Next steps\n- Added tracking"),
+                    summary("已修改訂單\n- 新增說明", "older"),
+                    summary("Updated an old version.", undefined, {stopped:true}),
+                    summary("修复登录问题。新增安全提示。"),
+                    summary("## 已完成\n- 已調整首頁文字。\n## 尚未執行\n### 付款\n- 新增退款按鈕"),
+                    summary("## 待處理\n- 修正付款流程\n## 已完成\n- 新增登入說明\n- 新增退款功能（未實作）"),
+                    summary("## Not implemented\n- Added payments\n## Changes\n- Fixed sign-in."),
+                    summary("Added <img src=x onerror=alert(1)>")
+                ];
+            }""", ids["codex"])
+            self.assertEqual(examples, [
+                ["Fixed duplicate billing", "Updated cart", "Added help"],
+                ["已新增 codex.txt"], ["已新增 codex.txt"], ["已新增 codex.txt"],
+                ["修复登录问题", "新增安全提示"], ["已調整首頁文字"], ["新增登入說明"],
+                ["Fixed sign-in"], ["Added <img src=x onerror=alert(1)>"]])
+            # Neither the reply nor a stale, incomplete or failing command can establish success.
+            states = page.evaluate("""id => {
+                const m = msgs.find(m => m.review?.id === id);
+                const result = (commit, test_runs) => {
+                    const html = reviewHTML(id, m.agent, {...m, review: {...m.review, commit}, test_runs},
+                        "", "12 tests passed");
+                    const el = document.createElement("div");
+                    el.innerHTML = html;
+                    return el.querySelector(".review-check").textContent;
+                };
+                return [result("older", m.test_runs), result(m.review.commit, [{runner: "pytest"}]),
+                    result(m.review.commit, [...m.test_runs, {runner: "pytest", exit_code: 1}])];
+            }""", ids["codex"])
+            self.assertEqual(states, ["尚未驗證", "尚未驗證", "測試指令失敗"])
+            b.locator('[data-decision="preview"]').click()
+            expect(b.locator(".review-preview pre")).to_have_text("codex")
+            expect(b.locator(".review-patch")).to_be_hidden()
+            self.assertFalse((self.project / "codex.txt").exists())
+            b.locator('[data-part="diff"] summary').click()
+            expect(b.locator(".review-patch")).to_contain_text("+codex")
+            b.locator('[data-part="log"] summary').click()
+            page.evaluate("render()")
+            expect(b.locator('[data-part="log"] code').first).to_contain_text("python3 -m pytest · exit 0")
+            self.assertEqual(len(reads), 1)
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            b.locator('[data-decision="merge"]').click()
+            expect(b.locator("header")).to_contain_text("已採用", timeout=20_000)
+            self.assertEqual((self.project / "codex.txt").read_text(), "codex")
+            a.locator('[data-decision="discard"]').click()
+            a.locator('[data-part="backup"] summary').click()
+            expect(a.locator('[data-part="backup"] code')).to_contain_text("git branch")
+            self.assertFalse((self.project / "claude.txt").exists())
+            page.reload()
+            expect(a.locator("header")).to_contain_text("沒有採用", timeout=30_000)
+            expect(b.locator(".review-check")).to_have_text("測試指令成功")
+            self.assertEqual(errors, [])
+            browser.close()
+
     def test_antigravity_command_on_mobile_after_reload(self):
         pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
         (self.project / "d4-mode").write_text("deny")
