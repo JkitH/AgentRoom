@@ -55,7 +55,7 @@ Write `@` and a name before each job. Type `@` to choose from the menu.
 
 > Checkout keeps failing on phones. @hermes collect the reports @antigravity design a simpler flow @claude update the code
 
-When each name has its own job, **In order** shows who goes first. Select **Review steps** or press Enter to check the jobs. On the card, **Review steps** lets you change the assignee or task. **Apply changes** returns you to review. Every step starts as **Read only**. Editing a step resets just that step to **Read only**. Choose **Can edit** only for steps that may change the original files. Select **Assign steps** to send or **Back to draft** to edit. Text before the first name goes to everyone. Your next message keeps your chosen mode.
+When each name has its own job, **In order** shows who goes first. Select **Review steps** or press Enter to check the jobs. Select **Review steps** on the card to change the assignee, task and file access together. Each step starts as **Read only**. Changing the assignee or task resets that step to **Read only**. You can grant access again in the same editor. **Cancel changes** restores the original steps and permissions. **Apply changes** returns to review without sending. Choose **Can edit** only for steps that may change the original files. Select **Assign steps** to send or **Back to draft** to edit. Text before the first name goes to everyone. Your next message keeps your chosen mode.
 
 Agents work in order. Each step starts only after the previous one succeeds and passes along its result. Your approval settings still apply. If a name doesn’t match an agent, pick one or keep it as text before sending. To send the same question to everyone, put all the names first, such as `@claude @antigravity review this plan`.
 
@@ -69,7 +69,7 @@ While a built-in agent works, type to add instructions. Open **⋯** beside the 
 
 ### Assign work and review meetings
 
-Select **Divide work**, pick members and choose who assigns the work. Select **I will** or choose one or more PMs. Under **Advanced settings**, clear **Works on tasks** for a PM who only manages. Roles default to this task. **Can edit** allows changes to the original files for this task only, even if you remember roles. Review each permission request the CLI sends.
+Select **Divide work**, pick members and choose who assigns the work. Select **I will** or choose one or more PMs. Under **Advanced settings**, clear **Works on tasks** for a PM who only manages. For manual assignments or a single PM, open **Discussion limits** to adjust the budget and number of rounds. Multiple PMs show those settings automatically. Roles default to this task. **Can edit** allows changes to the original files for this task only, even if you remember roles. Review each permission request the CLI sends.
 
 - Without a PM, only agents with assignments work. Leave every job blank to send the goal to all workers. Members can ask questions and suggest changes. Only PMs can propose assignments.
 - PMs preserve your assignments. They may volunteer or assign authorized workers. Multiple PMs propose and vote in parallel. Conflicting assignments become alternative plans. By default you review the first plan and resolve deadlocks. Jobs run in sequence.
@@ -85,7 +85,7 @@ Legacy API clients must explicitly set `allow_handoff: true` on each single-agen
 
 The DMG uses its own Git for local reviews. For source installations or SSH projects, the project Mac needs Git 2.38 or later. Every version starts from the current content of the folder, including uncommitted changes. Each agent asks before it starts. Choosing **Yes, start editing** covers that run, with no further prompts for individual edits.
 
-- Each card shows a reply or file summary, file count and verification status. **Preview** shows saved HTML, Markdown, images or text from that version. Static previews disable scripts and external resources. You can still inspect changed sections. Expand **View code changes** or **View activity** for details.
+- Each card shows up to three changes from the agent’s reply, the file count and the verification status. If the reply has no clear results for this version, the card groups changed files instead. Expand **Read full reply** to see the original message. **Preview** shows saved HTML, Markdown, images or text from that version. Static previews disable scripts and external resources. You can still inspect changed sections. Expand **View code changes** or **View activity** for details.
 - A test status requires a recognized test command with an exit code for this version. Counts come from test runner summaries. For multiple commands, open **View activity** to see individual results. **Not verified** means no such result is available. A successful exit does not establish test coverage.
 - Choose **Use this version** to put a change in your folder or **Keep backup only** to set it aside. The card includes a recovery command.
 - When you select **Use this version**, AgentRoom checks for uncommitted changes, including new files created while you waited. If it finds any, it applies the edits without staging or committing anything. If both changed the same lines, the folder stays as it was.

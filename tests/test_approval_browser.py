@@ -109,6 +109,13 @@ class ApprovalBrowser(ProjectService):
             page.goto(self.url + "/?lang=zh-TW")
             card = page.locator(f'.review[data-review="{rid}"]')
             expect(card.locator(".review-check")).to_have_text("9 項測試通過", timeout=30_000)
+            expect(card.locator(".review-summary li")).to_have_text(["修正結帳時的重複扣款", "新增付款確認提示"])
+            full = card.locator('[data-part="reply"]')
+            expect(full.locator(".body")).to_be_hidden()
+            full.locator("summary").click()
+            expect(full.locator(".body")).to_contain_text("99 項測試通過")
+            expect(full.locator(".body")).to_contain_text("新增退款頁面")
+            full.locator("summary").click()
             card.locator('[data-decision="preview"]').click()
             frame = card.frame_locator(".snapshot-frame")
             expect(frame.locator("h1")).to_have_text("Review only", timeout=30_000)
@@ -123,6 +130,8 @@ class ApprovalBrowser(ProjectService):
             expect(frame.locator("h3")).to_have_text("Summary", timeout=30_000)
             page.evaluate("I18N.set('en')")
             expect(card.locator(".review-check")).to_have_text("9 tests passed")
+            expect(card.locator(".review-summary b")).to_have_text("Reported changes")
+            expect(card.locator(".review-summary li").last).to_have_text("新增付款確認提示")
             self.assertEqual(attempts, [])
             browser.close()
 
@@ -149,6 +158,28 @@ class ApprovalBrowser(ProjectService):
             expect(b.locator(".review-check")).to_have_text("測試指令成功")
             expect(b.locator(".review-files")).to_be_hidden()
             self.assertEqual(reads, [])
+            expect(b.locator(".review-summary li")).to_have_text("已新增 codex.txt")
+            examples = page.evaluate(r"""id => {
+                const m = msgs.find(m => m.review?.id === id);
+                function summary(reply, commit=m.review.commit, extra={}) {
+                    const el = document.createElement("div");
+                    el.innerHTML = reviewHTML(id, m.agent, {...m, ...extra, review:{...m.review, commit}}, "", reply);
+                    if (el.querySelector(".review-summary img")) throw Error("Unescaped summary");
+                    return [...el.querySelectorAll(".review-summary li")].map(x => x.textContent.trim());
+                }
+                return [
+                    summary("## Changes\n- Fixed duplicate billing.\n- Updated cart.\n- Added help.\n- Created files."),
+                    summary("```js\nAdded fake\n```\n- [ ] Fixed item. Updated help\n- ✅ All 99 tests pass\n## Next steps\n- Added tracking"),
+                    summary("已修改訂單\n- 新增說明", "older"),
+                    summary("Updated an old version.", undefined, {stopped:true}),
+                    summary("修复登录问题。新增安全提示。"),
+                    summary("Added <img src=x onerror=alert(1)>")
+                ];
+            }""", ids["codex"])
+            self.assertEqual(examples, [
+                ["Fixed duplicate billing", "Updated cart", "Added help"],
+                ["已新增 codex.txt"], ["已新增 codex.txt"], ["已新增 codex.txt"],
+                ["修复登录问题", "新增安全提示"], ["Added <img src=x onerror=alert(1)>"]])
             # Neither the reply nor a stale, incomplete or failing command can establish success.
             states = page.evaluate("""id => {
                 const m = msgs.find(m => m.review?.id === id);

@@ -457,6 +457,51 @@ class AssignBrowser(ProjectService):
                          [("claude", "重新讀取", True), ("gemini", "修正問題\n補上測試", True),
                           ("claude", "驗收", True)])
 
+    def test_card_permissions_are_staged_and_bound_to_edited_job(self):
+        self.page.set_viewport_size({"width": 320, "height": 568})
+        text = "ANALYSIS_TEST 訂單 @Claude 找原因 @Codex 修正 @Claude 確認"
+        self.draft.fill(text)
+        self.review_steps(["read"] * 3)
+        self.access.first.select_option("write")
+        toggle = self.review.locator("#assignAdjust")
+        apply = self.review.locator("#assignConfirm")
+        rights = self.review.locator("#assignRights")
+        access = self.review.locator(".access")
+        job = self.review.locator(".step-task").nth(1)
+        owner = self.review.locator(".step-owner").nth(1)
+        toggle.click()
+        access.first.select_option("read")
+        access.nth(1).select_option("write")
+        expect(rights).to_have_text("第 2 步可直接修改原檔")
+        owner.select_option(label="Antigravity")
+        expect(access.nth(1)).to_have_value("read")
+        access.nth(1).select_option("write")
+        job.fill("重新分析")
+        expect(rights).to_have_text("大家只看不改")
+        access.nth(1).select_option("write")
+        toggle.click()
+        expect(self.draft).to_have_value(text)
+        expect(access.first).to_have_value("write")
+        expect(access.nth(1)).to_have_value("read")
+        toggle.click()
+        access.first.select_option("read")
+        job.fill("修正訂單")
+        access.nth(1).select_option("write")
+        job.fill("處理重複訂單")
+        expect(access.nth(1)).to_have_value("read")
+        access.nth(1).select_option("write")
+        expect(apply).to_be_in_viewport(ratio=1)
+        apply.click()
+        expect(access.nth(1)).to_have_value("write")
+        expect(rights).to_have_text("第 2 步可直接修改原檔")
+        self.assertEqual(self.api(f"projects/{self.pid}/messages")["messages"], [])
+        with self.page.expect_response(f"{self.url}/api/projects/{self.pid}/send") as sent:
+            apply.click()
+        self.assertEqual(sent.value.status, 200)
+        steps = sent.value.request.post_data_json["steps"]
+        self.assertEqual([(s["agent"], s["text"], s["readonly"]) for s in steps],
+                         [("claude", "找原因", True), ("codex", "處理重複訂單", False), ("claude", "確認", True)])
+
     def test_three_modes_keep_member_selection_and_solo_return(self):
         page = self.page
         self.draft.fill("keep my draft")

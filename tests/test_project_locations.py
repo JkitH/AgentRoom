@@ -75,6 +75,12 @@ if sys.argv[1:] == ["app-server"]:
                         '<a href="https://example.invalid/go">Link</a><meta http-equiv="refresh" content="0;url=/redirect">')
                     Path("theme.css").write_text("h1{color:rgb(10, 20, 30)}")
                     Path("note.md").write_text("# Summary")
+                    assert "條列實際完成的改動" in params["input"][0]["text"]
+                    answer = chr(10).join(["## 完成項目", "- **修正**結帳時的重複扣款。", "- 新增付款確認提示。",
+                                           "- 新增付款確認提示。", "- [ ] 改用新金流", "- ✅ 99 項測試通過",
+                                           "## 後續建議", "1. 新增退款頁面"])
+                    emit({"method":"item/completed","params":{"threadId":thread,"item":{
+                        "id":"answer","type":"agentMessage","phase":"final_answer","text":answer}}})
                 if "REVIEW_EVIDENCE" in params["input"][0]["text"]:
                     item = {"id":"test","type":"commandExecution","command":"/bin/zsh -lc 'python3 -m pytest -q'"}
                     emit({"method":"item/started","params":{"threadId":thread,"item":item}})

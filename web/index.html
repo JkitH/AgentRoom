@@ -124,7 +124,10 @@
   </header>
   <section id="assignSteps"></section>
   <footer>
-    <strong id="assignRights" role="status"></strong>
+    <div class="assign-notice">
+      <strong id="assignRights" role="status"></strong>
+      <small id="assignResetHint" hidden>改過的步驟會恢復只看</small>
+    </div>
     <button type="button" id="assignEdit" class="btn">返回編輯</button>
     <button type="button" id="assignConfirm" class="primary">確認分派</button>
   </footer>
@@ -306,6 +309,7 @@
 <script src="characters.js"></script>
 <script src="setup.js"></script>
 <script src="assign.js"></script>
+<script src="review-summary.js"></script>
 <script src="team.js"></script>
 <script src="live-plan.js"></script>
 <script src="live-task.js"></script>

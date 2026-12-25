@@ -51,6 +51,10 @@ body:not(.fresh) #teamBar:not([hidden]) + .bench { margin-top:16px; }
 .tadvanced { border-top:1px solid var(--line); margin-top:6px; }
 .tadvanced summary { padding:12px 0 2px; cursor:pointer; font-weight:600; }
 .tadvanced small { color:var(--ink-2); margin-left:12px; font-weight:400; }
+.tsetup .tlimits-toggle { width:100%; color:var(--ink-2); font-size:14px; min-height:44px; border-top:1px solid var(--line); }
+.tlimits-toggle svg { margin-left:auto; width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.tlimits-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
+.tlimits-toggle:hover { color:var(--ink); }
 .tm-detail { padding:4px 0; border-bottom:1px solid var(--line); }
 .tm-manager { margin:4px 0 4px 22px; }
 .tm-scope { font-size:13px; color:var(--ink-2); }

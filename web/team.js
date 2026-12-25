@@ -106,10 +106,18 @@ const Teams = (() => {
         ${select("review","執行前確認",{first:"首次計畫", always:"每次決議",auto:"共識後執行"},previous.review)}
         ${select("rule","決策方式",{consensus:"共識，否則問我",majority:"過半數，平票問我",lead:"僵局交主 PM",owner:"由我裁決"},previous.rule)}
         ${select("lead","主 PM",{"":"請選擇",...Object.fromEntries(keys.map(k=>[k,aname(k)]))},previous.lead)}
+      </div>
+      <button type="button" class="tlimits-toggle" aria-expanded="false" aria-controls="teamLimits">
+        <span>討論限制</span><small hidden>已自訂</small>${DOWN_SVG}
+      </button>
+      <div id="teamLimits">
+        <div class="tfields">
         ${select("depth","討論方式",{free:"達成目標即停止",rounds:"限制討論輪數",independent:"只提案與表決"},previous.depth)}
-        <label>最多協商輪數<input type="number" name="rounds" min="1" max="8" value="${previous.rounds||3}"></label>
-        <label>討論預算（估算 token）<input type="number" name="budget" min="1000" max="200000" value="${previous.budget||24000}"></label>
-      </div><p class="tintro">預算依每輪送出的文字與回覆估計，不含工具與模型內部用量。達上限後暫停下一輪。</p></details></div>`,
+        <label>最多協商輪數<input type="number" name="rounds" required min="1" max="8" value="${previous.rounds||3}"></label>
+        <label>討論預算（估算 token）<input type="number" name="budget" required min="1000" max="200000" value="${previous.budget||24000}"></label>
+        </div>
+        <p class="tintro">預算依每輪送出的文字與回覆估計，不含工具與模型內部用量。達上限後暫停下一輪。</p>
+      </div></details></div>`,
       (defaults.members ? button("forget","清除授權") : "")+button("save","確認團隊",true));
     refreshForm();
   }
@@ -118,6 +126,18 @@ const Teams = (() => {
   function memberFields(row) {
     const selector = `[data-id="${CSS.escape(row.dataset.id)}"]`;
     return key => body.querySelector(`${selector} [name="${key}"]`);
+  }
+
+  // A solo PM or a manual team can still exchange questions and hit the budget.
+  // Keep these controls available without expanding them for every team.
+  function showLimits(multi) {
+    const toggle = body.querySelector(".tlimits-toggle");
+    toggle.hidden = multi;
+    body.querySelector("#teamLimits").hidden = !multi && toggle.getAttribute("aria-expanded") !== "true";
+    const independent = field("depth").value === "independent";
+    field("rounds").parentElement.hidden = independent;
+    toggle.querySelector("small").hidden = field("depth").value === "free" &&
+      field("rounds").value === "3" && field("budget").value === "24000";
   }
 
   function refreshForm() {
@@ -145,6 +165,9 @@ const Teams = (() => {
       f.parentElement.hidden = managers.includes(f.value) || !other.querySelector("[name=joined]").checked;
     }
     for (const el of body.querySelectorAll("[name=area]")) el.hidden = !multi || field("structure").value !== "areas";
+    field("term").parentElement.firstChild.textContent = managers.length ? "指揮期限" : "沿用成員設定";
+    field("review").parentElement.hidden = !managers.length;
+    showLimits(multi);
     field("structure").parentElement.hidden = !multi;
     field("rule").parentElement.hidden = !managers.length;
     for (const option of field("rule").options) {
@@ -159,7 +182,7 @@ const Teams = (() => {
     field("lead").parentElement.hidden = !multi || (!leadMode && field("rule").value !== "lead");
     for (const option of field("lead").options) option.disabled = !!option.value && !managers.includes(option.value);
     if (!managers.includes(field("lead").value)) field("lead").value = "";
-    body.querySelector(".tadvanced small").textContent = ["term","review"]
+    body.querySelector(".tadvanced summary small").textContent = (managers.length ? ["term","review"] : ["term"])
       .map(k=>I18N.t(field(k).selectedOptions[0].textContent)).join(" · ");
   }
 
@@ -168,8 +191,16 @@ const Teams = (() => {
     const config = {members:{}, raw:$("#input").value.trim()};
     for (const k of ["structure","term","review","rule","lead","depth","rounds","budget"]) {
       const el = field(k);
+      if (k === "rounds" && el.parentElement.hidden && !el.validity.valid) {
+        config.rounds = Number(el.defaultValue);
+        continue;
+      }
       if (!el.checkValidity()) {
         body.querySelector(".tadvanced").open = true;
+        if (el.closest("#teamLimits")?.hidden) {
+          body.querySelector(".tlimits-toggle").setAttribute("aria-expanded", "true");
+          showLimits(false);
+        }
         el.reportValidity();
         return;
       }
@@ -392,6 +423,10 @@ const Teams = (() => {
     }
     else if (b.dataset.filter) show(view,Number(b.dataset.filter));
     else if (b.dataset.journal) show(b.dataset.journal);
+    else if (b.matches(".tlimits-toggle")) {
+      b.setAttribute("aria-expanded", b.getAttribute("aria-expanded") !== "true");
+      showLimits(false);
+    }
     else if (b.dataset.action==="manual") {
       for (const el of body.querySelectorAll("[name=pm]")) el.checked = false;
       refreshForm();

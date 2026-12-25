@@ -744,6 +744,23 @@ function reviewPreview(files, cache) {
   return `<div class="review-preview"><select aria-label="預覽檔案" class="sp-select" data-preview-file>${options}</select>${content}${snippet}</div>`;
 }
 
+function reviewSummary(reply, files, useReport) {
+  const items = useReport && files.length ? reportedChanges(reply) : [];
+  const body = reply ? `<div class="body">${md(reply)}</div>` : "";
+  const full = reply ? `<details data-part="reply"><summary>查看完整回覆</summary>${body}</details>` : "";
+  if (items.length) {
+    return `<div class="review-summary"><b>夥伴回報</b><ul class="no-i18n">${items.map(item => `<li>${esc(item)}</li>`).join("")}</ul></div>` + full;
+  }
+  // For older replies or a different commit, use only changes visible in Git.
+  const groups = {A: [], M: [], D: []};
+  const labels = {A:"已新增", M:"已修改", D:"已刪除"};
+  for (const file of files) (Object.hasOwn(groups, file.status) ? groups[file.status] : groups.M).push(file.path);
+  const rows = Object.entries(groups).filter(([,paths]) => paths.length).map(([status,paths]) =>
+    `<li><span>${labels[status]}</span> <span class="no-i18n">${esc(paths.slice(0,2).join("、"))}${paths.length > 2 ? "…" : ""}</span></li>`);
+  const changes = rows.length ? `<div class="review-summary"><ul>${rows.join("")}</ul></div>` : "";
+  return changes + (!files.length && reply.length <= 140 && reply.split("\n").length <= 3 ? body : full);
+}
+
 function reviewHTML(id, agent, m, said = "", reply = "", meta = "") {
   const cache = reviewCache.get(id);
   const r = cache?.review || m?.review;
@@ -751,14 +768,12 @@ function reviewHTML(id, agent, m, said = "", reply = "", meta = "") {
   const pending = r && ["ready", "conflict"].includes(r.status);
   const disabled = !cache?.review || cache.busy ? "disabled" : "";
   const button = (act, label) => `<button type="button" data-decision="${act}" ${disabled}>${esc(label)}</button>`;
-  const long = reply.length > 140 || reply.split("\n").length > 3;
-  const summary = long ? reply.split("\n").map(plainLine).filter(Boolean).join(" ") : "";
-  const excerpt = summary.length > 140 ? summary.slice(0, 140) + "…" : summary;
-  const paths = files.slice(0, 2).map(f => `<span class="no-i18n">${esc(f.path)}</span>`).join("、");
+  const sameVersion = m?.review?.commit && m.review.commit === r?.commit;
+  const summary = reviewSummary(reply, files, sameVersion && !m.error && !m.stopped && !m.interrupted);
   const log = processInside(said, m?.tools || [], (m?.approvals || []).filter(settled));
   // Only native command results recorded for this version count. A reply, a launch approval
   // or a started tool cannot prove success, nor can a result from a different snapshot.
-  const tests = m?.review?.commit && m.review.commit === r?.commit
+  const tests = sameVersion
     ? (m.test_runs || []).filter(t => Number.isInteger(t.exit_code) && t.runner) : [];
   const failed = tests.some(t => t.exit_code !== 0);
   const count = t => t.exit_code === 0 && Number.isSafeInteger(t.passed) && t.passed > 0 ? `${t.passed} 項測試通過` : "";
@@ -770,8 +785,7 @@ function reviewHTML(id, agent, m, said = "", reply = "", meta = "") {
   const loading = cache?.diff == null;
   return `<section class="review" data-review="${esc(id)}">
     <header class="who"><b>${esc(m ? speaker(m) : aname(agent))} 這一版</b><span>${r ? esc(decisionText[r.status] || r.status) : "正在整理改了什麼…"}</span><span class="meta">${esc(meta)}</span></header>
-    ${long ? `<p class="review-summary no-i18n">${esc(excerpt)}</p><details data-part="reply"><summary>查看完整回覆</summary><div class="body">${md(reply)}</div></details>`
-      : reply ? `<div class="body">${md(reply)}</div>` : `<p class="review-summary">${paths}${files.length > 2 ? "…" : ""}</p>`}
+    ${summary}
     ${r ? `<div class="review-facts"><span>${files.length ? `變更 ${files.length} 個檔案` : "沒有改到檔案"}</span><span class="review-check${failed ? " review-error" : ""}">${status}</span></div>` : ""}
     ${r?.conflicts?.length ? `<p class="review-error">撞到的檔案：${r.conflicts.map(esc).join("、")}</p>` : ""}
     ${error ? `<p class="review-error">${esc(error.replaceAll("「用這一版」", "「採用這版」"))}</p>` : ""}
@@ -1517,6 +1531,7 @@ function reviewKey(draft) {
 function reviewPlan() {
   if (!plan || changedRecipient(draftTarget(plan))) return toast(recipientChanged);
   editingSteps = null;
+  $("#assignResetHint").hidden = true;
   $("#assignAdjust").textContent = "調整分工";
   $("#assignEdit").textContent = "返回編輯";
   $("#assignConfirm").textContent = "確認分派";
@@ -1547,11 +1562,25 @@ function reviewPlan() {
 }
 // Keep the card edits separate until they round-trip through the same @ parser
 // as the composer. A newly typed mention must never silently add a recipient.
+function cardJob(row) {
+  return {called: row.querySelector(".step-owner").value, text: row.querySelector(".step-task").value.trim()};
+}
+// Grants in the editor belong to one row and the exact job at the time of consent.
+// Leave the original draft untouched until the user applies the edits.
+function stageAccess(row) {
+  const access = row.querySelector(".access");
+  if (access.value === "write") editingSteps.grants.set(row, JSON.stringify(cardJob(row)));
+  else editingSteps.grants.delete(row);
+}
+function showEditorRights() {
+  const rows = [...$("#assignSteps").querySelectorAll("li")];
+  $("#assignRights").textContent = I18N.t(planRights(rows.map(row => ({access: row.querySelector(".access").value}))));
+}
 function editSteps() {
   if (!reviewing || reviewing !== reviewKey(plan)) return;
   const candidates = mentionItems().map(x => x.insert);
   const names = handleNames(), addresses = Assign.parse(plan.text, names, assign.plain).known;
-  editingSteps = {names: JSON.stringify(names), touched: new Set()};
+  editingSteps = {names: JSON.stringify(names), grants: new Map()};
   $("#assignSteps").querySelectorAll("li").forEach((li, i) => {
     const step = plan.steps[i], job = li.querySelector(".job");
     const called = plan.text.slice(addresses[i].at + 1, addresses[i].end);
@@ -1561,14 +1590,15 @@ function editSteps() {
       `</select><textarea class="step-task" rows="2" aria-label="${esc(I18N.t("工作內容"))} ${i+1}"></textarea>`;
     job.querySelector("textarea").value = step.text;
     const access = li.querySelector(".access");
-    access.disabled = true;
+    stageAccess(li);
     access.removeAttribute("aria-labelledby");
     access.setAttribute("aria-label", I18N.t("檔案權限") + " " + (i+1));
   });
   $("#assignAdjust").textContent = "取消調整";
   $("#assignConfirm").textContent = "完成調整";
   $("#assignConfirm").disabled = false;
-  $("#assignRights").textContent = "改過的步驟會恢復只看";
+  $("#assignResetHint").hidden = false;
+  showEditorRights();
   $("#assignSteps .step-owner")?.focus();
 }
 function saveSteps() {
@@ -1579,7 +1609,7 @@ function saveSteps() {
     return false;
   }
   const rows = [...$("#assignSteps").querySelectorAll("li")];
-  const tasks = rows.map(li => ({called:li.querySelector("select").value, text:li.querySelector("textarea").value.trim()}));
+  const tasks = rows.map(cardJob);
   const raw = [plan.context, ...tasks.map(t => `@${t.called} ${t.text}`)].filter(Boolean).join("\n");
   const next = addressedDraft(raw);
   const invalid = tasks.findIndex((t,i) => !t.text || t.called.toLowerCase() !== next.steps?.[i]?.called.toLowerCase() || t.text !== next.steps?.[i]?.text);
@@ -1589,7 +1619,11 @@ function saveSteps() {
     $("#assignRights").textContent = !field.value.trim() ? "請補上工作內容。" : "分工格式有變，請檢查工作內容或回原文編輯。";
     return false;
   }
-  for (const i of editingSteps.touched) assign.access.delete(plan.steps[i].slot);
+  for (const step of plan.steps) assign.access.delete(step.slot);
+  rows.forEach((row, i) => {
+    if (editingSteps.grants.get(row) === JSON.stringify(tasks[i])) assign.access.set(next.steps[i].slot, "write");
+  });
+  if (next.steps.some((step, i) => (assign.access.get(step.slot) || "read") !== plan.steps[i].access)) draftApproval = null;
   if (tasks.some((t,i) => t.text !== plan.steps[i].text || t.called.toLowerCase() !== plan.steps[i].called.toLowerCase())) $("#input").value = raw;
   reviewing = editingSteps = null;
   autosize();
@@ -1603,16 +1637,16 @@ $("#assignAdjust").onclick = () => {
 $("#assignSteps").oninput = e => {
   if (!editingSteps) return;
   const li = e.target.closest("li");
-  const access = li.querySelector(".access");
-  editingSteps.touched.add(Number(access.dataset.step));
-  access.value = "read";
-  $("#assignRights").textContent = "改過的步驟會恢復只看";
+  if (!e.target.matches(".access")) li.querySelector(".access").value = "read";
+  stageAccess(li);
+  showEditorRights();
   if (e.target.matches(".step-owner")) {
     const owner = handleNames().find(n => n.name.toLowerCase() === e.target.value.toLowerCase());
     if (owner) li.querySelector(".tiny").innerHTML = portrait(draftAgent(owner), "ok");
   }
 };
 $("#assignSteps").onchange = e => {
+  if (editingSteps) return;
   const step = e.target.dataset.step;
   if (step === undefined || !reviewing || reviewing !== reviewKey(plan)) return;
   assign.access.set(plan.steps[step].slot, e.target.value);

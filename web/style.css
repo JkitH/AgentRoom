@@ -337,7 +337,11 @@ summary::-webkit-details-marker { display: none; }
 .review header.who { margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); font-size: 16px; }
 .review header.who .meta { flex: 1 1 0; }
 .review:is(:hover, :focus-within) .meta { opacity: 1; }
-.review-summary:empty { display: none; }
+.review-summary > b { display:block; font-size:13px; font-weight:550; color:var(--ink-2); margin-bottom:4px; }
+.review-summary ul { margin:0; padding:0; list-style:none; display:grid; gap:5px; }
+.review-summary li { position:relative; padding-left:15px; line-height:1.5; }
+.review-summary li::before { content:""; position:absolute; width:5px; height:5px; left:2px; top:.62em; background:var(--ink-2); border-radius:50%; }
+.review-summary li > span:first-child { color:var(--ink-2); font-size:13px; }
 .review .body, .review-summary { font-size: 15px; overflow-wrap: anywhere; }
 .review-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 10px; font-weight: 550; }
 .review-check { color: var(--ink-2); font-size: 13px; }
@@ -644,7 +648,8 @@ details.err-box[open] summary::after { content: "⌃"; }
   font-size:13px; padding:6px; min-height:38px; cursor:pointer; }
 #assignSteps select:has([value=write]:checked) { background:#fff0cc; color:#714607; border-color:#e9bf66; }
 #assignBox footer { border-top:1px solid var(--line); justify-content:flex-end; }
-#assignRights { margin-right:auto; font-size:13px; }
+.assign-notice { display:grid; gap:3px; margin-right:auto; font-size:13px; }
+#assignResetHint { color:var(--ink-2); font-size:12px; }
 #assignEdit, #assignAdjust { background:var(--hover); }
 #assignAdjust { margin-left:auto; font-size:13px; }
 #assignSteps .step-owner, #assignSteps .step-task { width:100%; min-width:0; }
@@ -652,11 +657,10 @@ details.err-box[open] summary::after { content: "⌃"; }
 #assignSteps li:has(.step-owner) { align-items:start; }
 #assignSteps li:has(.step-owner) .job { display:contents; }
 #assignSteps .step-task { grid-column:2/-1; grid-row:2; }
-#assignSteps .access:disabled { opacity:.7; }
 #assignSteps .step-owner { text-align:left; }
 #assignConfirm:disabled { opacity:.5; cursor:default; }
 @media (max-width:520px) {
-  #assignRights { width:100%; }
+  .assign-notice { width:100%; }
   #assignBox :is(select,button) { min-height:44px; }
   #assignSteps, #assignBox :is(header,footer) { padding-inline:12px; }
   #assignSteps li { gap:6px; grid-template-columns:28px minmax(0,1fr) auto; }

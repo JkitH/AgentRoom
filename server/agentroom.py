@@ -1753,6 +1753,9 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
         instruction = ("你是本輪唯一的寫入者，請直接修改這個專案。" if direct else
                        "請在你目前的工作目錄依需求改檔，服務會保存差異供使用者審查。" if worktree
                        else "請在專案資料夾唯讀分析。")
+        if worktree:
+            instruction += ("若有改檔且使用者沒有指定回覆格式，請在最後回覆開頭用一到三個短句條列實際完成的改動，"
+                            "每項用動詞開頭，以使用者看得懂的方式說明效果。測試、限制和後續建議請另外寫。")
         return (f"你是 {name}，{instruction}請獨立作答。\n"
                 + (f"【之前的對話紀錄】\n{history}\n\n" if history else "")
                 + "【本次問題】\n" + user_text)
