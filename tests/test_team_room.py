@@ -402,7 +402,7 @@ class MeetingService(ProjectService):
             claude.locator("[name=job]").fill("SSH_APPROVAL_CHAIN")
             loc("[data-action=save]").click()
             expect(loc("#approvalHint")).to_contain_text("直接改原檔")
-            expect(loc("#modeBtn")).to_have_text("團隊協作")
+            expect(loc("#modeBtn")).to_have_text("分工合作")
             loc("#input").fill("ANALYSIS_TEST")
             loc("#sendBtn").click()
             card = loc(".approval")

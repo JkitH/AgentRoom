@@ -36,13 +36,13 @@ To build a universal DMG on a development Mac, run `./mac/build.sh --dmg` at the
 
 ## Choose how to work
 
-Choose **Collaborate** above the empty message box to see all modes. **One agent** remains the default. When you start typing, the button shows your current mode. Each project has one active request at a time. Multiple agents can work on that request together.
+Start with one agent or open **Collaborate** for three ways to work together. In **Discuss** and **Separate copies**, reopen the mode menu to change participants. Click a character to return to one agent. During an `@` assignment, clicking a character adds a step. Use **Back to one agent** in the menu to keep the message as plain text. Each project has one active request at a time. Multiple agents can work on that request together.
 
 | Mode | What happens |
 | --- | --- |
 | **One agent** | Pick an agent or start with `@nickname`. Mention multiple agents to preview a one-off assignment and confirm before sending. Switch agents on the next message to continue in the same chat. |
-| **Read only** | Ask two to four built-in agents the same question. Replies stream independently. Stop one reply or refresh the page without losing the others. |
-| **Teamwork** | Choose 2 to 8 built-in agents that support read-only work. Assign jobs yourself or authorize one or more PMs to negotiate a plan. Open **Meeting log** in the same chat to review it. |
+| **Discuss** | Ask two to four built-in agents the same question in read-only mode. Replies stream independently. Stop one reply or refresh the page without losing the others. |
+| **Divide work** | Choose 2 to 8 built-in agents that support read-only work. Assign jobs yourself or authorize one or more PMs to negotiate a plan. Open **Meeting log** in the same chat to review it. |
 | **Separate copies** | Give two to four built-in agents the same task. Each starts from what is in your folder now and edits its own copy. Compare them and pick one. |
 
 Open **+** to attach files or manage skills. You can also drag in files, paste screenshots, or type `/` to use installed skills. For eligible tasks, **+ → On quota limit** appears after you type or attach a file. If you select a backup, click its name below the message box to change it.
@@ -55,7 +55,7 @@ Write `@` and a name before each job. Type `@` to choose from the menu.
 
 > Checkout keeps failing on phones. @hermes collect the reports @antigravity design a simpler flow @claude update the code
 
-When each name has its own job, **In order** shows who goes first. Select **Review steps** or press Enter to check the jobs. Each step starts as **Read only**, even in single-agent mode. Choose **Can edit** only for steps that may change the original files. Select **Assign steps** to send or **Back to draft** to edit. Text before the first name goes to everyone. Your next message keeps your chosen mode.
+When each name has its own job, **In order** shows who goes first. Select **Review steps** or press Enter to check the jobs. On the card, **Review steps** lets you change the assignee or task. **Apply changes** returns you to review. Every step starts as **Read only**. Editing a step resets just that step to **Read only**. Choose **Can edit** only for steps that may change the original files. Select **Assign steps** to send or **Back to draft** to edit. Text before the first name goes to everyone. Your next message keeps your chosen mode.
 
 Agents work in order. Each step starts only after the previous one succeeds and passes along its result. Your approval settings still apply. If a name doesn’t match an agent, pick one or keep it as text before sending. To send the same question to everyone, put all the names first, such as `@claude @antigravity review this plan`.
 
@@ -69,7 +69,7 @@ While a built-in agent works, type to add instructions. Open **⋯** beside the 
 
 ### Assign work and review meetings
 
-Select **Teamwork**, pick members and choose who assigns the work. Select **I will** or choose one or more PMs. Under **Advanced settings**, clear **Works on tasks** for a PM who only manages. Roles default to this task. **Can edit** allows changes to the original files for this task only, even if you remember roles. Review each permission request the CLI sends.
+Select **Divide work**, pick members and choose who assigns the work. Select **I will** or choose one or more PMs. Under **Advanced settings**, clear **Works on tasks** for a PM who only manages. Roles default to this task. **Can edit** allows changes to the original files for this task only, even if you remember roles. Review each permission request the CLI sends.
 
 - Without a PM, only agents with assignments work. Leave every job blank to send the goal to all workers. Members can ask questions and suggest changes. Only PMs can propose assignments.
 - PMs preserve your assignments. They may volunteer or assign authorized workers. Multiple PMs propose and vote in parallel. Conflicting assignments become alternative plans. By default you review the first plan and resolve deadlocks. Jobs run in sequence.
@@ -85,8 +85,8 @@ Legacy API clients must explicitly set `allow_handoff: true` on each single-agen
 
 The DMG uses its own Git for local reviews. For source installations or SSH projects, the project Mac needs Git 2.38 or later. Every version starts from the current content of the folder, including uncommitted changes. Each agent asks before it starts. Choosing **Yes, start editing** covers that run, with no further prompts for individual edits.
 
-- Each card shows a reply or file summary, file count and verification status. **Preview** shows the edited text sections. Expand **View code changes** or **View activity** for details.
-- A test status requires a recorded result from a recognized Codex test command in that run. **Not verified** means no such result is available. A successful exit does not establish test coverage.
+- Each card shows a reply or file summary, file count and verification status. **Preview** shows saved HTML, Markdown, images or text from that version. Static previews disable scripts and external resources. You can still inspect changed sections. Expand **View code changes** or **View activity** for details.
+- A test status requires a recognized test command with an exit code for this version. Counts come from test runner summaries. For multiple commands, open **View activity** to see individual results. **Not verified** means no such result is available. A successful exit does not establish test coverage.
 - Choose **Use this version** to put a change in your folder or **Keep backup only** to set it aside. The card includes a recovery command.
 - When you select **Use this version**, AgentRoom checks for uncommitted changes, including new files created while you waited. If it finds any, it applies the edits without staging or committing anything. If both changed the same lines, the folder stays as it was.
 - If a merge conflicts, ask an agent to prepare a fix in a fresh worktree. Approve the new run and review the result before merging.
@@ -96,7 +96,7 @@ The DMG uses its own Git for local reviews. For source installations or SSH proj
 
 Each folder starts with **Always ask**. The current setting is shown beside the send button. In a single-agent chat, a card appears when the CLI asks for permission. Its own rules may already allow an operation. Review the command or proposed changes, then choose **Allow once** or **Deny**. Where offered, **Allow this run** expires when that run ends. Handoffs and reviews start with fresh permissions.
 
-For a trusted local folder, click **Always ask** beside the send button, or open **Settings → Chat & permissions → Ask you first?**, then choose **Auto** or **Always allow** and confirm. It applies from the next message, and the chat records what was done. With **Auto**, less common actions such as extra permissions and Claude MCP tools still ask. **Always allow** lets every request go ahead. Both still ask before agents make separate copies, and Teamwork continues to show each permission request. Folders on another computer can’t use this setting.
+For a trusted local folder, click **Always ask** beside the send button, or open **Settings → Chat & permissions → Ask you first?**, then choose **Auto** or **Always allow** and confirm. It applies from the next message, and the chat records what was done. With **Auto**, less common actions such as extra permissions and Claude MCP tools still ask. **Always allow** lets every request go ahead. Both still ask before agents make separate copies, and **Divide work** continues to show each permission request. Folders on another computer can’t use this setting.
 
 **Commands can modify or delete files outside the project.** The setting survives restarts. Switch back to **Always ask** at any time. Stop the current run if necessary. A decision already delivered cannot be recalled.
 

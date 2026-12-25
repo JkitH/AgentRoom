@@ -119,7 +119,9 @@
 <div id="dropzone">放開就會附上</div>
 <div id="lightbox" hidden><img alt=""></div>
 <dialog id="assignBox" aria-labelledby="assignTitle">
-  <header><h2 id="assignTitle">本次接力</h2><span id="assignCount"></span></header>
+  <header><h2 id="assignTitle">本次接力</h2><span id="assignCount"></span>
+    <button type="button" id="assignAdjust" class="btn" aria-controls="assignSteps">調整分工</button>
+  </header>
   <section id="assignSteps"></section>
   <footer>
     <strong id="assignRights" role="status"></strong>
@@ -144,7 +146,7 @@
   <button type="button" id="taskQueueDraft">排到最後</button>
   <button type="button" id="taskQuota" aria-haspopup="dialog"></button>
 </div>
-<div id="modeMenu" class="menu" role="menu" aria-label="怎麼回答" hidden></div>
+<div id="modeMenu" tabindex="-1" class="menu" role="menu" aria-label="怎麼回答" hidden></div>
 <div id="askMenu" class="menu" role="menu" aria-label="要不要先問你" hidden></div>
 <div id="composerMenu" class="menu" role="menu" aria-label="更多選項" hidden>
   <button type="button" role="menuitem" id="attachBtn" title="附加檔案，也可以直接貼上或拖進視窗"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5 12.6 19.4a5 5 0 0 1-7.1-7.1l8.3-8.3a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg><span>附加檔案</span></button>

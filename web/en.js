@@ -3,6 +3,23 @@
 // Keep source keys in the same Traditional Chinese used by HTML and JS.
 const englishUI = (() => {
   const labels = {
+    "檔案權限": "File access",
+    "工作內容": "Task",
+    "負責人": "Assignee",
+    "一起討論": "Discuss",
+    "分工合作": "Divide work",
+    "自己指派，或請夥伴討論分工。": "Assign the work yourself or let the team plan it.",
+    "回到一位回答": "Back to one agent",
+    "選擇成員": "Choose participants",
+    "改用團隊設定": "Open team setup",
+    "調整這次的接力分工。": "Edit the steps for this message.",
+    "取消調整": "Cancel changes",
+    "完成調整": "Apply changes",
+    "改過的步驟會恢復只看": "Edited steps reset to read only",
+    "請補上工作內容。": "Enter a task for this step.",
+    "分工格式有變，請檢查工作內容或回原文編輯。": "Check the tasks and @names, or cancel and edit the draft.",
+    "靜態預覽，不執行程式或載入外部資源。": "Static preview. Scripts and external resources are off.",
+
     "請先輸入要排隊的訊息": "Enter a message to queue first",
     "更多任務操作": "More task actions",
     "查看完整分工": "View all steps",
@@ -1080,6 +1097,7 @@ const englishUI = (() => {
   const Machine = name => machine(name).replace(/^t/, machines[name] ? "T" : "t");  // at the start of a sentence
   const rules = [
     [/^第 ([\d、]+) 步$/, (_, n) => (n.includes("、") ? "Steps " : "Step ") + names(n)],
+    [/^(\d+) 項測試通過$/, (_, n) => n + (n === "1" ? " test passed" : " tests passed")],
     [/^共 (\d+) 步$/, "$1 steps"],
     [/^第 ([\d、]+) 步可直接修改原檔$/, (_, n) => "Original files can be edited in " + (n.includes("、") ? "steps " : "step ") + names(n)],
     [/^((?!第 ).+) 可以改檔案$/, "$1 can edit files"],

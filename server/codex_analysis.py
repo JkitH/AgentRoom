@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 
+from review_evidence import passed_count, test_runner
+
 
 def emit(kind, **fields):
     print(json.dumps({"type": kind, **fields}), flush=True)
@@ -70,7 +72,8 @@ def analyze(proc, prompt, model, effort, write):
             emit("item.started", item={"type": "command_execution", "command": params["item"].get("command", "")})
         elif write and method == "item/completed" and params["item"]["type"] == "commandExecution":
             item = params["item"]
-            emit("item.completed", item={"type": "command_execution", "command": item.get("command", ""),
+            count = passed_count(test_runner(item.get("command")), item.get("aggregatedOutput"))
+            emit("item.completed", item={"type": "command_execution", "command": item.get("command", ""), "passed": count,
                                          "status": item.get("status"), "exit_code": item.get("exitCode")})
         elif method == "item/completed" and params["item"]["type"] == "agentMessage":
             item = params["item"]

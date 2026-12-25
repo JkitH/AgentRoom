@@ -694,7 +694,39 @@ function changedLines(diff) {
   return lines.slice(start + 1).filter((l) => !l.startsWith("\\ ")).map((l) => (l.startsWith("@@") ? "⋯" : l));
 }
 
-// Show only the resulting text of changed hunks. Never run code or open the live folder as a version preview.
+// Parse into an inert template. Only local assets from the exact same snapshot
+// may enter a scriptless frame. No navigation, forms, live files or network.
+function snapshotContent(snapshot) {
+  const {kind, data, assets = {}} = snapshot;
+  if (kind === "image") return `<img class="snapshot-image" src="${esc(data)}" alt="預覽成果">`;
+  if (kind === "text") return `<pre tabindex="0" class="no-i18n">${esc(data)}</pre>`;
+  const doc = document.createElement("template");
+  doc.innerHTML = kind === "markdown" ? md(data) : data;
+  const source = node => (node.getAttribute("href") || node.getAttribute("src") || "").replace(/^\.\//, "").split(/[?#]/)[0];
+  for (const node of doc.content.querySelectorAll('link[rel~="stylesheet"]')) {
+    const key = source(node);
+    if (!key.toLowerCase().endsWith(".css") || !Object.hasOwn(assets, key)) continue;
+    const style = document.createElement("style");
+    style.textContent = assets[key].replace(/<\/style/gi, "<\\/style");
+    node.replaceWith(style);
+  }
+  doc.content.querySelectorAll("script,link,meta,base,object,embed,iframe,frame,template,noscript,foreignObject").forEach(n => n.remove());
+  for (const node of doc.content.querySelectorAll("*")) {
+    const key = source(node);
+    for (const attr of [...node.attributes]) {
+      if (/^(on|src|href|xlink:href|action|formaction|ping|target|autofocus|poster|background)/i.test(attr.name))
+        node.removeAttribute(attr.name);
+    }
+    if (node.localName === "img" && Object.hasOwn(assets, key) && assets[key].startsWith("data:image/"))
+      node.setAttribute("src", assets[key]);
+  }
+  const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
+  const page = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}"><style>
+    body{font:16px/1.55 system-ui;overflow-wrap:anywhere;background:white;color:#242132} img{max-width:100%} pre{white-space:pre-wrap}
+    </style><div inert>${doc.innerHTML}</div>`;
+  return `<p>靜態預覽，不執行程式或載入外部資源。</p><iframe class="snapshot-frame" title="預覽成果" sandbox="" referrerpolicy="no-referrer" srcdoc="${esc(page)}"></iframe>`;
+}
+
 function reviewPreview(files, cache) {
   const file = files.find(f => f.path === cache.path);
   if (!file) return "";
@@ -705,8 +737,11 @@ function reviewPreview(files, cache) {
   }
   const content = file.status === "D" ? "<p>這個檔案已刪除。</p>"
     : cache.fileError ? "" : cache.diff == null ? "<p>正在整理改了什麼…</p>"
+    : cache.snapshot ? snapshotContent(cache.snapshot)
     : text ? `<p>修改後的片段</p><pre tabindex="0">${esc(text)}</pre>` : "<p>沒有可預覽的文字。</p>";
-  return `<div class="review-preview"><select aria-label="預覽檔案" class="sp-select" data-preview-file>${options}</select>${content}</div>`;
+  const snippet = cache.snapshot && text && (cache.snapshot.kind !== "text" || text !== cache.snapshot.data.trimEnd())
+    ? `<details data-part="snippet"><summary>修改後的片段</summary><pre class="no-i18n" tabindex="0">${esc(text)}</pre></details>` : "";
+  return `<div class="review-preview"><select aria-label="預覽檔案" class="sp-select" data-preview-file>${options}</select>${content}${snippet}</div>`;
 }
 
 function reviewHTML(id, agent, m, said = "", reply = "", meta = "") {
@@ -726,8 +761,11 @@ function reviewHTML(id, agent, m, said = "", reply = "", meta = "") {
   const tests = m?.review?.commit && m.review.commit === r?.commit
     ? (m.test_runs || []).filter(t => Number.isInteger(t.exit_code) && t.runner) : [];
   const failed = tests.some(t => t.exit_code !== 0);
-  const status = failed ? "測試指令失敗" : tests.length ? "測試指令成功" : "尚未驗證";
-  const evidence = tests.map(t => `<code>${esc(t.runner)} · exit ${esc(t.exit_code)}</code>`).join("");
+  const count = t => t.exit_code === 0 && Number.isSafeInteger(t.passed) && t.passed > 0 ? `${t.passed} 項測試通過` : "";
+  const status = failed ? "測試指令失敗" : tests.length === 1 && count(tests[0]) ? count(tests[0]) :
+    tests.length ? "測試指令成功" : "尚未驗證";
+  const evidence = tests.map(t => `<code>${esc(t.runner)} · exit ${esc(t.exit_code)}</code>` +
+    (count(t) ? ` <span>${count(t)}</span>` : "")).join("");
   const error = cache?.error || cache?.fileError || r?.cleanup_error || (!r && m?.review_error);
   const loading = cache?.diff == null;
   return `<section class="review" data-review="${esc(id)}">
@@ -770,7 +808,7 @@ async function readReviewFile(id, path) {
   if (!cache?.review || cache.busy) return;
   const request = cache.request = Symbol();
   cache.path = path;
-  cache.diff = null;
+  cache.diff = cache.snapshot = null;
   cache.fileError = "";
   render();
   try {
@@ -778,6 +816,7 @@ async function readReviewFile(id, path) {
     if (cache.request !== request) return;
     if (result.commit !== cache.review.commit) throw new Error("這一版剛剛更新過，請再看一次。");
     cache.diff = result.diff;
+    cache.snapshot = result.snapshot;
   } catch (e) {
     if (cache.request !== request) return;
     cache.fileError = e.message;
@@ -805,7 +844,12 @@ $("#msgs").addEventListener("click", async e => {
   if (!cache?.review || cache.busy) return;
   if (action === "preview") {
     cache.preview = !cache.preview;
-    if (cache.preview && !cache.path) return readReviewFile(id, cache.review.files[0].path);
+    if (cache.preview && !cache.path) {
+      const files = cache.review.files, present = files.filter(f => f.status !== "D");
+      const first = present.find(f => /\.html?$/i.test(f.path)) ||
+        present.find(f => /\.(md|markdown|png|jpe?g|gif|webp)$/i.test(f.path)) || present[0] || files[0];
+      return readReviewFile(id, first.path);
+    }
     return render();
   }
   if (btn.hasAttribute("data-file")) {
@@ -849,7 +893,7 @@ function render() {
   for (const m of msgs) {
     if (m.role === "user") {
       if (m.team) {
-        h += `<div class="m user">${filesHTML(m.files)}<div class="bubble">${bubbleText(m.text)}</div><div class="to">團隊協作</div></div>` + Teams.card(m.id);
+        h += `<div class="m user">${filesHTML(m.files)}<div class="bubble">${bubbleText(m.text)}</div><div class="to">分工合作</div></div>` + Teams.card(m.id);
         lastTo = null;
         continue;
       }
@@ -862,7 +906,7 @@ function render() {
       const handover = !m.action && !m.agents && !m.steps && lastTo !== null && lastTo !== to;
       if (!m.action || m.action === "takeover") lastTo = to;
       if (handover) h += `<div class="pass"><span class="tiny">${portrait(speakerId(m))}</span><span>換 <b class="no-i18n">${esc(who)}</b> 接手</span></div>`;
-      const mode = m.agents && (m.worktrees ? "各做一版" : m.direct_writer ? `${anyName(m.direct_writer, aname(m.direct_writer))} 動手改，其他人看` : "大家一起看");
+      const mode = m.agents && (m.worktrees ? "各做一版" : m.direct_writer ? `${anyName(m.direct_writer, aname(m.direct_writer))} 動手改，其他人看` : "一起討論");
       h += `<div class="m user" style="--c:${color(speakerId(m))}">${filesHTML(m.files)}${m.text ? `<div class="bubble">${bubbleText(m.text)}</div>` : ""}` +
         (m.agents ? `<div class="to">${mode}</div>` : "") +
         (m.action ? `<div class="to"><span class="no-i18n">${route}${esc(who)}</span> · <span>${esc(LiveTask.labels[m.action])}</span>${position}</div>` : "") +
@@ -1106,7 +1150,7 @@ function renderSwitch() {
   const mode = $("#modeBtn");
   mode.hidden = !!runs.length || !!LiveTask.lead() || !!Teams.current() || ORDER.length < 2;
   const modeName = groupDraft?.mode || paired;
-  const label = plan ? "本次接力" : modeName === "team" ? "團隊協作" : !modeName ? "一位回答" : modeName === "analysis" ? "大家一起看" : "各做一版";
+  const label = plan ? "本次接力" : modeName === "team" ? "分工合作" : !modeName ? "一位回答" : modeName === "analysis" ? "一起討論" : "各做一版";
   if (mode.dataset.label !== label) { mode.dataset.label = label; mode.innerHTML = label + DOWN_SVG; }
   // On the empty desk the caption invites collaboration. Keep the actual
   // selection in the tooltip and restore it as soon as there is a draft.
@@ -1127,8 +1171,7 @@ function renderSwitch() {
 function pickFromBench(a, button) {
   const run = runOf(a);
   if (run && awaitingApproval(run) && (selected === a || !run.live)) return showApproval(run.run_id);
-  if (Teams.current() || paired === "team") return Teams.edit();
-  if (groupDraft?.address) return toast("請修改訊息開頭的 @點名來更換夥伴。");
+  if (Teams.current()) return Teams.edit();
   const called = plan && !runs.length && mentionItems().find(x => x.agent === a);
   if (called) {  // everyone already has a job in the message: a click adds the next one
     const inp = $("#input"), gap = inp.value && !/\s$/.test(inp.value) ? " " : "";
@@ -1137,6 +1180,8 @@ function pickFromBench(a, button) {
     autosize(); inp.focus();
     return;
   }
+  if (button.getAttribute("aria-disabled") === "true") return openAgentPopover(a, button, true);
+  if (groupDraft && !runs.length && !LiveTask.lead()) return solo(a);
   if (!paired) {
     const again = selected === a;
     pick(a);
@@ -1146,18 +1191,21 @@ function pickFromBench(a, button) {
     else closeAgentPopover();
     return;
   }
-  if (!["analysis", "worktree", "nogit"].includes(paired)) return;
-  if (button.getAttribute("aria-disabled") === "true") return openAgentPopover(a, button, true);
-  draftApproval = null;
-  participants = participants.includes(a) ? participants.filter(k => k !== a) : [...participants.filter(k => participantType(k) !== participantType(a)), a];
-  renderComposer(); $("#input").focus();
 }
 
-/* The mode is explicit. A mention can suggest a one-off assignment. */
+// Explicit @steps retain the click-to-append shortcut. Leaving a collaboration
+// keeps the message literal, so an @address can't override the person just picked.
+function solo(a) {
+  closeModes();
+  assign.access.clear();
+  if (plan || groupDraft?.address || (paired && /[@＠]/.test($("#input").value))) assign.off = true;
+  pick(a);
+  closeSlash();
+}
+
 const MODES = [
-  ["one", "mode-one", "一位回答", "選一位，需要時它可以動手改檔案。"],
-  ["analysis", "pair-toggle", "大家一起看", "選兩到四位各自回答，只看不改。"],
-  ["team", "team-toggle", "團隊協作", "自行指派工作，或授權 PM 協商與分工。"],
+  ["analysis", "pair-toggle", "一起討論", "選兩到四位各自回答，只看不改。"],
+  ["team", "team-toggle", "分工合作", "自己指派，或請夥伴討論分工。"],
   ["worktree", "worktree-toggle", "各做一版", "選兩到四位各改一份，你再挑一份用。"],
 ];
 function closeModes(refocus) {
@@ -1184,27 +1232,39 @@ async function checkGroups() {
 }
 function renderModes() {
   const menu = $("#modeMenu"), now = ["analysis", "team"].includes(paired) ? paired : paired ? "worktree" : "one";
-  const checked = plan ? null : groupDraft?.mode === "analysis" ? "analysis" : now;
+  const checked = plan ? "team" : groupDraft?.mode === "analysis" ? "analysis" : now;
+  const manual = !plan && !groupDraft?.address && ["analysis", "worktree", "nogit"].includes(paired);
   const checking = checkingGroups === cur?.id;
   const needsUpdate = onHost() && !groupRevision && ORDER.some(a => stateOf(a) === "ok");
   const reason = hostUpdating ? "正在更新遠端電腦，好了就能選。" : checking ? "正在檢查遠端夥伴…" : needsUpdate ? "另一台電腦需要更新，請按「重新連線」。"
     : onHost() && !groupRevision ? "無法確認遠端夥伴的狀態，請檢查連線。" : "";
   let html = MODES.map(([k, cls, name, about]) => {
-    const can = k === "one" || k === now || (k === "team" ? Teams.available() : hasGroup(k));
+    const can = k === now || (k === "team" ? !!plan || Teams.available() : hasGroup(k));
     const missing = k === "worktree" ? "現在沒有兩位以上能在這個資料夾各做一版。" : "要有兩位以上準備好的夥伴。";
     return `<button type="button" role="menuitemradio" class="${cls}" data-mode="${k}" aria-checked="${k === checked}"${can ? "" : " disabled"}>${CHK_SVG}<b>${name}</b>` +
-      `<small>${can ? about : reason || missing}</small></button>`;
+      `<small>${plan && k === "team" ? "調整這次的接力分工。" : can ? about : reason || missing}</small></button>`;
   }).join("");
+  if (manual) {
+    const available = eligible(paired === "analysis" ? "analysis" : "worktree");
+    html += `<div class="mode-members" role="group" aria-label="選擇成員"><span>選擇成員</span>` +
+      available.map(a => `<button type="button" role="menuitemcheckbox" data-member="${esc(a)}" aria-checked="${participants.includes(a)}">
+        ${CHK_SVG}<span class="no-i18n">${esc(aname(a))}</span></button>`).join("") + "</div>";
+  }
+  if (plan && Teams.available()) html += '<button type="button" role="menuitem" data-team-settings>改用團隊設定</button>';
+  if (plan || groupDraft) {
+    html += '<button type="button" role="menuitem" class="mode-one">回到一位回答</button>';
+  }
   if (onHost() && (!hasGroup("analysis") || !hasGroup("worktree")) && !checking && !hostUpdating) {
     html += `<button type="button" role="menuitem" data-group-action="${needsUpdate ? "pair" : "check"}"><b>${needsUpdate ? "重新連線" : "再檢查一次"}</b></button>`;
   }
   if (menu._html === html && !menu.hidden) return;
-  const focus = menu.contains(document.activeElement) && document.activeElement.dataset.mode;
+  const active = menu.contains(document.activeElement) && document.activeElement.dataset;
+  const focus = active?.member ? `[data-member="${CSS.escape(active.member)}"]` : `[data-mode="${active?.mode}"]:enabled`;
   menu._html = html;
   menu.innerHTML = html;
   menu.hidden = false;
   floatBy(menu, $("#modeBtn"), true);
-  (menu.querySelector(`[data-mode="${focus}"]:enabled`) || menu.querySelector("[aria-checked=true]") || menu.querySelector("button")).focus({ focusVisible: false });
+  (menu.querySelector(focus) || menu.querySelector("[aria-checked=true]:enabled") || menu.querySelector("button:enabled") || menu).focus({ focusVisible: false });
 }
 function openModes() {
   closeAgentPopover();
@@ -1217,11 +1277,21 @@ $("#modeMenu").onclick = (e) => {
   const action = e.target.closest("[data-group-action]")?.dataset.groupAction;
   if (action === "check") return checkGroups();
   if (action === "pair") return repairHost();
-  const b = e.target.closest("button[data-mode]");
+  if (e.target.closest(".mode-one")) return solo(selected);
+  const member = e.target.closest("[data-member]")?.dataset.member;
+  if (member) {
+    draftApproval = null;
+    participants = participants.includes(member) ? participants.filter(k => k !== member) :
+      [...participants.filter(k => participantType(k) !== participantType(member)), member];
+    renderComposer();
+    return;
+  }
+  const b = e.target.closest("button[data-mode], [data-team-settings]");
   if (!b) return;
   const mode = b.dataset.mode;
   closeModes();
-  if (mode === "team") {
+  if (plan && mode === "team") return reviewPlan();
+  if (mode === "team" || b.hasAttribute("data-team-settings")) {
     paired = "team";
     draftApproval = null;
     participants = initialParticipants("analysis");
@@ -1232,7 +1302,6 @@ $("#modeMenu").onclick = (e) => {
   Teams.resetDraft();
   if (b.getAttribute("aria-checked") === "true" && !plan && !groupDraft?.address) return $("#input").focus();
   assign.access.clear();
-  if (mode === "one" && (plan || groupDraft?.address)) assign.off = true;
   if (mode === "worktree") { paired = false; return selectWorktrees(); }
   draftApproval = null;
   paired = mode === "analysis" ? "analysis" : false;
@@ -1241,8 +1310,9 @@ $("#modeMenu").onclick = (e) => {
 };
 $("#modeMenu").onkeydown = (e) => {
   const items = [...$("#modeMenu").querySelectorAll("button:not(:disabled)")], i = items.indexOf(document.activeElement);
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
+  if (items.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeModes(true); }
+  if (e.key === "Tab") closeModes(true);
 };
 
 /* put a floating card next to the thing it is about, above it when there is room */
@@ -1435,7 +1505,7 @@ $("#approvalHint").onclick = (e) => { if (e.target.closest(".ask")) policyManage
 const askText = {interactive: "會先問你", ssh_interactive: "會先問你", legacy_handoff: "接手前會先問你"};
 const policyAsks = {auto: "一般的事不問你", allow: "都不會先問你"};
 const assignBox = $("#assignBox");
-let reviewing = null;
+let reviewing = null, editingSteps = null;
 function planRights(steps) {
   const writes = steps.flatMap((s, i) => s.access === "write" ? [i + 1] : []);
   return writes.length ? `第 ${writes.join("、")} 步可直接修改原檔` : "大家只看不改";
@@ -1446,6 +1516,10 @@ function reviewKey(draft) {
 }
 function reviewPlan() {
   if (!plan || changedRecipient(draftTarget(plan))) return toast(recipientChanged);
+  editingSteps = null;
+  $("#assignAdjust").textContent = "調整分工";
+  $("#assignEdit").textContent = "返回編輯";
+  $("#assignConfirm").textContent = "確認分派";
   reviewing = reviewKey(plan);
   if (!reviewing) return;
   let remote = false;
@@ -1471,6 +1545,73 @@ function reviewPlan() {
     $("#assignSteps").scrollTop = 0;
   }
 }
+// Keep the card edits separate until they round-trip through the same @ parser
+// as the composer. A newly typed mention must never silently add a recipient.
+function editSteps() {
+  if (!reviewing || reviewing !== reviewKey(plan)) return;
+  const candidates = mentionItems().map(x => x.insert);
+  const names = handleNames(), addresses = Assign.parse(plan.text, names, assign.plain).known;
+  editingSteps = {names: JSON.stringify(names), touched: new Set()};
+  $("#assignSteps").querySelectorAll("li").forEach((li, i) => {
+    const step = plan.steps[i], job = li.querySelector(".job");
+    const called = plan.text.slice(addresses[i].at + 1, addresses[i].end);
+    const owners = [called, ...candidates.filter(n => n.toLowerCase() !== called.toLowerCase())];
+    job.innerHTML = `<select class="step-owner no-i18n" aria-label="${esc(I18N.t("負責人"))} ${i+1}">` +
+      owners.map(n => `<option>${esc(n)}</option>`).join("") +
+      `</select><textarea class="step-task" rows="2" aria-label="${esc(I18N.t("工作內容"))} ${i+1}"></textarea>`;
+    job.querySelector("textarea").value = step.text;
+    const access = li.querySelector(".access");
+    access.disabled = true;
+    access.removeAttribute("aria-labelledby");
+    access.setAttribute("aria-label", I18N.t("檔案權限") + " " + (i+1));
+  });
+  $("#assignAdjust").textContent = "取消調整";
+  $("#assignConfirm").textContent = "完成調整";
+  $("#assignConfirm").disabled = false;
+  $("#assignRights").textContent = "改過的步驟會恢復只看";
+  $("#assignSteps .step-owner")?.focus();
+}
+function saveSteps() {
+  if (!editingSteps || reviewing !== reviewKey(addressedDraft($("#input").value.trim())) ||
+      editingSteps.names !== JSON.stringify(handleNames())) {
+    assignBox.close();
+    toast("分工已變更，請確認新的步驟再送出。");
+    return false;
+  }
+  const rows = [...$("#assignSteps").querySelectorAll("li")];
+  const tasks = rows.map(li => ({called:li.querySelector("select").value, text:li.querySelector("textarea").value.trim()}));
+  const raw = [plan.context, ...tasks.map(t => `@${t.called} ${t.text}`)].filter(Boolean).join("\n");
+  const next = addressedDraft(raw);
+  const invalid = tasks.findIndex((t,i) => !t.text || t.called.toLowerCase() !== next.steps?.[i]?.called.toLowerCase() || t.text !== next.steps?.[i]?.text);
+  if (invalid >= 0 || next.unknown?.length || next.steps?.length !== tasks.length || next.context !== plan.context) {
+    const field = rows[Math.max(0, invalid)].querySelector("textarea");
+    field.focus();
+    $("#assignRights").textContent = !field.value.trim() ? "請補上工作內容。" : "分工格式有變，請檢查工作內容或回原文編輯。";
+    return false;
+  }
+  for (const i of editingSteps.touched) assign.access.delete(plan.steps[i].slot);
+  if (tasks.some((t,i) => t.text !== plan.steps[i].text || t.called.toLowerCase() !== plan.steps[i].called.toLowerCase())) $("#input").value = raw;
+  reviewing = editingSteps = null;
+  autosize();
+  return true;
+}
+$("#assignAdjust").onclick = () => {
+  if (!editingSteps) return editSteps();
+  reviewPlan();
+  $("#assignAdjust").focus();
+};
+$("#assignSteps").oninput = e => {
+  if (!editingSteps) return;
+  const li = e.target.closest("li");
+  const access = li.querySelector(".access");
+  editingSteps.touched.add(Number(access.dataset.step));
+  access.value = "read";
+  $("#assignRights").textContent = "改過的步驟會恢復只看";
+  if (e.target.matches(".step-owner")) {
+    const owner = handleNames().find(n => n.name.toLowerCase() === e.target.value.toLowerCase());
+    if (owner) li.querySelector(".tiny").innerHTML = portrait(draftAgent(owner), "ok");
+  }
+};
 $("#assignSteps").onchange = e => {
   const step = e.target.dataset.step;
   if (step === undefined || !reviewing || reviewing !== reviewKey(plan)) return;
@@ -1483,12 +1624,20 @@ $("#assignSteps").onchange = e => {
 };
 assignBox.onclose = () => {
   if (assignBox.open) return;
-  reviewing = null;
+  reviewing = editingSteps = null;
   $("#assignSteps").replaceChildren();
 };
-$("#assignEdit").onclick = () => { assignBox.close(); $("#input").focus(); };
+$("#assignEdit").onclick = () => {
+  if (editingSteps && !saveSteps()) return;
+  assignBox.close();
+  $("#input").focus();
+};
 $("#assignConfirm").onclick = () => {
   if (!assignBox.open || !reviewing) return;
+  if (editingSteps) {
+    if (saveSteps()) { reviewPlan(); $("#assignAdjust").focus(); }
+    return;
+  }
   assignBox.close();
   send(reviewing);
 };

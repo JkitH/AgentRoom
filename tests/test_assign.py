@@ -319,7 +319,7 @@ class AssignBrowser(ProjectService):
         for text in ("@codex @Antigravity看這裡", "＠codex ＠Antigravity 看這裡", "@Codex、@Antigravity：看這裡"):
             self.draft.fill(text)
             expect(self.plan.locator("[data-review]")).to_have_count(0)
-            expect(page.locator("#modeBtn")).to_have_text("大家一起看")
+            expect(page.locator("#modeBtn")).to_have_text("一起討論")
             expect(page.locator("#switch [aria-pressed=true] .nm")).to_have_text(["Antigravity", "Codex"])
             expect(page.locator("#approvalHint")).to_be_hidden()
         page.once("dialog", lambda d: d.dismiss())
@@ -413,6 +413,67 @@ class AssignBrowser(ProjectService):
         expect(self.page.locator("#modeBtn")).to_have_text("一位回答")
         expect(self.page.locator("#switch [aria-pressed=true] .nm")).to_have_text(["Claude"])
         expect(self.draft).to_have_value("@Claude 只檢查 @hermes 找路徑 @Claude 整合")
+
+    def test_card_edits_preserve_context_and_revoke_only_changed_steps(self):
+        self.page.set_viewport_size({"width": 320, "height": 568})
+        text = "請檢查登入 @Claude 讀取 @Codex 改版 @Claude 驗收"
+        self.draft.fill(text)
+        self.review_steps(["read"] * 3)
+        self.access.first.select_option("write")
+        self.access.nth(1).select_option("write")
+        self.review.locator("#assignAdjust").click()
+        self.review.locator(".step-owner").nth(1).select_option(label="Antigravity")
+        job = self.review.locator(".step-task").nth(1)
+        job.fill("檢查 @Codex")
+        confirm = self.review.locator("#assignConfirm")
+        confirm.click()
+        expect(self.review.locator("#assignRights")).to_contain_text("分工格式")
+        expect(self.draft).to_have_value(text)
+        job.fill("修正問題\n補上測試")
+        expect(confirm).to_be_in_viewport(ratio=1)
+        self.assertTrue(self.review.evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        confirm.click()
+        expect(self.draft).to_have_value("請檢查登入\n@Claude 讀取\n@Antigravity 修正問題\n補上測試\n@Claude 驗收")
+        expect(self.review.locator(".job span")).to_have_text(["讀取", "修正問題 補上測試", "驗收"])
+        expect(self.access.first).to_have_value("write")
+        expect(self.access.nth(1)).to_have_value("read")
+        self.review.locator("#assignAdjust").click()
+        self.review.locator(".step-task").first.fill("")
+        confirm.click()
+        expect(self.review.locator("#assignRights")).to_contain_text("請補上")
+        self.review.locator("#assignAdjust").click()
+        expect(self.access.first).to_have_value("write")
+        self.review.locator("#assignAdjust").click()
+        self.review.locator(".step-task").first.fill("重新讀取")
+        confirm.click()
+        expect(self.access.first).to_have_value("read")
+        self.assertEqual(self.api(f"projects/{self.pid}/messages")["messages"], [])
+        with self.page.expect_response(f"{self.url}/api/projects/{self.pid}/send") as sent:
+            confirm.click()
+        self.assertEqual(sent.value.status, 200)
+        body = sent.value.request.post_data_json
+        self.assertEqual(body["context"], "請檢查登入")
+        self.assertEqual([(s["agent"], s["text"], s["readonly"]) for s in body["steps"]],
+                         [("claude", "重新讀取", True), ("gemini", "修正問題\n補上測試", True),
+                          ("claude", "驗收", True)])
+
+    def test_three_modes_keep_member_selection_and_solo_return(self):
+        page = self.page
+        self.draft.fill("keep my draft")
+        self.look_together()
+        page.locator("#modeBtn").click()
+        menu = page.locator("#modeMenu")
+        expect(menu.locator("[data-mode]")).to_have_count(3)
+        expect(menu.locator("[data-mode=analysis]")).to_have_attribute("aria-checked", "true")
+        other = menu.locator('[data-member][aria-checked=false]').first
+        key = other.get_attribute("data-member")
+        other.click()
+        expect(page.locator(f'#switch [data-a="{key}"]')).to_have_attribute("aria-pressed", "true")
+        page.keyboard.press("Escape")
+        page.locator("#switch [data-a=codex]").click()
+        expect(page.locator("#modeBtn")).to_have_text("一位回答")
+        expect(page.locator("#switch [aria-pressed=true] .nm")).to_have_text(["Codex"])
+        expect(self.draft).to_have_value("keep my draft")
 
     def test_solo_mode_grants_only_one_step_and_edits_revoke_it(self):
         text = "@claude 檢查 @codex 修正 @claude 驗收"

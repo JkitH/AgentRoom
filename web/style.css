@@ -343,6 +343,9 @@ summary::-webkit-details-marker { display: none; }
 .review-check { color: var(--ink-2); font-size: 13px; }
 .review-preview { min-width: 0; padding: 12px; margin: 4px 0 8px; background: var(--code); border-radius: 12px; }
 .review-preview .sp-select { max-width: 100%; width: 100%; }
+.snapshot-frame, .snapshot-image { display:block; width:100%; margin-top:10px; border:0; border-radius:8px; }
+.snapshot-frame { height:clamp(180px,42dvh,480px); background:white; }
+.snapshot-image { object-fit:contain; max-height:52dvh; }
 .review-preview p { color: var(--ink-2); font-size: 13px; margin-top: 8px; }
 .review-preview pre { max-height: 14rem; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; font: inherit; }
 .review details[data-part] > summary { min-height: 34px; }
@@ -642,7 +645,15 @@ details.err-box[open] summary::after { content: "⌃"; }
 #assignSteps select:has([value=write]:checked) { background:#fff0cc; color:#714607; border-color:#e9bf66; }
 #assignBox footer { border-top:1px solid var(--line); justify-content:flex-end; }
 #assignRights { margin-right:auto; font-size:13px; }
-#assignEdit { background:var(--hover); }
+#assignEdit, #assignAdjust { background:var(--hover); }
+#assignAdjust { margin-left:auto; font-size:13px; }
+#assignSteps .step-owner, #assignSteps .step-task { width:100%; min-width:0; }
+#assignSteps .step-task { resize:vertical; border:1px solid var(--line); background:var(--paper); color:var(--ink); border-radius:10px; padding:8px; font-size:15px; line-height:1.45; }
+#assignSteps li:has(.step-owner) { align-items:start; }
+#assignSteps li:has(.step-owner) .job { display:contents; }
+#assignSteps .step-task { grid-column:2/-1; grid-row:2; }
+#assignSteps .access:disabled { opacity:.7; }
+#assignSteps .step-owner { text-align:left; }
 #assignConfirm:disabled { opacity:.5; cursor:default; }
 @media (max-width:520px) {
   #assignRights { width:100%; }
@@ -728,6 +739,12 @@ body:has(:is(#settingsPage, #setup):not([hidden])) #toast, dialog #toast { left:
 .pop-more { width: 100%; min-height: 38px; margin-top: 6px; text-align: left; font-size: 14px; color: var(--ink-2); box-shadow: 0 -1px 0 var(--line); }
 .pop-more:hover { color: var(--ink); }
 .menu { width: 320px; padding: 8px; }
+#modeMenu .mode-members { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; padding:10px 6px; border-top:1px solid var(--line); }
+.mode-members > span { grid-column:1/-1; color:var(--ink-2); font-size:13px; padding-bottom:3px; }
+#modeMenu [data-member] { grid-template-columns:15px minmax(0,1fr); align-items:center; gap:4px; min-height:44px; font-size:13px; overflow-wrap:anywhere; background:var(--hover); }
+#modeMenu [data-member] svg { margin:0; }
+#modeMenu [data-member][aria-checked=true] { background:var(--btn); color:var(--btn-ink); }
+#modeMenu :is(.mode-one,[data-team-settings]) { display:block; border-top:1px solid var(--line); border-radius:0; text-align:center; font-size:14px; min-height:44px; }
 .menu button { display: grid; grid-template-columns: 20px 1fr; gap: 2px 8px; width: 100%; text-align: left; padding: 10px; border-radius: 11px; outline-offset: -2px; }
 .menu button:not(:disabled):is(:hover, :focus-visible) { background: var(--hover); }
 .menu button:disabled { cursor: default; }

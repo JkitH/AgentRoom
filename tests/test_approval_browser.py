@@ -90,6 +90,42 @@ class ApprovalBrowser(ProjectService):
             expect(page.locator(".review")).to_have_count(1)
             browser.close()
 
+    def test_snapshot_preview_isolated_and_test_count_matches_this_version(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        base = f"projects/{pid}/"
+        self.api(base + "repository", {})
+        self.api(f"agents/refresh?pid={pid}", {})
+        agents = ["claude", "codex"]
+        sent = self.api(base + "send", {"mode": "worktree", "agents": agents,
+                                       "text": "WORKTREE_TEST REVIEW_PAGE REVIEW_EVIDENCE"})
+        self.allow_writers(pid, agents)
+        self.wait_done(pid)
+        rid = sent["message"]["worktrees"]["codex"]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            attempts = []
+            page.route("https://example.invalid/**", lambda r: (attempts.append(r.request.url), r.abort()))
+            page.goto(self.url + "/?lang=zh-TW")
+            card = page.locator(f'.review[data-review="{rid}"]')
+            expect(card.locator(".review-check")).to_have_text("9 項測試通過", timeout=30_000)
+            card.locator('[data-decision="preview"]').click()
+            frame = card.frame_locator(".snapshot-frame")
+            expect(frame.locator("h1")).to_have_text("Review only", timeout=30_000)
+            expect(frame.locator("h1")).to_have_css("color", "rgb(10, 20, 30)")
+            expect(frame.locator("a[href], script, meta[http-equiv=refresh]")).to_have_count(0)
+            expect(card.locator("iframe")).to_have_attribute("sandbox", "")
+            snippet = card.locator('[data-part="snippet"]')
+            snippet.locator("summary").click()
+            expect(snippet.locator("pre")).to_contain_text("<h1>Review only</h1>")
+            self.assertFalse((self.project / "page.html").exists())
+            card.locator("[data-preview-file]").select_option(label="note.md")
+            expect(frame.locator("h3")).to_have_text("Summary", timeout=30_000)
+            page.evaluate("I18N.set('en')")
+            expect(card.locator(".review-check")).to_have_text("9 tests passed")
+            self.assertEqual(attempts, [])
+            browser.close()
+
     def test_review_preview_and_evidence_follow_the_approved_version(self):
         pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
         base = f"projects/{pid}/"
