@@ -73,6 +73,8 @@ class Acc:
         self.handoff_requests = {}
         self.test_runs = []
         self.test_tools = {}
+        self.test_snapshot = None
+        self.test_revision = 0
         self.handoff_rejected = False
         self.delegation = None
         self.error = None
@@ -89,33 +91,46 @@ class Acc:
         self.model = None   # the model that actually answered, when the CLI says
         self.denied = []    # commands refused because nobody can approve them
 
+    def files_changed(self):
+        # Keep the execution history, but never credit a later edit with an earlier pass.
+        self.test_revision += 1
+        for run in self.test_runs:
+            run["stale"] = True
+
     def test_start(self, tid, name, params):
-        if not isinstance(tid, str) or not tid:
-            return
-        self.test_tools.pop(tid, None)
-        if not isinstance(params, dict) or name not in ("Bash", "terminal", "run_command", "run_shell_command", "command"):
-            return
-        runner = test_runner(params.get("command") or params.get("CommandLine"))
-        if runner:
-            self.test_tools[tid] = runner
+        shell = name in ("Bash", "terminal", "run_command", "run_shell_command", "command")
+        runner = test_runner(params.get("command") or params.get("CommandLine")) if shell and isinstance(params, dict) else None
+        # Local worktrees also compare Git trees, so a later status command is harmless.
+        if not runner and not (shell and self.test_snapshot) and name not in (
+                "Read", "Glob", "Grep", "read_file", "list_directory", "search_file_content"):
+            self.files_changed()
+        if isinstance(tid, str) and tid:
+            self.test_tools.pop(tid, None)
+            if runner:
+                self.test_tools[tid] = (runner, self.test_revision)
 
     def test_end(self, tid, result):
-        runner = self.test_tools.pop(tid, None) if isinstance(tid, str) else None
-        if not runner or not isinstance(result, dict) or result.get("interrupted"):
+        pending = self.test_tools.pop(tid, None) if isinstance(tid, str) else None
+        if not pending or not isinstance(result, dict) or result.get("interrupted"):
             return
+        runner, revision = pending
         code = result.get("exit_code", result.get("exitCode"))
         if result.get("status") not in (None, "completed", "success", "failed", "error"):
             return
         if code == 0 and (result.get("is_error") or result.get("error") or result.get("status") in ("error", "failed")):
             return
         output = result.get("output") or result.get("stdout") or result.get("stderr")
-        self.record_test(runner, code, passed_count(runner, output))
+        self.record_test(runner, code, passed_count(runner, output), revision)
 
-    def record_test(self, runner, code, passed):
+    def record_test(self, runner, code, passed, revision=None):
         if runner and type(code) is int:
             run = {"runner": runner, "exit_code": code}
             if code == 0 and type(passed) is int and 0 < passed < 10**9:
                 run["passed"] = passed
+            if revision is not None and revision != self.test_revision:
+                run["stale"] = True
+            elif self.test_snapshot:
+                run["tree"] = self.test_snapshot()
             self.test_runs.append(run)
 
     def provider_failure(self, agent, message, error):
@@ -454,21 +469,30 @@ def codex_parse(ev: dict, acc: Acc):
             acc.need_sep = bool(acc.text)
             acc.text_delta(text)
         elif item_type == "command_execution":
+            runner = test_runner(item.get("command"))
+            tid = item.get("id") or item.get("command")
             if kind == "item.started":
+                acc.test_start(tid, "command", item)
                 acc.tool("執行指令", item.get("command", "")[:160])
             else:
+                pending = acc.test_tools.pop(tid, None) if isinstance(tid, str) else None
+                if not runner and not acc.test_snapshot:
+                    acc.files_changed()
                 code = item.get("exit_code")
-                runner = test_runner(item.get("command"))
                 if runner and type(code) is int and item.get("status") in ("completed", "failed"):
                     if code != 0 or item["status"] == "completed":
                         acc.record_test(runner, code, item.get("passed") or
-                                        passed_count(runner, item.get("aggregated_output")))
+                                        passed_count(runner, item.get("aggregated_output")),
+                                        pending[1] if pending else None)
                 if code not in (0, None):
                     acc.tool("指令失敗", item.get("command", "")[:160], error=True)
         elif kind == "item.completed" and item_type == "file_change":
+            if item.get("status") not in ("declined", "cancelled"):
+                acc.files_changed()
             for change in item.get("changes") or []:
                 acc.tool("修改檔案", change.get("path", ""))
         elif kind == "item.started" and item_type == "mcp_tool_call":
+            acc.files_changed()
             acc.tool(item.get("tool") or "MCP", item.get("server") or "")
 
 

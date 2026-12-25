@@ -502,10 +502,99 @@ class AssignBrowser(ProjectService):
         self.assertEqual([(s["agent"], s["text"], s["readonly"]) for s in steps],
                          [("claude", "找原因", True), ("codex", "處理重複訂單", False), ("claude", "確認", True)])
 
+    def test_replacing_literal_draft_and_switching_between_relay_and_groups(self):
+        loc = self.page.locator
+        self.draft.fill("@claude @codex 一起討論")
+        loc("#switch [data-a=claude]").click()
+        expect(loc("#modeBtn")).to_have_text("一位回答")
+        self.draft.select_text()
+        text = "@codex 檢查 @claude 驗收"
+        self.page.keyboard.insert_text(text)
+        self.review_steps(["read", "read"])
+        self.access.first.select_option("write")
+        self.edit()
+        self.look_together()
+        expect(self.plan).to_be_hidden()
+        expect(loc("#modeBtn")).to_have_text("一起討論")
+        expect(loc("#memberPicker [aria-pressed=true] span")).to_have_text(["Claude", "Codex"])
+        expect(self.draft).to_have_value(text)
+        loc("#modeBtn").click()
+        loc("[data-resume-steps]").click()
+        self.review_steps(["write", "read"])
+        self.edit()
+        self.look_together()
+        self.page.set_viewport_size(dict(width=320, height=568))
+        loc("[data-participant=gemini]").click()
+        expect(loc("#memberPicker [aria-pressed=true]")).to_have_count(3)
+        expect(self.go).to_be_in_viewport(ratio=1)
+        expect(loc("#memberPicker")).to_be_in_viewport(ratio=1)
+        with self.page.expect_request(f"{self.url}/api/projects/{self.pid}/send") as sent:
+            self.go.click()
+        body = sent.value.post_data_json
+        self.assertEqual((body["mode"], body["text"]), ("analysis", text))
+        self.assertEqual(body["agents"], ["codex", "claude", "gemini"])
+        self.assertNotIn("steps", body)
+
+    def test_team_draft_survives_solo_without_hidden_areas_or_write_access(self):
+        loc = self.page.locator
+        self.draft.fill("規劃產品")
+        loc("#modeBtn").click()
+        loc(".team-toggle").click()
+        pm = loc(".tmanagers [name=pm]:visible")
+        pm.nth(0).check()
+        pm.nth(1).check()
+        loc(".tadvanced summary").click()
+        loc("[name=structure]").select_option("areas")
+        area = loc("[name=area]:visible")
+        area.nth(0).fill("舊專案甲")
+        area.nth(1).fill("舊專案乙")
+        job = loc(".tmember[data-id=claude] [name=job]")
+        job.fill("整理訪談與需求")
+        write = loc(".tmember[data-id=claude] [name=write]")
+        write.check()
+        loc("[data-action=save]").click()
+        loc("#switch [data-a=codex]").click()
+        loc("#modeBtn").click()
+        loc(".team-toggle").click()
+        expect(job).to_have_value("整理訪談與需求")
+        expect(write).not_to_be_checked()
+        expect(pm.nth(0)).to_be_checked()
+        pm.nth(1).uncheck()
+        expect(area).to_have_count(0)
+        loc("[data-action=save]").click()
+        url = f"{self.url}/api/projects/{self.pid}/team"
+        self.page.route(url, lambda r: r.fulfill(status=400, json={"error": "fixture"}))
+        with self.page.expect_request(url) as sent:
+            self.go.click()
+        config = sent.value.post_data_json["team"]
+        self.assertEqual(config["structure"], "peers")
+        self.assertFalse(any(m["write"] or m["area"] for m in config["members"]))
+        self.assertEqual(config["members"][0]["job"], "整理訪談與需求")
+
+    def test_step_editor_accepts_trailing_separators_without_extra_recipients(self):
+        self.draft.fill("@claude 檢查 @codex 修正")
+        self.review_steps(["read", "read"])
+        self.access.last.select_option("write")
+        self.review.locator("#assignAdjust").click()
+        job = self.review.locator(".step-task").last
+        job.fill("修改登入流程，")
+        self.review.locator("#assignConfirm").click()
+        expect(self.review.locator(".job span")).to_have_text(["檢查", "修改登入流程"])
+        expect(self.access.last).to_have_value("read")
+        expect(self.draft).to_have_value("@claude 檢查\n@codex 修改登入流程，")
+        self.review.locator("#assignAdjust").click()
+        job.fill("；")
+        self.review.locator("#assignConfirm").click()
+        expect(job).to_be_focused()
+        job.fill("修改 @claude，")
+        self.review.locator("#assignConfirm").click()
+        expect(self.review.locator("#assignRights")).to_contain_text("分工格式")
+
     def test_three_modes_keep_member_selection_and_solo_return(self):
         page = self.page
         self.draft.fill("keep my draft")
         self.look_together()
+        expect(page.locator("#memberPicker [aria-pressed=true]")).to_have_count(2)
         page.locator("#modeBtn").click()
         menu = page.locator("#modeMenu")
         expect(menu.locator("[data-mode]")).to_have_count(3)

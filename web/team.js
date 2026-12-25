@@ -9,7 +9,7 @@ const Teams = (() => {
     question:"詢問", suggest:"建議", stopped:"停止", limit:"討論上限", blocked:"未授權", revoke:"撤銷指揮權",
     pause:"暫停", resume:"繼續", done:"完成", error:"未完成", retry:"重新回覆", conflict:"改檔衝突"};
   const crown = '<svg class="tcrown" viewBox="0 0 24 18" aria-label="PM"><path d="M3 13 1 3l6 4 5-6 5 6 6-4-2 10zM4 16h16"/></svg>';
-  let tasks = [], defaults = {}, draft = null, view = "", selectedMeeting = 0, sending = false;
+  let tasks = [], defaults = {}, draft = null, parked = null, view = "", selectedMeeting = 0, sending = false;
   const current = () => tasks.at(-1)?.ended ? null : tasks.at(-1);
   const choices = () => ORDER.filter(k => eligible("analysis").includes(k) && !AG[k]?.custom);
   const name = (t,k) => esc(t.members[k]?.name || ({room:"AgentRoom", user:"你", pm:"PM"})[k] || k);
@@ -22,7 +22,7 @@ const Teams = (() => {
   const button = (action,label,primary=false,attrs="") => `<button type="button" class="${primary ? "primary" : "btn"}" data-action="${action}" ${attrs}>${label}</button>`;
 
   function set(data, reset=false) {
-    if (reset) { box.close(); view = ""; draft = null; }
+    if (reset) { box.close(); view = ""; draft = parked = null; }
     tasks = data?.tasks || [];
     defaults = data?.defaults || {};
     if (box.open && view !== "edit") {
@@ -50,8 +50,10 @@ const Teams = (() => {
   function edit() {
     if (current()) return show(current().id);
     view = "edit";
-    const keys = choices(), previous = draft || defaults;
     const raw = $("#input").value.trim(), parsed = Assign.parse(raw, handleNames());
+    // A detour to another mode must not submit a previous team without confirmation.
+    const savedTeam = draft || (parked?.raw === raw ? parked : null);
+    const keys = choices(), previous = savedTeam || defaults;
     const named = new Map();
     for (const s of parsed.steps || []) {
       const k = draftAgent(s.name);
@@ -66,7 +68,7 @@ const Teams = (() => {
       const m = previous.members?.[k], key = AG[k].nickname_key || k;
       const saved = m?.key === key ? m : null;
       const selected = !!saved || (!previous.members && defaultIds.includes(k)) || named.has(k);
-      const job = draft && saved && (draft.raw === raw || !draft.raw && !named.has(k)) ? saved.job : named.get(k) || "";
+      const job = savedTeam && saved && (savedTeam.raw === raw || !savedTeam.raw && !named.has(k)) ? saved.job : named.get(k) || "";
       const write = !!(draft && draft.raw === raw && saved?.write);
       const canWrite = recipientApproval(k,key)?.interactive;
       const tag = `data-id="${esc(k)}" style="--c:${color(k)}"`;
@@ -219,7 +221,8 @@ const Teams = (() => {
         throw Error("請填寫每位 PM 負責的領域。");
       }
       const scopes = f("work").closest(".tm-detail").querySelectorAll("[name=scope]:checked");
-      config.members[id] = {id, key, pm, work, write:f("write").checked, area:f("area").value.trim(),
+      config.members[id] = {id, key, pm, work, write:f("write").checked,
+        area:pm && config.structure === "areas" ? f("area").value.trim() : "",
         job:work ? f("job").value.trim() : "", approval:info?.mode, revision:onHost()?groupRevision:undefined,
         write_revision:info?.remote_revision, scope:[...scopes].filter(el=>!el.parentElement.hidden).map(el=>el.value)};
     }
@@ -233,6 +236,7 @@ const Teams = (() => {
       memberFields(rows[0])("work").focus();
       throw Error("請選擇參與實作的成員。");
     }
+    parked = null;
     draft = config;
     participants = Object.keys(config.members);
     draftApproval = null;
@@ -396,7 +400,7 @@ const Teams = (() => {
     try {
       await api(`/projects/${pid}/team`,{method:"POST",body:request});
       if (pid!==cur?.id) return;
-      if (op==="forget") { draft=null;defaults={};edit(); }
+      if (op==="forget") { draft=parked=null;defaults={};edit(); }
       if (request.text && field("note")?.value.trim()===request.text) field("note").value="";
       if (["choose","assign","resume","skip","keep"].includes(op)) box.close();
     } finally { b.disabled=false; }
@@ -444,7 +448,16 @@ const Teams = (() => {
     if (e.target.closest("[data-edit]")) edit();
   });
   return {set, current, update, edit, submit, show, available:()=>choices().length>=2,
-    resetDraft(){draft=null;},
+    leaveDraft() {
+      if (!draft) return;
+      // Remember the jobs for this composer only. Require fresh write consent on return.
+      parked = {...draft, raw:draft.raw || $("#input").value.trim()};
+      for (const m of Object.values(parked.members)) m.write = false;
+      draft = null;
+    },
+    discardOtherDraft(text) {
+      if (parked && text !== parked.raw) parked = null;
+    },
     members:()=>Object.keys(current()?.members || draft?.members || defaults.members || {}),
     hasWriter:()=>Object.values(current()?.members || draft?.members || {}).some(m=>m.write),
     manager:k=>!!(current()?.members || draft?.members || defaults.members || {})[k]?.pm,

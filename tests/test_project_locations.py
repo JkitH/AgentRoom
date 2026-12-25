@@ -88,6 +88,14 @@ if sys.argv[1:] == ["app-server"]:
                     if "REVIEW_PAGE" in params["input"][0]["text"]:
                         item.update(aggregatedOutput="9 passed in 0.21s")
                     emit({"method":"item/completed","params":{"threadId":thread,"item":item}})
+                    if "EDIT_AFTER_TEST" in params["input"][0]["text"]:
+                        Path("codex.txt").write_text("newer content")
+                        emit({"method":"item/completed","params":{"threadId":thread,"item":{
+                            "type":"fileChange","status":"completed","changes":[{"path":"codex.txt"}]}}})
+                if "LATE_SILENT_EDIT" in params["input"][0]["text"]:
+                    # Let the gate receive the completed test before a later edit without a tool event.
+                    time.sleep(1)
+                    Path("codex.txt").write_text("newer content")
                 emit({"method":"turn/completed","params":{"threadId":thread,"turn":{"status":"completed"}}})
                 break
             assert "ANALYSIS_TEST" in params["input"][0]["text"]

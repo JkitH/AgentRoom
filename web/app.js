@@ -663,12 +663,12 @@ async function checkHost(button) {
   finally { button.disabled = false; }
 }
 
-async function selectWorktrees(initialize = false) {
+async function selectWorktrees(initialize = false, members = null) {
   if (!initialize) draftApproval = null;
   if (!initialize && ["worktree", "direct", "nogit"].includes(paired)) { paired = false; renderComposer(); return; }
   const id = cur?.id;
   if (!id || !hasGroup("worktree")) return;
-  participants = initialParticipants("worktree");
+  if (!initialize) participants = members || initialParticipants("worktree");
   paired = "checking"; repoHint = "正在準備…"; renderComposer();
   try {
     const repo = await api(`/projects/${id}/repository`, initialize ? {method: "POST"} : {});
@@ -773,13 +773,14 @@ function reviewHTML(id, agent, m, said = "", reply = "", meta = "") {
   const log = processInside(said, m?.tools || [], (m?.approvals || []).filter(settled));
   // Only native command results recorded for this version count. A reply, a launch approval
   // or a started tool cannot prove success, nor can a result from a different snapshot.
-  const tests = sameVersion
+  const records = sameVersion
     ? (m.test_runs || []).filter(t => Number.isInteger(t.exit_code) && t.runner) : [];
+  const tests = records.filter(t => !t.stale);
   const failed = tests.some(t => t.exit_code !== 0);
   const count = t => t.exit_code === 0 && Number.isSafeInteger(t.passed) && t.passed > 0 ? `${t.passed} 項測試通過` : "";
   const status = failed ? "測試指令失敗" : tests.length === 1 && count(tests[0]) ? count(tests[0]) :
-    tests.length ? "測試指令成功" : "尚未驗證";
-  const evidence = tests.map(t => `<code>${esc(t.runner)} · exit ${esc(t.exit_code)}</code>` +
+    tests.length ? "測試指令成功" : records.length ? "改檔後尚未驗證" : "尚未驗證";
+  const evidence = records.map(t => (t.stale ? "<span>改檔前</span> " : "") + `<code>${esc(t.runner)} · exit ${esc(t.exit_code)}</code>` +
     (count(t) ? ` <span>${count(t)}</span>` : "")).join("");
   const error = cache?.error || cache?.fileError || r?.cleanup_error || (!r && m?.review_error);
   const loading = cache?.diff == null;
@@ -1211,8 +1212,8 @@ function pickFromBench(a, button) {
 // keeps the message literal, so an @address can't override the person just picked.
 function solo(a) {
   closeModes();
+  if (plan || groupDraft?.address || (paired && /[@＠]/.test($("#input").value))) useLiteralDraft();
   assign.access.clear();
-  if (plan || groupDraft?.address || (paired && /[@＠]/.test($("#input").value))) assign.off = true;
   pick(a);
   closeSlash();
 }
@@ -1244,10 +1245,57 @@ async function checkGroups() {
     if (cur?.id === id && !$("#modeMenu").hidden) renderModes();
   }
 }
+// A mode change applies to this message only. Keep an explicit way back to the
+// same steps without ever applying a step's grants to a group or a solo message.
+function useLiteralDraft() {
+  if (plan) {
+    assign.resume = {text:plan.text, key:reviewKey(plan), paired, participants:[...participants], access:new Map(assign.access)};
+  }
+  assign.off = true;
+}
+function resumeSteps() {
+  const saved = assign.resume;
+  if (!saved || saved.text !== $("#input").value.trim()) return;
+  Teams.leaveDraft();
+  closeModes();
+  paired = saved.paired;
+  participants = saved.participants;
+  assign.resume = null;
+  assign.off = false;
+  assign.access = saved.access;
+  if (reviewKey(addressedDraft(saved.text)) !== saved.key) assign.access.clear();
+  draftApproval = null;
+  renderComposer();
+  $("#input").focus();
+}
+function memberChoices() {
+  if (plan || groupDraft?.address || !["analysis", "worktree", "nogit"].includes(paired)) return [];
+  return eligible(paired === "analysis" ? "analysis" : "worktree");
+}
+function toggleMember(member) {
+  if (!memberChoices().includes(member)) return;
+  draftApproval = null;
+  participants = participants.includes(member) ? participants.filter(k => k !== member) :
+    [...participants.filter(k => participantType(k) !== participantType(member)), member];
+  renderComposer();
+}
+function renderMemberPicker() {
+  const picker = $("#memberPicker");
+  const choices = $("#modeBtn").hidden ? [] : memberChoices();
+  picker.hidden = !choices.length;
+  const key = JSON.stringify(choices.map(a => [a, aname(a)]));
+  if (picker.dataset.key !== key) {
+    picker.dataset.key = key;
+    picker.innerHTML = "<span>選擇成員</span>" + choices.map(a =>
+      `<button type="button" data-participant="${esc(a)}">${CHK_SVG}<span class="no-i18n">${esc(aname(a))}</span></button>`).join("");
+  }
+  for (const b of picker.querySelectorAll("button")) b.setAttribute("aria-pressed", participants.includes(b.dataset.participant));
+}
+$("#memberPicker").onclick = e => toggleMember(e.target.closest("button")?.dataset.participant);
 function renderModes() {
   const menu = $("#modeMenu"), now = ["analysis", "team"].includes(paired) ? paired : paired ? "worktree" : "one";
   const checked = plan ? "team" : groupDraft?.mode === "analysis" ? "analysis" : now;
-  const manual = !plan && !groupDraft?.address && ["analysis", "worktree", "nogit"].includes(paired);
+  const available = memberChoices();
   const checking = checkingGroups === cur?.id;
   const needsUpdate = onHost() && !groupRevision && ORDER.some(a => stateOf(a) === "ok");
   const reason = hostUpdating ? "正在更新遠端電腦，好了就能選。" : checking ? "正在檢查遠端夥伴…" : needsUpdate ? "另一台電腦需要更新，請按「重新連線」。"
@@ -1258,13 +1306,13 @@ function renderModes() {
     return `<button type="button" role="menuitemradio" class="${cls}" data-mode="${k}" aria-checked="${k === checked}"${can ? "" : " disabled"}>${CHK_SVG}<b>${name}</b>` +
       `<small>${plan && k === "team" ? "調整這次的接力分工。" : can ? about : reason || missing}</small></button>`;
   }).join("");
-  if (manual) {
-    const available = eligible(paired === "analysis" ? "analysis" : "worktree");
+  if (available.length) {
     html += `<div class="mode-members" role="group" aria-label="選擇成員"><span>選擇成員</span>` +
       available.map(a => `<button type="button" role="menuitemcheckbox" data-member="${esc(a)}" aria-checked="${participants.includes(a)}">
         ${CHK_SVG}<span class="no-i18n">${esc(aname(a))}</span></button>`).join("") + "</div>";
   }
   if (plan && Teams.available()) html += '<button type="button" role="menuitem" data-team-settings>改用團隊設定</button>';
+  if (assign.resume) html += '<button type="button" role="menuitem" data-resume-steps>恢復接力</button>';
   if (plan || groupDraft) {
     html += '<button type="button" role="menuitem" class="mode-one">回到一位回答</button>';
   }
@@ -1293,19 +1341,15 @@ $("#modeMenu").onclick = (e) => {
   if (action === "pair") return repairHost();
   if (e.target.closest(".mode-one")) return solo(selected);
   const member = e.target.closest("[data-member]")?.dataset.member;
-  if (member) {
-    draftApproval = null;
-    participants = participants.includes(member) ? participants.filter(k => k !== member) :
-      [...participants.filter(k => participantType(k) !== participantType(member)), member];
-    renderComposer();
-    return;
-  }
+  if (member) return toggleMember(member);
+  if (e.target.closest("[data-resume-steps]")) return resumeSteps();
   const b = e.target.closest("button[data-mode], [data-team-settings]");
   if (!b) return;
   const mode = b.dataset.mode;
   closeModes();
   if (plan && mode === "team") return reviewPlan();
   if (mode === "team" || b.hasAttribute("data-team-settings")) {
+    if (plan) useLiteralDraft();
     paired = "team";
     draftApproval = null;
     participants = initialParticipants("analysis");
@@ -1313,13 +1357,23 @@ $("#modeMenu").onclick = (e) => {
     closeSlash();
     return Teams.edit();
   }
-  Teams.resetDraft();
   if (b.getAttribute("aria-checked") === "true" && !plan && !groupDraft?.address) return $("#input").focus();
+  Teams.leaveDraft();
+  let members = null;
+  if (plan) {
+    // Never silently add a recipient who wasn't in the relay.
+    const choices = eligible(mode);
+    members = [...new Set(plan.steps.map(s => s.agent))].filter(a => choices.includes(a));
+    useLiteralDraft();
+  } else if (paired === "team" && Assign.parse($("#input").value.trim(), handleNames()).steps) {
+    useLiteralDraft();
+  }
   assign.access.clear();
-  if (mode === "worktree") { paired = false; return selectWorktrees(); }
   draftApproval = null;
-  paired = mode === "analysis" ? "analysis" : false;
-  if (paired) { participants = initialParticipants("analysis"); selected = participants[0]; }
+  if (mode === "worktree") { paired = false; return selectWorktrees(false, members); }
+  paired = "analysis";
+  participants = members || initialParticipants("analysis");
+  if (participants.length) selected = participants[0];
   renderComposer(); $("#input").focus(); closeSlash();
 };
 $("#modeMenu").onkeydown = (e) => {
@@ -1612,7 +1666,10 @@ function saveSteps() {
   const tasks = rows.map(cardJob);
   const raw = [plan.context, ...tasks.map(t => `@${t.called} ${t.text}`)].filter(Boolean).join("\n");
   const next = addressedDraft(raw);
-  const invalid = tasks.findIndex((t,i) => !t.text || t.called.toLowerCase() !== next.steps?.[i]?.called.toLowerCase() || t.text !== next.steps?.[i]?.text);
+  const invalid = tasks.findIndex((t,i) => {
+    const text = Assign.trimSeparators(t.text);
+    return !text || t.called.toLowerCase() !== next.steps?.[i]?.called.toLowerCase() || text !== next.steps?.[i]?.text;
+  });
   if (invalid >= 0 || next.unknown?.length || next.steps?.length !== tasks.length || next.context !== plan.context) {
     const field = rows[Math.max(0, invalid)].querySelector("textarea");
     field.focus();
@@ -1765,6 +1822,8 @@ function renderComposer() {
   LiveTask.follow();
   const written = $("#input").value.trim();
   if (!written) assign = newAssign();
+  if (assign.resume && assign.resume.text !== written) assign.resume = null;
+  Teams.discardOtherDraft(written);
   const draft = addressedDraft(written);
   plan = draft.steps ? draft : null;
   groupDraft = draft.mode ? draft : null;
@@ -1772,6 +1831,7 @@ function renderComposer() {
     if (!plan?.steps.some(s => s.slot === slot)) assign.access.delete(slot);
   }
   renderSwitch();
+  renderMemberPicker();
   renderRunStatus();
   Teams.update();
   const restore = $("#restoreDraft");
@@ -1878,7 +1938,7 @@ function zoom(src) {
 
 function pick(a) {
   if (!ORDER.includes(a) || Teams.current()) return;
-  Teams.resetDraft();
+  Teams.leaveDraft();
   draftApproval = null;
   paired = false;
   selected = a;
@@ -3416,6 +3476,7 @@ function chooseMention(x) {
   inp.value = head + after;
   inp.setSelectionRange(head.length, head.length);
   closeSlash();
+  if (assign.off) { assign = newAssign(); draftApproval = null; }
   autosize(); inp.focus();
 }
 
@@ -3559,7 +3620,7 @@ async function openProject(id) {
   closeModes();
   closeAgentPopover();
   document.body.classList.remove("drawer");
-  if (!cur || cur.id !== id) { clearPending(); paired = false; }
+  if (!cur || cur.id !== id) { clearPending(); paired = false; assign = newAssign(); }
   if (es) { es.close(); es = null; }
   let j, catalog;
   try { [j, catalog] = await Promise.all([api(`/projects/${id}/messages`), api("/agents", {}, id)]); }
@@ -4194,7 +4255,20 @@ document.addEventListener("drop", (e) => {
   if (cur) { addFiles(e.dataTransfer.files); $("#input").focus(); }
 });
 $("#input").addEventListener("input", closeAgentPopover);  // a resting pointer must not cover what is being typed
-$("#input").addEventListener("input", () => { autosize(); updateSlash(); });
+// Select-all + paste replaces a draft without an intermediate empty input.
+let replacingLiteral = false;
+$("#input").addEventListener("beforeinput", e => {
+  const t = e.target;
+  replacingLiteral = assign.off && t.selectionStart === 0 && t.selectionEnd === t.value.length;
+});
+$("#input").addEventListener("input", e => {
+  if (assign.off && (replacingLiteral || (draftApproval && addressEdited(e.target.value.trim())))) {
+    assign = newAssign();
+    draftApproval = null;
+  }
+  replacingLiteral = false;
+  autosize(); updateSlash();
+});
 $("#input").addEventListener("click", () => updateSlash());
 $("#input").addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== $("#input")) closeSlash(); }, 120));
 $("#input").addEventListener("keydown", (e) => {

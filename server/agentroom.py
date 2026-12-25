@@ -2143,6 +2143,8 @@ class Turn:
 
     def new_acc(self):
         self.acc = Acc(self.emit_text, self.emit_tool, self.mark_thought)
+        if self.worktree and not self.host:
+            self.acc.test_snapshot = lambda: wt.test_tree(self.cwd)
         return self.acc
 
     def mark_thought(self):
@@ -4090,6 +4092,8 @@ def finish_worktree(project, rid, msg, *, unstarted, binding=None):
             msg.update(review=review, cancelled_checkout=review["cleaned"])
         else:
             msg["review"] = review_op(project, "info", rid=rid)
+        if msg.get("test_runs"):
+            wt.match_test_runs(msg["review"].get("tree"), msg["test_runs"])
     except (wt.ReviewError, OSError) as exc:
         msg["review_error"] = str(exc)
 

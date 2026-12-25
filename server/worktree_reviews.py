@@ -6,6 +6,7 @@ opaque run IDs; repository paths, refs and snapshot IDs come from service state.
 import base64
 import contextlib
 import fcntl
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote
 
 from agent_capabilities import supports
 
@@ -75,6 +77,21 @@ def content(root):
         return value(root, "write-tree", index=index)
 
 
+def test_tree(cwd):
+    """Identify the files at test completion without touching the working index."""
+    try:
+        return content(cwd)
+    except (ReviewError, OSError):
+        return None
+
+
+def match_test_runs(final, runs):
+    for run in runs:
+        tested = run.pop("tree", None)
+        if not tested or tested != final:
+            run["stale"] = True
+
+
 @contextlib.contextmanager
 def lock(path, block=True):
     with open(path, "a+b") as f:
@@ -108,7 +125,7 @@ def read(folder, project):
 
 
 def public(meta):
-    return {k: meta[k] for k in ("id", "agent", "target", "base", "status", "commit", "conflicts",
+    return {k: meta[k] for k in ("id", "agent", "target", "base", "status", "commit", "tree", "conflicts",
                                   "backup", "cleaned", "cleanup_error") if k in meta}
 
 
@@ -297,7 +314,7 @@ def freeze(folder, meta):
             blob = git(tree, "show", commit + ":" + path, check=False)
             if blob.returncode == 0 and re.search(rb"^<{7,} ", blob.stdout, re.M):
                 markers.append(path)
-        meta.update(status="conflict" if markers else "ready", commit=commit)
+        meta.update(status="conflict" if markers else "ready", commit=commit, tree=content)
         if markers:
             meta.update(conflicts=markers, unresolved=True)
         save(folder, meta)
@@ -429,29 +446,55 @@ def snapshot_file(meta, path, limit):
     return {"kind": kind, "data": text}
 
 
-def snapshot_preview(meta, path, paths):
+class PreviewAssets(HTMLParser):
+    """Only explicit stylesheet/image references from inside the selected project."""
+    def __init__(self, path, project):
+        super().__init__()
+        self.directory = os.path.dirname(path)
+        self.project = Path(project)
+        self.paths = {}
+
+    def handle_starttag(self, tag, attrs):
+        if len(self.paths) >= 8 or tag not in ("link", "img"):
+            return
+        attrs = dict(attrs)
+        if tag == "link" and "stylesheet" not in (attrs.get("rel") or "").lower().split():
+            return
+        raw = attrs.get("href" if tag == "link" else "src") or ""
+        key = re.split(r"[?#]", raw, maxsplit=1)[0].removeprefix("./")
+        name = unquote(key)
+        if (not name or len(name) > 1024 or name.startswith("/") or ":" in name or "\\" in name
+                or any(ord(c) < 32 for c in name)):
+            return
+        suffix = Path(name).suffix.lower()
+        if suffix not in ((".css",) if tag == "link" else _PICTURES):
+            return
+        target = Path(os.path.normpath(os.path.join(self.directory, name)))
+        if ".." not in target.parts and target.is_relative_to(self.project):
+            self.paths[key] = str(target)
+
+
+def snapshot_preview(meta, path):
     limit = 1024 * 1024 if Path(path).suffix.lower() in _PICTURES else 256 * 1024
     result = snapshot_file(meta, path, limit)
     if not result or result["kind"] != "html":
         return result
-    # Include a bounded set of relative assets only from this review's changed files.
     assets = result["assets"] = {}
+    parser = PreviewAssets(path, meta["relative"])
+    try:
+        parser.feed(result["data"])
+        parser.close()
+    except (AssertionError, ValueError):
+        return result  # A malformed page must still have a readable diff.
     remaining = 1024 * 1024
-    attempts = 0
-    for other in paths:
-        suffix = Path(other).suffix.lower()
-        if suffix != ".css" and suffix not in _PICTURES:
-            continue
-        relative = os.path.relpath(other, os.path.dirname(path) or ".")
-        if relative not in result["data"]:
-            continue
-        attempts += 1
+    for key, other in parser.paths.items():
+        # Links, the live checkout and the network never participate in a preview.
         asset = snapshot_file(meta, other, remaining)
         if asset:
-            assets[relative] = asset["data"]
-            remaining -= len(asset["data"].encode())
-        if remaining <= 0 or attempts == 8:
-            break
+            size = len(asset["data"].encode())
+            if size <= remaining:
+                assets[key] = asset["data"]
+                remaining -= size
     return result
 
 
@@ -478,7 +521,7 @@ def review(store, project, rid, action, *, commit=None, path=None, cancel_unstar
             patch = git(meta["root"], "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
                         "--no-color", meta["base"], meta["commit"], "--", path).stdout
             return {"diff": patch.decode("utf-8", "replace"), "commit": meta["commit"],
-                    "snapshot": snapshot_preview(meta, path, paths)}
+                    "snapshot": snapshot_preview(meta, path)}
         if action in ("merge", "discard"):
             if commit != meta["commit"]:
                 raise ReviewError("這一版剛剛更新過，請再看一次。")

@@ -36,7 +36,7 @@ To build a universal DMG on a development Mac, run `./mac/build.sh --dmg` at the
 
 ## Choose how to work
 
-Start with one agent or open **Collaborate** for three ways to work together. In **Discuss** and **Separate copies**, reopen the mode menu to change participants. Click a character to return to one agent. During an `@` assignment, clicking a character adds a step. Use **Back to one agent** in the menu to keep the message as plain text. Each project has one active request at a time. Multiple agents can work on that request together.
+Start with one agent or open **Collaborate** for three ways to work together. In **Discuss** and **Separate copies**, choose participants directly above the characters or in the mode menu. Click a character to return to one agent. During an `@` assignment, clicking a character adds a step. Choose **Back to one agent** to keep the message as plain text. **Restore steps** brings back the unchanged assignment. Replacing the message starts a new assignment. Each project has one active request at a time. Multiple agents can work on that request together.
 
 | Mode | What happens |
 | --- | --- |
@@ -69,6 +69,8 @@ While a built-in agent works, type to add instructions. Open **⋯** beside the 
 
 ### Assign work and review meetings
 
+If you switch away from a confirmed team, returning with the same draft restores its jobs. Confirm file access again before sending.
+
 Select **Divide work**, pick members and choose who assigns the work. Select **I will** or choose one or more PMs. Under **Advanced settings**, clear **Works on tasks** for a PM who only manages. For manual assignments or a single PM, open **Discussion limits** to adjust the budget and number of rounds. Multiple PMs show those settings automatically. Roles default to this task. **Can edit** allows changes to the original files for this task only, even if you remember roles. Review each permission request the CLI sends.
 
 - Without a PM, only agents with assignments work. Leave every job blank to send the goal to all workers. Members can ask questions and suggest changes. Only PMs can propose assignments.
@@ -85,8 +87,8 @@ Legacy API clients must explicitly set `allow_handoff: true` on each single-agen
 
 The DMG uses its own Git for local reviews. For source installations or SSH projects, the project Mac needs Git 2.38 or later. Every version starts from the current content of the folder, including uncommitted changes. Each agent asks before it starts. Choosing **Yes, start editing** covers that run, with no further prompts for individual edits.
 
-- Each card shows up to three changes from the agent’s reply, the file count and the verification status. If the reply has no clear results for this version, the card groups changed files instead. Expand **Read full reply** to see the original message. **Preview** shows saved HTML, Markdown, images or text from that version. Static previews disable scripts and external resources. You can still inspect changed sections. Expand **View code changes** or **View activity** for details.
-- A test status requires a recognized test command with an exit code for this version. Counts come from test runner summaries. For multiple commands, open **View activity** to see individual results. **Not verified** means no such result is available. A successful exit does not establish test coverage.
+- Each card shows up to three changes from the agent’s reply, the file count and the verification status. If the reply has no clear results for this version, the card groups changed files instead. Expand **Read full reply** to see the original message. **Preview** shows saved HTML, Markdown, images or text from that version. HTML previews include up to eight linked stylesheets and images from the saved project, including unchanged files. Scripts and network requests stay disabled. You can still inspect changed sections. Expand **View code changes** or **View activity** for details.
+- A test status requires a recognized test command with an exit code for this version. Counts come from test runner summaries. For multiple commands, open **View activity** to see individual results. After further edits, earlier results stay in **View activity** until you retest. **Not verified** means no result is available. A successful exit does not establish test coverage.
 - Choose **Use this version** to put a change in your folder or **Keep backup only** to set it aside. The card includes a recovery command.
 - When you select **Use this version**, AgentRoom checks for uncommitted changes, including new files created while you waited. If it finds any, it applies the edits without staging or committing anything. If both changed the same lines, the folder stays as it was.
 - If a merge conflicts, ask an agent to prepare a fix in a fresh worktree. Approve the new run and review the result before merging.

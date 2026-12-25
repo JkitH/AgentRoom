@@ -135,6 +135,29 @@ class ApprovalBrowser(ProjectService):
             self.assertEqual(attempts, [])
             browser.close()
 
+    def test_review_after_a_late_edit_keeps_old_results_only_in_the_log(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        self.api(f"projects/{pid}/repository", {})
+        self.api(f"agents/refresh?pid={pid}", {})
+        agents = ["claude", "codex"]
+        sent = self.api(f"projects/{pid}/send", {"mode":"worktree", "agents":agents,
+                        "text":"WORKTREE_TEST REVIEW_PAGE REVIEW_EVIDENCE EDIT_AFTER_TEST"})
+        self.allow_writers(pid, agents)
+        self.wait_done(pid)
+        rid = sent["message"]["worktrees"]["codex"]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page()
+            page.goto(self.url + "/?lang=zh-TW")
+            card = page.locator(f'.review[data-review="{rid}"]')
+            expect(card.locator(".review-check")).to_have_text("改檔後尚未驗證", timeout=30_000)
+            card.locator('[data-part="log"] summary').click()
+            expect(card.locator('[data-part="log"]')).to_contain_text("改檔前")
+            expect(card.locator('[data-part="log"]')).to_contain_text("9 項測試通過")
+            page.evaluate("I18N.set('en')")
+            expect(card.locator(".review-check")).to_have_text("Not verified since the last edit")
+            browser.close()
+
     def test_review_preview_and_evidence_follow_the_approved_version(self):
         pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
         base = f"projects/{pid}/"
@@ -173,13 +196,17 @@ class ApprovalBrowser(ProjectService):
                     summary("已修改訂單\n- 新增說明", "older"),
                     summary("Updated an old version.", undefined, {stopped:true}),
                     summary("修复登录问题。新增安全提示。"),
+                    summary("## 已完成\n- 已調整首頁文字。\n## 尚未執行\n### 付款\n- 新增退款按鈕"),
+                    summary("## 待處理\n- 修正付款流程\n## 已完成\n- 新增登入說明\n- 新增退款功能（未實作）"),
+                    summary("## Not implemented\n- Added payments\n## Changes\n- Fixed sign-in."),
                     summary("Added <img src=x onerror=alert(1)>")
                 ];
             }""", ids["codex"])
             self.assertEqual(examples, [
                 ["Fixed duplicate billing", "Updated cart", "Added help"],
                 ["已新增 codex.txt"], ["已新增 codex.txt"], ["已新增 codex.txt"],
-                ["修复登录问题", "新增安全提示"], ["Added <img src=x onerror=alert(1)>"]])
+                ["修复登录问题", "新增安全提示"], ["已調整首頁文字"], ["新增登入說明"],
+                ["Fixed sign-in"], ["Added <img src=x onerror=alert(1)>"]])
             # Neither the reply nor a stale, incomplete or failing command can establish success.
             states = page.evaluate("""id => {
                 const m = msgs.find(m => m.review?.id === id);
@@ -206,7 +233,7 @@ class ApprovalBrowser(ProjectService):
             self.assertEqual(len(reads), 1)
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
             b.locator('[data-decision="merge"]').click()
-            expect(b.locator("header")).to_contain_text("已採用")
+            expect(b.locator("header")).to_contain_text("已採用", timeout=20_000)
             self.assertEqual((self.project / "codex.txt").read_text(), "codex")
             a.locator('[data-decision="discard"]').click()
             a.locator('[data-part="backup"] summary').click()

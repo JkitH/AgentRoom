@@ -35,6 +35,24 @@ class TestEvidence(unittest.TestCase):
         self.assertEqual(acc.test_runs, [{"runner": "python3 -m pytest", "exit_code": 0},
                                          {"runner": "npm test", "exit_code": 1}])
 
+    def test_edits_invalidate_prior_and_overlapping_tests_but_keep_the_log(self):
+        from adapters import Acc, codex_parse, hermes_parse
+        acc = Acc(lambda _: None, lambda _: None)
+        event = {"type":"item.completed", "item":{"type":"command_execution", "status":"completed",
+                 "id":"check", "command":"pytest -q", "exit_code":0, "aggregated_output":"3 passed in 1s"}}
+        codex_parse(event, acc)
+        codex_parse(dict(event, type="item.started"), acc)
+        codex_parse({"type":"item.completed", "item":{"type":"file_change", "changes":[{"path":"a.py"}]}}, acc)
+        codex_parse(event, acc)
+        self.assertEqual([r.get("stale") for r in acc.test_runs], [True, True])
+        codex_parse(event, acc)
+        self.assertNotIn("stale", acc.test_runs[-1])
+        hermes_parse({"type":"tool_use", "id":"read", "name":"read_file", "input":{}}, acc)
+        self.assertNotIn("stale", acc.test_runs[-1])
+        hermes_parse({"type":"tool_use", "id":"write", "name":"write_file", "input":{}}, acc)
+        self.assertTrue(acc.test_runs[-1]["stale"])
+        self.assertEqual(acc.test_runs[-1]["passed"], 3)
+
     def test_counts_come_from_paired_completed_commands_only(self):
         from adapters import Acc, claude_parse, codex_parse, gemini_parse, hermes_parse
         from review_evidence import passed_count
@@ -125,6 +143,40 @@ class Worktrees(unittest.TestCase):
         for path in ("shared.txt", "../shared.txt"):
             with self.assertRaises(wt.ReviewError):
                 preview(path)
+
+    def test_unreported_edits_and_unchanged_preview_assets_use_the_frozen_version(self):
+        with wt.writer(self.store, self.repo, self.ids["claude"], "claude") as (cwd, _):
+            d = Path(cwd)
+            (d / "styles").mkdir()
+            (d / "styles/a b.css").write_text("b{color:red}")
+            (d / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        self.decide("claude", "merge")
+        ids = {"codex": "c" * 16, "claude": "d" * 16}
+        wt.prepare(self.store, self.repo, ids)
+        with wt.writer(self.store, self.repo, ids["codex"], "codex") as (cwd, _):
+            d = Path(cwd)
+            before = wt.test_tree(cwd)
+            (d / "pages").mkdir()
+            (d / "pages/one.html").write_text(
+                '<link rel="stylesheet" href="../styles/a%20b.css?v=1">'
+                '<img src="../logo.png#top"><img src="https://example.com/a.png">'
+                '<img src="../../logo.png"><img src="/logo.png"><img src="alias.png">')
+            (d / "pages/alias.png").symlink_to("../logo.png")
+            after = wt.test_tree(cwd)
+        (self.repo / "styles/a b.css").write_text("b{color:green}")
+        diff = wt.review(self.store, self.repo, ids["codex"], "diff", path="pages/one.html")
+        assets = diff["snapshot"]["assets"]
+        self.assertEqual(assets, {"../styles/a%20b.css":"b{color:red}",
+                                  "../logo.png":"data:image/png;base64,iVBORw0KGgo="})
+        runs = [{"tree":before}, {"tree":after}, {"tree":None}]
+        review = wt.review(self.store, self.repo, ids["codex"], "info")
+        self.assertEqual(review["tree"], self.git("rev-parse", diff["commit"] + "^{tree}"))
+        wt.match_test_runs(review["tree"], runs)
+        self.assertEqual(runs, [{"stale":True}, {}, {"stale":True}])
+        parser = wt.PreviewAssets("app/pages/a.html", "app")
+        parser.feed('<img src="../../secret.png"><img src="%2Foutside.png"><img src="bad%00.png">' +
+                    "".join(f'<img src="{i}.png">' for i in range(15)))
+        self.assertEqual(list(parser.paths), [f"{i}.png" for i in range(8)])
 
     def test_merge_one_recover_other(self):
         for agent in self.ids:
