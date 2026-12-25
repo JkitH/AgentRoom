@@ -69,6 +69,25 @@ if sys.argv[1:] == ["app-server"]:
                 if "HOLD_WRITER" in params["input"][0]["text"]:
                     await_release(Path(__file__).parent)
                 Path("codex.txt").write_text("codex")
+                if "REVIEW_PAGE" in params["input"][0]["text"]:
+                    Path("page.html").write_text('<link rel="stylesheet" href="theme.css"><h1>Review only</h1>' +
+                        '<script>document.body.innerHTML="EXECUTED"</script><img src="https://example.invalid/leak">' +
+                        '<a href="https://example.invalid/go">Link</a><meta http-equiv="refresh" content="0;url=/redirect">')
+                    Path("theme.css").write_text("h1{color:rgb(10, 20, 30)}")
+                    Path("note.md").write_text("# Summary")
+                    assert "條列實際完成的改動" in params["input"][0]["text"]
+                    answer = chr(10).join(["## 完成項目", "- **修正**結帳時的重複扣款。", "- 新增付款確認提示。",
+                                           "- 新增付款確認提示。", "- [ ] 改用新金流", "- ✅ 99 項測試通過",
+                                           "## 後續建議", "1. 新增退款頁面"])
+                    emit({"method":"item/completed","params":{"threadId":thread,"item":{
+                        "id":"answer","type":"agentMessage","phase":"final_answer","text":answer}}})
+                if "REVIEW_EVIDENCE" in params["input"][0]["text"]:
+                    item = {"id":"test","type":"commandExecution","command":"/bin/zsh -lc 'python3 -m pytest -q'"}
+                    emit({"method":"item/started","params":{"threadId":thread,"item":item}})
+                    item.update(status="completed", exitCode=0)
+                    if "REVIEW_PAGE" in params["input"][0]["text"]:
+                        item.update(aggregatedOutput="9 passed in 0.21s")
+                    emit({"method":"item/completed","params":{"threadId":thread,"item":item}})
                 emit({"method":"turn/completed","params":{"threadId":thread,"turn":{"status":"completed"}}})
                 break
             assert "ANALYSIS_TEST" in params["input"][0]["text"]

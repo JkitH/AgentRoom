@@ -17,6 +17,8 @@ const store = {
   set(k, v) { try { localStorage.setItem("ar." + k, v); } catch (e) {} },
 };
 
+document.documentElement.classList.toggle("reduce-motion", store.get("reduceMotion") === "1");
+
 let ORDER = ["claude", "hermes", "gemini", "codex"];
 let AG = {
   claude: { name: "Claude", color: "#E08262" },
@@ -604,18 +606,18 @@ function skippedHTML(m, done) {
   return `<div class="skipped"><span>沒有執行：</span>${left.map((s) => `<span class="no-i18n">${esc(s.name)}（${esc(s.text)}）</span>`).join("")}</div>`;
 }
 
-function agentMsgHTML(m) {
+function agentMsgHTML(m, version) {
   // What it said on the way: the start of its text, or kept apart when only its last words are the reply (Claude).
   const end = m.thought_end > 0 ? charsEnd(m.text, m.thought_end) : 0, said = end ? m.text.slice(0, end) : typeof m.thought === "string" ? m.thought : "";
+  const reply = m.text.slice(end).trimStart();
   const meta = [m.profile ? profileName(m.profile) : "", prettyModel(m.model), hhmm(m.ts), m.ms ? dur(m.ms) : ""].filter(Boolean).join(" · ");
   return `<div class="m agent" style="--c:${color(speakerId(m))}">
     <div class="av">${portrait(speakerId(m))}</div>
     <div class="said">
-    <div class="who"><b class="no-i18n">${esc(speaker(m))}</b>${m.phase && !m.step && handoffPhase[m.phase] ? `<span class="phase">${handoffPhase[m.phase]}</span>` : ""}<span class="meta">${esc(meta)}</span></div>
+    ${version ? "" : `<div class="who"><b class="no-i18n">${esc(speaker(m))}</b>${m.phase && !m.step && handoffPhase[m.phase] ? `<span class="phase">${handoffPhase[m.phase]}</span>` : ""}<span class="meta">${esc(meta)}</span></div>`}
     ${stepHTML(m.step)}
     ${m.assignment ? `<details class="assignment"><summary>看它收到的交代</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
-    ${processHTML(said, m.tools || [], (m.approvals || []).filter(settled))}
-    <div class="body">${md(m.text.slice(end).trimStart())}</div>
+    ${version ? "" : processHTML(said, m.tools || [], (m.approvals || []).filter(settled)) + `<div class="body">${md(reply)}</div>`}
     ${waitingHTML(m.approvals || [])}
     ${m.quota === "exhausted" || m.rate_limited ? `<details class="err-box"><summary>${m.rate_limited ? "暫時受到限流" : "額度已用完"}</summary><div class="no-i18n">${esc(m.error || "")}</div></details>` :
       m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
@@ -623,7 +625,7 @@ function agentMsgHTML(m) {
     ${m.unsent ? `<button type="button" class="btn soft sm" data-unsent="${esc(m.id)}">還原未送出的草稿</button>` : ""}
     ${m.quota || m.rate_limited ? "" : m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
     </div>
-  </div>`;
+  </div>` + (version ? reviewHTML(version, m.agent, m, said, reply, meta) : "");
 }
 
 // Every way out is a button beside the problem, so nobody has to look for a setting.
@@ -692,49 +694,158 @@ function changedLines(diff) {
   return lines.slice(start + 1).filter((l) => !l.startsWith("\\ ")).map((l) => (l.startsWith("@@") ? "⋯" : l));
 }
 
-function reviewHTML(id, agent, saved, error) {
+// Parse into an inert template. Only local assets from the exact same snapshot
+// may enter a scriptless frame. No navigation, forms, live files or network.
+function snapshotContent(snapshot) {
+  const {kind, data, assets = {}} = snapshot;
+  if (kind === "image") return `<img class="snapshot-image" src="${esc(data)}" alt="預覽成果">`;
+  if (kind === "text") return `<pre tabindex="0" class="no-i18n">${esc(data)}</pre>`;
+  const doc = document.createElement("template");
+  doc.innerHTML = kind === "markdown" ? md(data) : data;
+  const source = node => (node.getAttribute("href") || node.getAttribute("src") || "").replace(/^\.\//, "").split(/[?#]/)[0];
+  for (const node of doc.content.querySelectorAll('link[rel~="stylesheet"]')) {
+    const key = source(node);
+    if (!key.toLowerCase().endsWith(".css") || !Object.hasOwn(assets, key)) continue;
+    const style = document.createElement("style");
+    style.textContent = assets[key].replace(/<\/style/gi, "<\\/style");
+    node.replaceWith(style);
+  }
+  doc.content.querySelectorAll("script,link,meta,base,object,embed,iframe,frame,template,noscript,foreignObject").forEach(n => n.remove());
+  for (const node of doc.content.querySelectorAll("*")) {
+    const key = source(node);
+    for (const attr of [...node.attributes]) {
+      if (/^(on|src|href|xlink:href|action|formaction|ping|target|autofocus|poster|background)/i.test(attr.name))
+        node.removeAttribute(attr.name);
+    }
+    if (node.localName === "img" && Object.hasOwn(assets, key) && assets[key].startsWith("data:image/"))
+      node.setAttribute("src", assets[key]);
+  }
+  const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
+  const page = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}"><style>
+    body{font:16px/1.55 system-ui;overflow-wrap:anywhere;background:white;color:#242132} img{max-width:100%} pre{white-space:pre-wrap}
+    </style><div inert>${doc.innerHTML}</div>`;
+  return `<p>靜態預覽，不執行程式或載入外部資源。</p><iframe class="snapshot-frame" title="預覽成果" sandbox="" referrerpolicy="no-referrer" srcdoc="${esc(page)}"></iframe>`;
+}
+
+function reviewPreview(files, cache) {
+  const file = files.find(f => f.path === cache.path);
+  if (!file) return "";
+  const options = files.map(f => `<option class="no-i18n"${f === file ? " selected" : ""}>${esc(f.path)}</option>`).join("");
+  let text = "";
+  if (cache.diff?.match(/^@@ /m)) {
+    text = changedLines(cache.diff).filter(line => !line.startsWith("-")).map(line => line.replace(/^[+ ]/, "")).join("\n").trimEnd();
+  }
+  const content = file.status === "D" ? "<p>這個檔案已刪除。</p>"
+    : cache.fileError ? "" : cache.diff == null ? "<p>正在整理改了什麼…</p>"
+    : cache.snapshot ? snapshotContent(cache.snapshot)
+    : text ? `<p>修改後的片段</p><pre tabindex="0">${esc(text)}</pre>` : "<p>沒有可預覽的文字。</p>";
+  const snippet = cache.snapshot && text && (cache.snapshot.kind !== "text" || text !== cache.snapshot.data.trimEnd())
+    ? `<details data-part="snippet"><summary>修改後的片段</summary><pre class="no-i18n" tabindex="0">${esc(text)}</pre></details>` : "";
+  return `<div class="review-preview"><select aria-label="預覽檔案" class="sp-select" data-preview-file>${options}</select>${content}${snippet}</div>`;
+}
+
+function reviewSummary(reply, files, useReport) {
+  const items = useReport && files.length ? reportedChanges(reply) : [];
+  const body = reply ? `<div class="body">${md(reply)}</div>` : "";
+  const full = reply ? `<details data-part="reply"><summary>查看完整回覆</summary>${body}</details>` : "";
+  if (items.length) {
+    return `<div class="review-summary"><b>夥伴回報</b><ul class="no-i18n">${items.map(item => `<li>${esc(item)}</li>`).join("")}</ul></div>` + full;
+  }
+  // For older replies or a different commit, use only changes visible in Git.
+  const groups = {A: [], M: [], D: []};
+  const labels = {A:"已新增", M:"已修改", D:"已刪除"};
+  for (const file of files) (Object.hasOwn(groups, file.status) ? groups[file.status] : groups.M).push(file.path);
+  const rows = Object.entries(groups).filter(([,paths]) => paths.length).map(([status,paths]) =>
+    `<li><span>${labels[status]}</span> <span class="no-i18n">${esc(paths.slice(0,2).join("、"))}${paths.length > 2 ? "…" : ""}</span></li>`);
+  const changes = rows.length ? `<div class="review-summary"><ul>${rows.join("")}</ul></div>` : "";
+  return changes + (!files.length && reply.length <= 140 && reply.split("\n").length <= 3 ? body : full);
+}
+
+function reviewHTML(id, agent, m, said = "", reply = "", meta = "") {
   const cache = reviewCache.get(id);
-  const r = cache?.review || saved;
-  const heading = `${aname(agent)} 這一版`;
-  if (!r) return `<section class="review" data-review="${esc(id)}"><b>${esc(heading)}</b>
-    <span>${esc(cache?.error || error || "正在整理改了什麼…")}</span>
-    ${cache?.error ? '<button data-decision="refresh">重新讀取</button>' : ""}</section>`;
-  const pending = r.status === "ready" || r.status === "conflict";
+  const r = cache?.review || m?.review;
+  const files = r?.files || [];
+  const pending = r && ["ready", "conflict"].includes(r.status);
   const disabled = !cache?.review || cache.busy ? "disabled" : "";
   const button = (act, label) => `<button type="button" data-decision="${act}" ${disabled}>${esc(label)}</button>`;
+  const sameVersion = m?.review?.commit && m.review.commit === r?.commit;
+  const summary = reviewSummary(reply, files, sameVersion && !m.error && !m.stopped && !m.interrupted);
+  const log = processInside(said, m?.tools || [], (m?.approvals || []).filter(settled));
+  // Only native command results recorded for this version count. A reply, a launch approval
+  // or a started tool cannot prove success, nor can a result from a different snapshot.
+  const tests = sameVersion
+    ? (m.test_runs || []).filter(t => Number.isInteger(t.exit_code) && t.runner) : [];
+  const failed = tests.some(t => t.exit_code !== 0);
+  const count = t => t.exit_code === 0 && Number.isSafeInteger(t.passed) && t.passed > 0 ? `${t.passed} 項測試通過` : "";
+  const status = failed ? "測試指令失敗" : tests.length === 1 && count(tests[0]) ? count(tests[0]) :
+    tests.length ? "測試指令成功" : "尚未驗證";
+  const evidence = tests.map(t => `<code>${esc(t.runner)} · exit ${esc(t.exit_code)}</code>` +
+    (count(t) ? ` <span>${count(t)}</span>` : "")).join("");
+  const error = cache?.error || cache?.fileError || r?.cleanup_error || (!r && m?.review_error);
+  const loading = cache?.diff == null;
   return `<section class="review" data-review="${esc(id)}">
-    <header><b>${esc(heading)}</b><span>${esc(decisionText[r.status] || r.status)}</span></header>
-    ${r.conflicts?.length ? `<p class="review-error">撞到的檔案：${r.conflicts.map(esc).join("、")}</p>` : ""}
-    <div class="review-files">${r.files?.map(f => `<button type="button" data-file="${esc(f.path)}" ${disabled} aria-expanded="${cache?.path === f.path}"><b>${esc(changeText[f.status] || f.status)}</b><span class="no-i18n">${esc(f.path)}</span><i>${cache?.path === f.path ? "收起" : "看內容"}</i></button>`).join("") || "<span>沒有改到檔案</span>"}</div>
-    ${cache?.path ? `<pre tabindex="0" class="review-patch${cache.diff == null ? " ui-label" : ""}">${(cache.diff == null ? ["正在整理改了什麼…"] : changedLines(cache.diff)).map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
-    ${r.backup ? `<details><summary>想找回這一版</summary><p>在終端機執行：</p><code class="no-i18n">${esc(r.recovery_command || `git branch recovered-${id} ${r.backup}`)}</code></details>` : ""}
-    ${cache?.error || r.cleanup_error ? `<p class="review-error">${esc(cache?.error || r.cleanup_error)}</p>` : ""}
+    <header class="who"><b>${esc(m ? speaker(m) : aname(agent))} 這一版</b><span>${r ? esc(decisionText[r.status] || r.status) : "正在整理改了什麼…"}</span><span class="meta">${esc(meta)}</span></header>
+    ${summary}
+    ${r ? `<div class="review-facts"><span>${files.length ? `變更 ${files.length} 個檔案` : "沒有改到檔案"}</span><span class="review-check${failed ? " review-error" : ""}">${status}</span></div>` : ""}
+    ${r?.conflicts?.length ? `<p class="review-error">撞到的檔案：${r.conflicts.map(esc).join("、")}</p>` : ""}
+    ${error ? `<p class="review-error">${esc(error.replaceAll("「用這一版」", "「採用這版」"))}</p>` : ""}
     ${cache?.error && !cache.review ? '<button data-decision="refresh">重新讀取</button>' : ""}
-    ${pending ? `<p class="review-note">選了就會放進你的資料夾。</p>` : ""}
-    <footer>${pending ? button("merge", "用這一版") + button("discard", "不用，先備份起來") + (r.status === "conflict" ? eligible("worktree").map(a => button("resolve-" + a, "請 " + aname(a) + " 整理")).join("") : "")
-        : r.cleaned ? "<span>副本已經清掉</span>" : button(r.status === "merged" ? "merge" : "discard", "再清一次副本")}</footer>
+    ${pending ? `<p class="review-note">採用會更新資料夾，備份會保留這版並清掉副本。</p>` : ""}
+    <footer>${files.length ? `<button type="button" data-decision="preview" aria-expanded="${!!cache?.preview}" ${disabled}>${cache?.preview ? "收起預覽" : "預覽成果"}</button>` : ""}
+      ${pending ? button("merge", "採用這版") + button("discard", "只留備份") + (r.status === "conflict" ? eligible("worktree").map(a => button("resolve-" + a, "請 " + aname(a) + " 整理")).join("") : "")
+        : !r ? "" : r.cleaned ? "<span>副本已經清掉</span>" : button(r.status === "merged" ? "merge" : "discard", "再清一次副本")}</footer>
+    ${cache?.preview ? reviewPreview(files, cache) : ""}
+    ${r?.backup ? `<details data-part="backup"><summary>想找回這一版</summary><p>在終端機執行：</p><code class="no-i18n">${esc(r.recovery_command || `git branch recovered-${id} ${r.backup}`)}</code></details>` : ""}
+    ${files.length ? `<details data-part="diff"><summary>查看程式碼差異</summary>
+      <div class="review-files">${files.map(f => `<button type="button" data-file="${esc(f.path)}" ${disabled} aria-expanded="${cache?.path === f.path}"><b>${esc(changeText[f.status] || f.status)}</b><span class="no-i18n">${esc(f.path)}</span><i>${cache?.path === f.path ? "收起" : "看內容"}</i></button>`).join("")}</div>
+      ${cache?.path && !cache.fileError ? `<pre tabindex="0" class="review-patch${loading ? " ui-label" : ""}">${(loading ? ["正在整理改了什麼…"] : changedLines(cache.diff)).map(line => `<span class="${line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}">${esc(line)}</span>`).join("\n")}</pre>` : ""}
+    </details>` : ""}
+    ${log || evidence ? `<details data-part="log"><summary>查看執行紀錄</summary>${evidence}${log}</details>` : ""}
   </section>`;
 }
 
 function loadVisibleReviews() {
   const pid = cur?.id;
-  for (const el of document.querySelectorAll("[data-review]")) {
+  for (const el of document.querySelectorAll(".review[data-review]")) {
     const id = el.dataset.review;
     if (reviewCache.has(id)) continue;
     const cache = {};
     reviewCache.set(id, cache);
-    api(`/projects/${pid}/reviews/${id}`).then(async review => {
-        cache.review = review;
-        // Nobody can choose between two file names, so the first change is already open.
-        const first = review.files?.[0]?.path;
-        if (!first || !["ready", "conflict"].includes(review.status)) return;
-        cache.path = first;
-        await api(`/projects/${pid}/reviews/${id}?path=${encodeURIComponent(first)}`).then(r => { if (cache.path === first) cache.diff = r.diff; }, () => { cache.path = null; });
-      })
+    api(`/projects/${pid}/reviews/${id}`).then(review => { cache.review = review; })
       .catch(e => { cache.error = e.message; })
       .finally(() => { if (cur?.id === pid && reviewCache.get(id) === cache) render(); });
   }
 }
+
+async function readReviewFile(id, path) {
+  const cache = reviewCache.get(id), pid = cur.id;
+  if (!cache?.review || cache.busy) return;
+  const request = cache.request = Symbol();
+  cache.path = path;
+  cache.diff = cache.snapshot = null;
+  cache.fileError = "";
+  render();
+  try {
+    const result = await api(`/projects/${pid}/reviews/${id}?path=${encodeURIComponent(path)}`);
+    if (cache.request !== request) return;
+    if (result.commit !== cache.review.commit) throw new Error("這一版剛剛更新過，請再看一次。");
+    cache.diff = result.diff;
+    cache.snapshot = result.snapshot;
+  } catch (e) {
+    if (cache.request !== request) return;
+    cache.fileError = e.message;
+    cache.path = null;
+    cache.preview = false;
+  }
+  if (cur?.id === pid && reviewCache.get(id) === cache) render();
+}
+
+$("#msgs").addEventListener("change", e => {
+  if (!e.target.matches("[data-preview-file]")) return;
+  const id = e.target.closest(".review").dataset.review;
+  const file = reviewCache.get(id)?.review?.files[e.target.selectedIndex];
+  if (file) readReviewFile(id, file.path);
+});
 
 $("#msgs").addEventListener("click", async e => {
   const btn = e.target.closest("[data-decision], [data-file]");
@@ -745,23 +856,33 @@ $("#msgs").addEventListener("click", async e => {
   const cache = reviewCache.get(id), action = btn.dataset.decision;
   if (action === "refresh") { reviewCache.delete(id); render(); return; }
   if (!cache?.review || cache.busy) return;
+  if (action === "preview") {
+    cache.preview = !cache.preview;
+    if (cache.preview && !cache.path) {
+      const files = cache.review.files, present = files.filter(f => f.status !== "D");
+      const first = present.find(f => /\.html?$/i.test(f.path)) ||
+        present.find(f => /\.(md|markdown|png|jpe?g|gif|webp)$/i.test(f.path)) || present[0] || files[0];
+      return readReviewFile(id, first.path);
+    }
+    return render();
+  }
+  if (btn.hasAttribute("data-file")) {
+    if (cache.path !== btn.dataset.file) return readReviewFile(id, btn.dataset.file);
+    cache.request = cache.path = null;
+    cache.preview = false;
+    return render();
+  }
   const route = `/projects/${pid}/reviews/${id}`;
   try {
     cache.error = "";
-    if (btn.hasAttribute("data-file")) {
-      const path = btn.dataset.file;
-      if (cache.path === path) { cache.path = null; render(); return; }
-      cache.path = path; cache.diff = null; render();
-      const result = await api(route + "?path=" + encodeURIComponent(path));
-      if (cache.path === path) cache.diff = result.diff;
-    } else if (action.startsWith("resolve-")) {
+    if (action.startsWith("resolve-")) {
       cache.busy = true; render();
       await api(route, {method: "POST", body: {action: "resolve", agent: action.slice(8), commit: cache.review.commit,
         ui_language: I18N.lang, expected_remote_revision: onHost() ? groupRevision : undefined}});
     } else {
       cache.busy = true; render();
       const result = await api(route, {method: "POST", body: {action, commit: cache.review.commit}});
-      reviewCache.set(id, {review: result});
+      if (cur?.id === pid && reviewCache.get(id) === cache) reviewCache.set(id, {review: result});
     }
   } catch (err) { cache.error = err.message; }
   finally { cache.busy = false; if (cur?.id === pid) render(); }
@@ -786,7 +907,7 @@ function render() {
   for (const m of msgs) {
     if (m.role === "user") {
       if (m.team) {
-        h += `<div class="m user">${filesHTML(m.files)}<div class="bubble">${bubbleText(m.text)}</div><div class="to">團隊協作</div></div>` + Teams.card(m.id);
+        h += `<div class="m user">${filesHTML(m.files)}<div class="bubble">${bubbleText(m.text)}</div><div class="to">分工合作</div></div>` + Teams.card(m.id);
         lastTo = null;
         continue;
       }
@@ -799,7 +920,7 @@ function render() {
       const handover = !m.action && !m.agents && !m.steps && lastTo !== null && lastTo !== to;
       if (!m.action || m.action === "takeover") lastTo = to;
       if (handover) h += `<div class="pass"><span class="tiny">${portrait(speakerId(m))}</span><span>換 <b class="no-i18n">${esc(who)}</b> 接手</span></div>`;
-      const mode = m.agents && (m.worktrees ? "各做一版" : m.direct_writer ? `${anyName(m.direct_writer, aname(m.direct_writer))} 動手改，其他人看` : "大家一起看");
+      const mode = m.agents && (m.worktrees ? "各做一版" : m.direct_writer ? `${anyName(m.direct_writer, aname(m.direct_writer))} 動手改，其他人看` : "一起討論");
       h += `<div class="m user" style="--c:${color(speakerId(m))}">${filesHTML(m.files)}${m.text ? `<div class="bubble">${bubbleText(m.text)}</div>` : ""}` +
         (m.agents ? `<div class="to">${mode}</div>` : "") +
         (m.action ? `<div class="to"><span class="no-i18n">${route}${esc(who)}</span> · <span>${esc(LiveTask.labels[m.action])}</span>${position}</div>` : "") +
@@ -811,9 +932,8 @@ function render() {
         for (const a of m.agents) {
           const done = pairedReplies.get(m.id + a);
           const live = runs.find(r => r.user_id === m.id && r.agent === a);
-          h += `<div class="one">` + (done ? agentMsgHTML(done) : live ? liveHTML(live) : "");
-          if (m.worktrees?.[a] && !live && !done?.prepare_failed && !done?.cancelled_checkout)
-            h += reviewHTML(m.worktrees[a], a, done?.review, done?.review_error);
+          const version = !live && !done?.prepare_failed && !done?.cancelled_checkout && m.worktrees?.[a];
+          h += `<div class="one">` + (done ? agentMsgHTML(done, version) : live ? liveHTML(live) : version ? reviewHTML(version, a) : "");
           h += `</div>`;
         }
         h += `</div>`;
@@ -830,12 +950,19 @@ function render() {
   }
   const fresh = !!cur && !msgs.length && !runs.length;
   document.body.classList.toggle("fresh", fresh);
+  $("#resetBtn").hidden = !cur || !msgs.length;
   if (fresh) h = `<h2 class="hello">「<span class="no-i18n">${esc(cur.name)}</span>」今天要做什麼？</h2>`;
   // A sync or another writer's review can redraw the room while someone is reading a card. Keep that card as it is.
   const expanded = [...box.querySelectorAll(".live .live-process details[open]")].map(el => el.closest(".live").id);
   const reading = new Map([...box.querySelectorAll(".live-approvals .approval")].map(card => [card.dataset.approval, card]));
   const focused = document.activeElement?.closest(".live-approvals .approval") && document.activeElement;
+  const openParts = [...box.querySelectorAll(".review details[open][data-part]")].map(el =>
+    [el.closest(".review").dataset.review, el.dataset.part]);
   box.innerHTML = h;
+  for (const [id, part] of openParts) {
+    const detail = box.querySelector(`.review[data-review="${CSS.escape(id)}"] [data-part="${part}"]`);
+    if (detail) detail.open = true;
+  }
   for (const card of box.querySelectorAll(".live-approvals .approval")) {
     const same = reading.get(card.dataset.approval);
     if (same) card.replaceWith(same);
@@ -1036,9 +1163,17 @@ function renderSwitch() {
   });
   const mode = $("#modeBtn");
   mode.hidden = !!runs.length || !!LiveTask.lead() || !!Teams.current() || ORDER.length < 2;
-  const modeName = paired;
-  const label = modeName === "team" ? "團隊協作" : !modeName ? "一位回答" : modeName === "analysis" ? "大家一起看" : "各做一版";
+  const modeName = groupDraft?.mode || paired;
+  const label = plan ? "本次接力" : modeName === "team" ? "分工合作" : !modeName ? "一位回答" : modeName === "analysis" ? "一起討論" : "各做一版";
   if (mode.dataset.label !== label) { mode.dataset.label = label; mode.innerHTML = label + DOWN_SVG; }
+  // On the empty desk the caption invites collaboration. Keep the actual
+  // selection in the tooltip and restore it as soon as there is a draft.
+  const invite = !modeName && !plan && !groupDraft && composerEmpty();
+  if (invite !== mode.hasAttribute("data-tip")) {
+    if (invite) mode.dataset.tip = label;
+    else delete mode.dataset.tip;
+    mode.firstChild.textContent = invite ? "多人協作" : label;
+  }
   if (mode.hidden) closeModes();
   else if (!$("#modeMenu").hidden) renderModes();
   $("#composer").style.setProperty("--c", color(groupDraft?.agents[0] || selected));
@@ -1050,8 +1185,7 @@ function renderSwitch() {
 function pickFromBench(a, button) {
   const run = runOf(a);
   if (run && awaitingApproval(run) && (selected === a || !run.live)) return showApproval(run.run_id);
-  if (Teams.current() || paired === "team") return Teams.edit();
-  if (groupDraft?.address) return toast("請修改訊息開頭的 @點名來更換夥伴。");
+  if (Teams.current()) return Teams.edit();
   const called = plan && !runs.length && mentionItems().find(x => x.agent === a);
   if (called) {  // everyone already has a job in the message: a click adds the next one
     const inp = $("#input"), gap = inp.value && !/\s$/.test(inp.value) ? " " : "";
@@ -1060,6 +1194,8 @@ function pickFromBench(a, button) {
     autosize(); inp.focus();
     return;
   }
+  if (button.getAttribute("aria-disabled") === "true") return openAgentPopover(a, button, true);
+  if (groupDraft && !runs.length && !LiveTask.lead()) return solo(a);
   if (!paired) {
     const again = selected === a;
     pick(a);
@@ -1069,18 +1205,21 @@ function pickFromBench(a, button) {
     else closeAgentPopover();
     return;
   }
-  if (!["analysis", "worktree", "nogit"].includes(paired)) return;
-  if (button.getAttribute("aria-disabled") === "true") return openAgentPopover(a, button, true);
-  draftApproval = null;
-  participants = participants.includes(a) ? participants.filter(k => k !== a) : [...participants.filter(k => participantType(k) !== participantType(a)), a];
-  renderComposer(); $("#input").focus();
 }
 
-/* The mode is explicit. A mention can suggest a one-off assignment. */
+// Explicit @steps retain the click-to-append shortcut. Leaving a collaboration
+// keeps the message literal, so an @address can't override the person just picked.
+function solo(a) {
+  closeModes();
+  assign.access.clear();
+  if (plan || groupDraft?.address || (paired && /[@＠]/.test($("#input").value))) assign.off = true;
+  pick(a);
+  closeSlash();
+}
+
 const MODES = [
-  ["one", "mode-one", "一位回答", "選一位，需要時它可以動手改檔案。"],
-  ["analysis", "pair-toggle", "大家一起看", "選兩到四位各自回答，只看不改。"],
-  ["team", "team-toggle", "團隊協作", "自行指派工作，或授權 PM 協商與分工。"],
+  ["analysis", "pair-toggle", "一起討論", "選兩到四位各自回答，只看不改。"],
+  ["team", "team-toggle", "分工合作", "自己指派，或請夥伴討論分工。"],
   ["worktree", "worktree-toggle", "各做一版", "選兩到四位各改一份，你再挑一份用。"],
 ];
 function closeModes(refocus) {
@@ -1107,26 +1246,39 @@ async function checkGroups() {
 }
 function renderModes() {
   const menu = $("#modeMenu"), now = ["analysis", "team"].includes(paired) ? paired : paired ? "worktree" : "one";
+  const checked = plan ? "team" : groupDraft?.mode === "analysis" ? "analysis" : now;
+  const manual = !plan && !groupDraft?.address && ["analysis", "worktree", "nogit"].includes(paired);
   const checking = checkingGroups === cur?.id;
   const needsUpdate = onHost() && !groupRevision && ORDER.some(a => stateOf(a) === "ok");
   const reason = hostUpdating ? "正在更新遠端電腦，好了就能選。" : checking ? "正在檢查遠端夥伴…" : needsUpdate ? "另一台電腦需要更新，請按「重新連線」。"
     : onHost() && !groupRevision ? "無法確認遠端夥伴的狀態，請檢查連線。" : "";
   let html = MODES.map(([k, cls, name, about]) => {
-    const can = k === "one" || k === now || (k === "team" ? Teams.available() : hasGroup(k));
+    const can = k === now || (k === "team" ? !!plan || Teams.available() : hasGroup(k));
     const missing = k === "worktree" ? "現在沒有兩位以上能在這個資料夾各做一版。" : "要有兩位以上準備好的夥伴。";
-    return `<button type="button" role="menuitemradio" class="${cls}" data-mode="${k}" aria-checked="${k === now}"${can ? "" : " disabled"}>${CHK_SVG}<b>${name}</b>` +
-      `<small>${can ? about : reason || missing}</small></button>`;
+    return `<button type="button" role="menuitemradio" class="${cls}" data-mode="${k}" aria-checked="${k === checked}"${can ? "" : " disabled"}>${CHK_SVG}<b>${name}</b>` +
+      `<small>${plan && k === "team" ? "調整這次的接力分工。" : can ? about : reason || missing}</small></button>`;
   }).join("");
+  if (manual) {
+    const available = eligible(paired === "analysis" ? "analysis" : "worktree");
+    html += `<div class="mode-members" role="group" aria-label="選擇成員"><span>選擇成員</span>` +
+      available.map(a => `<button type="button" role="menuitemcheckbox" data-member="${esc(a)}" aria-checked="${participants.includes(a)}">
+        ${CHK_SVG}<span class="no-i18n">${esc(aname(a))}</span></button>`).join("") + "</div>";
+  }
+  if (plan && Teams.available()) html += '<button type="button" role="menuitem" data-team-settings>改用團隊設定</button>';
+  if (plan || groupDraft) {
+    html += '<button type="button" role="menuitem" class="mode-one">回到一位回答</button>';
+  }
   if (onHost() && (!hasGroup("analysis") || !hasGroup("worktree")) && !checking && !hostUpdating) {
     html += `<button type="button" role="menuitem" data-group-action="${needsUpdate ? "pair" : "check"}"><b>${needsUpdate ? "重新連線" : "再檢查一次"}</b></button>`;
   }
   if (menu._html === html && !menu.hidden) return;
-  const focus = menu.contains(document.activeElement) && document.activeElement.dataset.mode;
+  const active = menu.contains(document.activeElement) && document.activeElement.dataset;
+  const focus = active?.member ? `[data-member="${CSS.escape(active.member)}"]` : `[data-mode="${active?.mode}"]:enabled`;
   menu._html = html;
   menu.innerHTML = html;
   menu.hidden = false;
   floatBy(menu, $("#modeBtn"), true);
-  (menu.querySelector(`[data-mode="${focus}"]:enabled`) || menu.querySelector("[aria-checked=true]") || menu.querySelector("button")).focus({ focusVisible: false });
+  (menu.querySelector(focus) || menu.querySelector("[aria-checked=true]:enabled") || menu.querySelector("button:enabled") || menu).focus({ focusVisible: false });
 }
 function openModes() {
   closeAgentPopover();
@@ -1139,11 +1291,21 @@ $("#modeMenu").onclick = (e) => {
   const action = e.target.closest("[data-group-action]")?.dataset.groupAction;
   if (action === "check") return checkGroups();
   if (action === "pair") return repairHost();
-  const b = e.target.closest("button[data-mode]");
+  if (e.target.closest(".mode-one")) return solo(selected);
+  const member = e.target.closest("[data-member]")?.dataset.member;
+  if (member) {
+    draftApproval = null;
+    participants = participants.includes(member) ? participants.filter(k => k !== member) :
+      [...participants.filter(k => participantType(k) !== participantType(member)), member];
+    renderComposer();
+    return;
+  }
+  const b = e.target.closest("button[data-mode], [data-team-settings]");
   if (!b) return;
   const mode = b.dataset.mode;
   closeModes();
-  if (mode === "team") {
+  if (plan && mode === "team") return reviewPlan();
+  if (mode === "team" || b.hasAttribute("data-team-settings")) {
     paired = "team";
     draftApproval = null;
     participants = initialParticipants("analysis");
@@ -1154,7 +1316,6 @@ $("#modeMenu").onclick = (e) => {
   Teams.resetDraft();
   if (b.getAttribute("aria-checked") === "true" && !plan && !groupDraft?.address) return $("#input").focus();
   assign.access.clear();
-  if (mode === "one" && (plan || groupDraft?.address)) assign.off = true;
   if (mode === "worktree") { paired = false; return selectWorktrees(); }
   draftApproval = null;
   paired = mode === "analysis" ? "analysis" : false;
@@ -1163,8 +1324,9 @@ $("#modeMenu").onclick = (e) => {
 };
 $("#modeMenu").onkeydown = (e) => {
   const items = [...$("#modeMenu").querySelectorAll("button:not(:disabled)")], i = items.indexOf(document.activeElement);
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
+  if (items.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeModes(true); }
+  if (e.key === "Tab") closeModes(true);
 };
 
 /* put a floating card next to the thing it is about, above it when there is room */
@@ -1303,6 +1465,19 @@ function renderApprovalHint(draft, running) {
     draftApproval = {pid: cur.id, text, names: handleNames().map(n => n.name), revision: chatPolicy?.revision,
       task: LiveTask.binding(), ...target};
   } else {
+    // Editing a granted job revokes its write access. Keep all recipient and
+    // policy checks intact, including changes to other steps on a remote host.
+    if (draft.steps && draftApproval.group === "steps" && draftApproval.text !== text && !changedRecipient(target)) {
+      const modes = draftApproval.mode.split("\n"), revisions = draftApproval.remoteRevision.split("\n");
+      draft.steps.forEach((step, i) => {
+        if (step.access === "read" && modes[i] !== "readonly") {
+          modes[i] = "readonly";
+          revisions[i] = step.revision || "";
+        }
+      });
+      draftApproval.mode = modes.join("\n");
+      draftApproval.remoteRevision = revisions.join("\n");
+    }
     draftApproval.text = text;
   }
   const agent = running?.agent || recipient;
@@ -1343,39 +1518,190 @@ $("#approvalHint").onclick = (e) => { if (e.target.closest(".ask")) policyManage
 /* Who does what, in order, and who may change files. Shown before anything is sent. */
 const askText = {interactive: "會先問你", ssh_interactive: "會先問你", legacy_handoff: "接手前會先問你"};
 const policyAsks = {auto: "一般的事不問你", allow: "都不會先問你"};
-const planMode = {analysis: "目前是「大家一起看」，所以先設成只看。", direct: "目前是多人模式，所以先設成只看。"};
+const assignBox = $("#assignBox");
+let reviewing = null, editingSteps = null;
+function planRights(steps) {
+  const writes = steps.flatMap((s, i) => s.access === "write" ? [i + 1] : []);
+  return writes.length ? `第 ${writes.join("、")} 步可直接修改原檔` : "大家只看不改";
+}
+function reviewKey(draft) {
+  if (!cur || !draft?.steps || runs.length || LiveTask.lead() || hostOffline(cur)) return null;
+  return JSON.stringify([cur.id, draft, chatPolicy?.revision, pending.map(p => [p.id, p.status]), LivePlan.backup()]);
+}
+function reviewPlan() {
+  if (!plan || changedRecipient(draftTarget(plan))) return toast(recipientChanged);
+  editingSteps = null;
+  $("#assignResetHint").hidden = true;
+  $("#assignAdjust").textContent = "調整分工";
+  $("#assignEdit").textContent = "返回編輯";
+  $("#assignConfirm").textContent = "確認分派";
+  reviewing = reviewKey(plan);
+  if (!reviewing) return;
+  let remote = false;
+  const rows = plan.steps.map((s, i) => {
+    const own = s.mode === "interactive" && !remote ? policyAsks[chatPolicy?.mode] : "";
+    remote ||= s.mode === "ssh_interactive";
+    const how = s.error ? `<small class="bad">${esc(s.error)}</small>` : s.access === "read" ? ""
+      : `<small${askText[s.mode] && !own ? "" : ' class="bad"'}>${own || askText[s.mode] || DIRECT}</small>`;
+    return `<li style="--c:${color(s.agent)}"><span class="tiny">${portrait(s.agent)}</span>
+      <div class="job"><b class="no-i18n" id="stepName${i}">${i+1}. ${esc(s.name)}</b>
+      <span class="no-i18n">${esc(s.text)}</span>${how}</div>
+      <select class="access" aria-labelledby="stepName${i}" data-step="${i}">
+        <option value="read">只看</option><option value="write"${s.access === "write" ? " selected" : ""}>可改原檔</option>
+      </select></li>`;
+  }).join("");
+  $("#assignSteps").innerHTML = (plan.context ? `<p class="shared"><span>大家都會看到：</span><span class="no-i18n">${esc(plan.context)}</span></p>` : "") +
+    `<ol>${rows}</ol>`;
+  $("#assignCount").textContent = I18N.t(`共 ${plan.steps.length} 步`);
+  $("#assignRights").textContent = I18N.t(planRights(plan.steps));
+  $("#assignConfirm").disabled = !!planIssue(plan);
+  if (!assignBox.open) {
+    assignBox.showModal();
+    $("#assignSteps").scrollTop = 0;
+  }
+}
+// Keep the card edits separate until they round-trip through the same @ parser
+// as the composer. A newly typed mention must never silently add a recipient.
+function cardJob(row) {
+  return {called: row.querySelector(".step-owner").value, text: row.querySelector(".step-task").value.trim()};
+}
+// Grants in the editor belong to one row and the exact job at the time of consent.
+// Leave the original draft untouched until the user applies the edits.
+function stageAccess(row) {
+  const access = row.querySelector(".access");
+  if (access.value === "write") editingSteps.grants.set(row, JSON.stringify(cardJob(row)));
+  else editingSteps.grants.delete(row);
+}
+function showEditorRights() {
+  const rows = [...$("#assignSteps").querySelectorAll("li")];
+  $("#assignRights").textContent = I18N.t(planRights(rows.map(row => ({access: row.querySelector(".access").value}))));
+}
+function editSteps() {
+  if (!reviewing || reviewing !== reviewKey(plan)) return;
+  const candidates = mentionItems().map(x => x.insert);
+  const names = handleNames(), addresses = Assign.parse(plan.text, names, assign.plain).known;
+  editingSteps = {names: JSON.stringify(names), grants: new Map()};
+  $("#assignSteps").querySelectorAll("li").forEach((li, i) => {
+    const step = plan.steps[i], job = li.querySelector(".job");
+    const called = plan.text.slice(addresses[i].at + 1, addresses[i].end);
+    const owners = [called, ...candidates.filter(n => n.toLowerCase() !== called.toLowerCase())];
+    job.innerHTML = `<select class="step-owner no-i18n" aria-label="${esc(I18N.t("負責人"))} ${i+1}">` +
+      owners.map(n => `<option>${esc(n)}</option>`).join("") +
+      `</select><textarea class="step-task" rows="2" aria-label="${esc(I18N.t("工作內容"))} ${i+1}"></textarea>`;
+    job.querySelector("textarea").value = step.text;
+    const access = li.querySelector(".access");
+    stageAccess(li);
+    access.removeAttribute("aria-labelledby");
+    access.setAttribute("aria-label", I18N.t("檔案權限") + " " + (i+1));
+  });
+  $("#assignAdjust").textContent = "取消調整";
+  $("#assignConfirm").textContent = "完成調整";
+  $("#assignConfirm").disabled = false;
+  $("#assignResetHint").hidden = false;
+  showEditorRights();
+  $("#assignSteps .step-owner")?.focus();
+}
+function saveSteps() {
+  if (!editingSteps || reviewing !== reviewKey(addressedDraft($("#input").value.trim())) ||
+      editingSteps.names !== JSON.stringify(handleNames())) {
+    assignBox.close();
+    toast("分工已變更，請確認新的步驟再送出。");
+    return false;
+  }
+  const rows = [...$("#assignSteps").querySelectorAll("li")];
+  const tasks = rows.map(cardJob);
+  const raw = [plan.context, ...tasks.map(t => `@${t.called} ${t.text}`)].filter(Boolean).join("\n");
+  const next = addressedDraft(raw);
+  const invalid = tasks.findIndex((t,i) => !t.text || t.called.toLowerCase() !== next.steps?.[i]?.called.toLowerCase() || t.text !== next.steps?.[i]?.text);
+  if (invalid >= 0 || next.unknown?.length || next.steps?.length !== tasks.length || next.context !== plan.context) {
+    const field = rows[Math.max(0, invalid)].querySelector("textarea");
+    field.focus();
+    $("#assignRights").textContent = !field.value.trim() ? "請補上工作內容。" : "分工格式有變，請檢查工作內容或回原文編輯。";
+    return false;
+  }
+  for (const step of plan.steps) assign.access.delete(step.slot);
+  rows.forEach((row, i) => {
+    if (editingSteps.grants.get(row) === JSON.stringify(tasks[i])) assign.access.set(next.steps[i].slot, "write");
+  });
+  if (next.steps.some((step, i) => (assign.access.get(step.slot) || "read") !== plan.steps[i].access)) draftApproval = null;
+  if (tasks.some((t,i) => t.text !== plan.steps[i].text || t.called.toLowerCase() !== plan.steps[i].called.toLowerCase())) $("#input").value = raw;
+  reviewing = editingSteps = null;
+  autosize();
+  return true;
+}
+$("#assignAdjust").onclick = () => {
+  if (!editingSteps) return editSteps();
+  reviewPlan();
+  $("#assignAdjust").focus();
+};
+$("#assignSteps").oninput = e => {
+  if (!editingSteps) return;
+  const li = e.target.closest("li");
+  if (!e.target.matches(".access")) li.querySelector(".access").value = "read";
+  stageAccess(li);
+  showEditorRights();
+  if (e.target.matches(".step-owner")) {
+    const owner = handleNames().find(n => n.name.toLowerCase() === e.target.value.toLowerCase());
+    if (owner) li.querySelector(".tiny").innerHTML = portrait(draftAgent(owner), "ok");
+  }
+};
+$("#assignSteps").onchange = e => {
+  if (editingSteps) return;
+  const step = e.target.dataset.step;
+  if (step === undefined || !reviewing || reviewing !== reviewKey(plan)) return;
+  assign.access.set(plan.steps[step].slot, e.target.value);
+  reviewing = null;
+  draftApproval = null;
+  renderComposer();
+  reviewPlan();
+  $("#assignSteps").querySelector(`[data-step="${step}"]`)?.focus();
+};
+assignBox.onclose = () => {
+  if (assignBox.open) return;
+  reviewing = editingSteps = null;
+  $("#assignSteps").replaceChildren();
+};
+$("#assignEdit").onclick = () => {
+  if (editingSteps && !saveSteps()) return;
+  assignBox.close();
+  $("#input").focus();
+};
+$("#assignConfirm").onclick = () => {
+  if (!assignBox.open || !reviewing) return;
+  if (editingSteps) {
+    if (saveSteps()) { reviewPlan(); $("#assignAdjust").focus(); }
+    return;
+  }
+  assignBox.close();
+  send(reviewing);
+};
 function renderPlan(draft) {
+  if (assignBox.open && reviewing && reviewing !== reviewKey(draft)) {
+    assignBox.close();
+    toast("分工已變更，請確認新的步驟再送出。");
+  }
   const node = $("#plan");
   let html = "";
   if ((draft.steps || draft.unknown?.length) && !runs.length && !hostOffline(cur)) {
-    let remote = false;
-    const rows = (draft.steps || []).map((s, i) => {
-      const own = s.mode === "interactive" && !remote ? policyAsks[chatPolicy?.mode] : "";  // this folder's setting
-      remote ||= s.mode === "ssh_interactive";
-      const how = s.error ? `<small class="bad">${s.error}</small>` : s.access === "read" ? ""
-        : `<small${askText[s.mode] && !own ? "" : ' class="bad"'}>${own || askText[s.mode] || DIRECT}</small>`;
-      const access = [["read", "只看"], ["write", "可以改檔案"]].map(([k, label]) =>
-        `<button type="button" data-step="${i}" data-access="${k}" aria-pressed="${s.access === k}">${label}</button>`).join("");
-      return `<li style="--c:${color(s.agent)}"><span class="tiny">${portrait(s.agent)}</span>
-        <div class="job"><b class="no-i18n">${esc(s.name)}</b> <span class="no-i18n">${esc(s.text)}</span>${how}</div>
-        <div class="access" role="group" aria-label="權限">${access}</div></li>`;
-    }).join("");
     const used = draft.steps?.map(s => s.agent) || draft.known.map(x => x.name.agent);
     const free = mentionItems().filter(m => !used.includes(m.agent)).slice(0, 3);
     const unknown = draft.unknown.map((x, i) => {
       const give = free.map(m => `<button type="button" data-unknown="${i}" data-name="${esc(m.insert)}">交給 <span class="no-i18n">${esc(m.insert)}</span></button>`).join("");
       return `<div class="lost"><span>${x.word ? `沒有夥伴叫 <b class="no-i18n">@${esc(x.word.slice(0, 24))}</b>` : "有一個 @ 後面還沒有名字"}</span>${give}<button type="button" data-unknown="${i}">當成一般文字</button></div>`;
     }).join("");
-    const hint = paired && draft.steps?.some(s => s.access === "write") ? "選「可以改檔案」的夥伴會直接改你的檔案。"
-      : paired ? planMode[paired] || planMode.direct : "";
-    html = !draft.steps ? unknown : (draft.context ? `<p class="shared"><span>大家都會看到：</span><span class="no-i18n">${esc(draft.context)}</span></p>` : "") +
-      `<ol>${rows}</ol>${unknown}<p class="rule"><span>依序進行，做完交給下一位。${hint}</span>` +
-      `<button type="button" data-off>不要分派</button></p>`;
+    html = unknown;
+    if (draft.steps) {
+      const path = draft.steps.map(s=>esc(s.name)).join(" → ");
+      const issue = draft.unknown.length ? "" : planIssue(draft);
+      html += `<div class="rule"><div class="route"><b class="no-i18n">${path}</b>
+        <span class="${issue ? "bad" : ""}">${esc(issue || planRights(draft.steps))}</span></div>
+        <button type="button" data-review aria-haspopup="dialog"${draft.unknown.length ? " disabled" : ""}>調整分工</button>
+        <button type="button" data-off>不要分派</button></div>`;
+    }
   } else if (draft.note && !runs.length && !sl.mention) {
     html = `<p class="rule"><span>${draft.note}</span>${draft.canUndo ? '<button type="button" data-off>不要點名</button>' : ""}</p>`;
   }
   if (node._html === html) return;
-  const at = node.contains(document.activeElement) && document.activeElement.dataset;
   const scroll = node.scrollTop;
   const hadUnknown = !!node.querySelector(".lost");
   node._html = html;
@@ -1384,16 +1710,13 @@ function renderPlan(draft) {
   const lost = node.querySelector(".lost");
   if (lost && !hadUnknown) node.scrollTop = lost.offsetTop - node.offsetTop;
   else node.scrollTop = !lost && hadUnknown ? 0 : scroll;
-  if (at?.access) node.querySelector(`[data-step="${at.step}"][data-access="${at.access}"]`)?.focus();
 }
 $("#plan").onclick = (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   const inp = $("#input");
-  if (b.dataset.access) {
-    if (!plan || changedRecipient(draftTarget(plan))) return toast(recipientChanged);
-    assign.access.set(plan.steps[b.dataset.step].slot, b.dataset.access);
-  } else if (b.hasAttribute("data-off")) assign.off = true;
+  if (b.hasAttribute("data-review")) return reviewPlan();
+  if (b.hasAttribute("data-off")) assign.off = true;
   else {
     const lost = addressedDraft(inp.value.trim()).unknown?.[b.dataset.unknown];
     if (!lost) return;
@@ -1406,7 +1729,7 @@ $("#plan").onclick = (e) => {
   }
   draftApproval = null;
   autosize();
-  if (!b.dataset.access) inp.focus();
+  inp.focus();
 };
 
 function renderRunStatus() {
@@ -1489,9 +1812,9 @@ function renderComposer() {
   else {
     const issue = planIssue(draft);
     const invalid = draft.mode && !validGroup(draft.mode, draft.agents, directWriter);
-    btn.textContent = "送出"; btn.classList.remove("stop");
+    btn.textContent = plan ? "檢查分派" : "送出"; btn.classList.remove("stop");
     btn.disabled = !!issue || invalid || !selected || hostOffline(cur) || (!draft.text && !pending.some(p => p.status === "ok"));
-    btn.title = issue || (paired === "nogit" && !plan ? "先按「存一份，開始」。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行");
+    btn.title = issue || (plan ? "檢查分派" : paired === "nogit" ? "先按「存一份，開始」。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行");
   }
   LiveTask.render(draft);
 }
@@ -1593,9 +1916,6 @@ function renderProjects() {
 }
 
 const GEAR_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>`;
-const SKILL_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l2.2 4.9 5.3.6-3.9 3.6 1.1 5.2L12 15.6l-4.7 2.7 1.1-5.2-3.9-3.6 5.3-.6z"/></svg>`;
-const SUN_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.5M12 19.5V21M3 12h1.5M19.5 12H21M5.6 5.6l1 1M17.4 17.4l1 1M18.4 5.6l-1 1M6.6 17.4l-1 1"/></svg>`;
-const MOON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></svg>`;
 const DOWN_SVG = `<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg>`;
 const CHK_SVG = `<svg viewBox="0 0 14 14" aria-hidden="true"><path d="m2.5 7.5 3 3 6-7"/></svg>`;
 
@@ -1834,18 +2154,9 @@ function renderAgentStatus() {
   const el = $("#agentStatus");
   if (!el.childElementCount) {
     el.innerHTML = `<div class="side-errors"></div><div class="ag-foot">` +
-      `<button id="settingsBtn" class="nav-i">${GEAR_SVG}設定</button>` +
-      `<button id="skillsBtn" class="icon" title="技能：教夥伴新的做事方法" aria-label="技能">${SKILL_SVG}</button>` +
-      `<button id="lookBtn" class="icon"></button></div>`;
-    $("#skillsBtn").onclick = openSkills;
+      `<button id="settingsBtn" class="nav-i">${GEAR_SVG}設定</button></div>`;
     $("#settingsBtn").onclick = () => openSettings();
-    $("#lookBtn").onclick = () => {
-      const followed = Look.follow;
-      Look.set({ follow: false, manual: Look.dark ? "light" : "dark" });
-      if (followed) toast("改成手動切換了，想跟著系統可以到設定打開");
-    };
-    Look.onchange(renderLookButton);
-    renderLookButton();
+    Look.onchange(renderSettingsPage);
   }
   el.querySelector(".side-errors").innerHTML = customAgentErrors.map(error => `<div class="err-box">${esc(error)}</div>`).join("");
   renderCrew();
@@ -1861,14 +2172,6 @@ function refreshAgentPopover() {
     renderAgentPopoverContent(popState.agent);
     floatBy($("#agentPopover"), popState.at);
   }
-}
-
-function renderLookButton() {
-  const b = $("#lookBtn"), label = Look.dark ? "換成淺色" : "換成深色";
-  b.innerHTML = Look.dark ? SUN_SVG : MOON_SVG;
-  b.setAttribute("aria-label", label);
-  b.title = label + (Look.follow ? "（現在跟隨系統）" : "");
-  if (!$("#settingsPage").hidden && settingsData) renderSettingsPage();
 }
 
 /* the same four in the corner, and everyone in the empty room */
@@ -2017,18 +2320,19 @@ function renderSettingsPage() {
   const nav = page.querySelector(".sp-nav");
   const body = page.querySelector(".sp-body");
   const sections = [
-    ["sp-agents", "夥伴"],
-    ["sp-custom", "自己加的夥伴"],
-    ["sp-hermes", "Hermes 的身分"],
-    ["sp-policy", "要不要先問你"],
-    ["sp-look", "外觀與語言"],
-    ["sp-behavior", "對話習慣"],
-    ["sp-machines", "電腦與連線"],
-    ["sp-system", "進階"],
+    ["sp-agents", "夥伴", ["sp-agents", "sp-custom", "sp-hermes"]],
+    ["sp-policy", "對話與權限", ["sp-policy", "sp-behavior"]],
+    ["sp-look", "外觀與語言", ["sp-look"]],
+    ["sp-machines", "進階", ["sp-machines", "sp-system"]],
   ];
+  const [group, , panes] = sections.find(([, , ids]) => ids.includes(settingsPane)) || sections[0];
   if (!settingsData.agents[settingsAgent]) settingsAgent = "claude";
   nav.innerHTML = sections.map(([id, title]) =>
-    `<button type="button" class="sp-nav-btn" aria-current="${id === settingsPane}" data-sp-jump="${id}">${esc(title)}</button>`).join("");
+    `<button type="button" class="sp-nav-btn" aria-current="${id === group}" data-sp-jump="${id}">${esc(title)}</button>`).join("");
+  const companions = group === "sp-agents";
+  const agentNav = companions ? `<div class="sp-agent-nav">` +
+    [["sp-agents", "內建夥伴"], ["sp-custom", "自己加的夥伴"], ["sp-hermes", "Hermes 的身分"]].map(([id, title]) =>
+      `<button type="button" aria-current="${settingsPane === id}" aria-controls="${id}" ${id === "sp-agents" ? "" : `data-sp-jump="${id}"`}>${title}</button>`).join("") + "</div>" : "";
 
   // everyone stands in a row; pick one to see their settings
   const known = [...Object.keys(settingsData.agents), ...localHermes.map((x) => "hermes:" + x.id), ...agentOrder.filter((a) => allAgents[a].custom)];
@@ -2036,7 +2340,7 @@ function renderSettingsPage() {
   const castHTML = `<div class="cast" role="tablist" aria-label="夥伴">` + known.map((a) => {
     const on = settingsData.agents[a]?.enabled !== false;
     const pose = !on ? "missing" : {login: "sleep", error: "sleep", missing: "missing", cli_missing: "missing", off: "missing"}[(allAgents[a] || AG[a])?.state] || "ok";
-    return `<button type="button" role="tab" aria-selected="${a === settingsAgent}" data-cast="${esc(a)}"><span class="hold">${portrait(a, pose)}</span><span class="nm">${anyName(a, nameOf(a))}</span></button>`;
+    return `<button type="button" role="tab" aria-selected="${settingsPane === "sp-agents" && a === settingsAgent}" data-cast="${esc(a)}"><span class="hold">${portrait(a, pose)}</span><span class="nm">${anyName(a, nameOf(a))}</span></button>`;
   }).join("") + `<button type="button" role="tab" aria-selected="false" data-cast="+"><i class="plus"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></i><span class="nm">加一位</span></button></div>`;
 
   const agHTML = Object.keys(settingsData.agents).map((a) => {
@@ -2091,13 +2395,14 @@ function renderSettingsPage() {
     return `<div class="sp-card" id="sp-agent-${esc(a)}" style="--c:${color(a)}">` +
       `<div class="sp-card-head">` +
         `<div class="sp-agent-id"><div><h3 class="no-i18n">${esc(st.name || a)}</h3><p class="sp-desc">${esc(cfgA.enabled ? AGENT_DESC[a] || "" : "關閉中，不會出現在對話框上。")}</p></div></div>` +
-        `<div class="sp-card-right">${activeState === "ok" && !dual ? "" : stPills}` +
+        `<div class="sp-card-right">${stPills}` +
         (cfgA.enabled && activeState === "login" ? `<button type="button" class="btn main sm" data-sp-login="${esc(a)}">登入</button>` : "") +
         `<label class="sp-switch" title="開啟或關閉 ${esc(st.name || a)}"><input type="checkbox" data-sp-enable="${esc(a)}"${cfgA.enabled ? " checked" : ""}><span></span></label></div>` +
       `</div>` +
       (cfgA.enabled && st.hint && activeState !== "ok" ? `<div class="sp-warn">${esc(st.hint)}</div>` : "") +
-      `<div class="face-sec"><b>角色</b>${explain("選一個喜歡的樣子，同一個角色只能給一位。")}${facePicker(a)}</div>` +
       (cfgRows ? `<div class="sp-subrows">${cfgRows}</div>` : "") +
+      (a === "hermes" ? `<button type="button" class="sp-btn" aria-controls="sp-hermes" data-edit-names>設定 Hermes 暱稱</button>` : "") +
+      `<details class="face-more face-sec"><summary>更換角色外觀</summary><p class="sp-desc">選一個喜歡的樣子，同一個角色只能給一位。</p>${facePicker(a)}</details>` +
     `</div>`;
   }).join("");
 
@@ -2207,6 +2512,14 @@ function renderSettingsPage() {
       <div class="sp-ctrl"><div class="sp-pills" role="group" aria-label="語言" id="settingsLanguages"></div></div>
     </div>
     <div class="sp-subrow">
+      <div class="sp-info"><b>角色外觀</b></div>
+      <div class="sp-ctrl"><button type="button" id="spCharacters" class="sp-btn">更換角色外觀</button></div>
+    </div>
+    <div class="sp-subrow">
+      <div class="sp-info"><b>減少動畫</b>${explain("系統已開啟減少動態效果時，會自動減少動畫。")}</div>
+      <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spReduceMotion" aria-label="減少動畫"${document.documentElement.classList.contains("reduce-motion") ? " checked" : ""}><span></span></label></div>
+    </div>
+    <div class="sp-subrow">
       <div class="sp-info"><b>改完自動更新預覽</b>${explain("預覽打開時，夥伴每次做完就重新整理。")}</div>
       <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spPvAuto" aria-label="改完自動更新預覽"${pvAutoOn ? " checked" : ""}><span></span></label></div>
     </div>
@@ -2241,16 +2554,18 @@ function renderSettingsPage() {
 
   const scroll = body.dataset.pane === settingsPane ? body.scrollTop : 0;
   const opened = [...body.querySelectorAll("details[open] [data-faces]")].map((x) => x.dataset.faces);
-  const pane = (id, title, lead, html) => `<section class="sp-sec" id="${id}"${id === settingsPane ? "" : " hidden"}>${title ? `<h2>${title}</h2>` : ""}${lead ? `<p class="sp-lead">${lead}</p>` : ""}${html}</section>`;
+  const visible = id => companions ? id === settingsPane : panes.includes(id);
+  const pane = (id, title, lead, html) => `<section class="sp-sec" id="${id}"${visible(id) ? "" : " hidden"}>${title ? `<h2>${title}</h2>` : ""}${lead ? `<p class="sp-lead">${lead}</p>` : ""}${html}</section>`;
   body.innerHTML =
-    pane("sp-agents", "", "", castHTML + agHTML) +
+    (companions ? castHTML + agentNav : "") +
+    pane("sp-agents", "", "", agHTML) +
     pane("sp-custom", "", "", "") +
     pane("sp-hermes", "Hermes 的身分", "同一個 Hermes 可以有好幾個分身，各有自己的記憶和個性。", hermesHTML) +
     pane("sp-policy", "", "", "") +
-    pane("sp-look", "外觀與語言", "", lookHTML) +
     pane("sp-behavior", "對話習慣", "", behaviorHTML) +
+    pane("sp-look", "外觀與語言", "", lookHTML) +
     pane("sp-machines", "電腦與連線", "", machinesHTML) +
-    pane("sp-system", "進階", "", systemHTML);
+    pane("sp-system", "系統設定", "", systemHTML);
   body.dataset.pane = settingsPane;
 
   customManager.render();
@@ -2259,10 +2574,27 @@ function renderSettingsPage() {
   body.scrollTop = scroll;
   body.querySelector("[data-hermes-host]")?.addEventListener("click", e => chooseHermesHost(e.currentTarget));
   wireFaces(body);
-  body.querySelector(`.cast [aria-selected=true]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  nav.querySelectorAll("[data-sp-jump]").forEach((b) => {
-    b.onclick = () => { settingsPane = b.dataset.spJump; renderSettingsPage(); nav.querySelector(`[data-sp-jump="${settingsPane}"]`).focus({ focusVisible: false }); };
+  if (settingsPane === "sp-agents") body.querySelector(".cast [aria-selected=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  page.querySelectorAll(".sp-nav [data-sp-jump], .sp-agent-nav button, [data-edit-names]").forEach((b) => {
+    b.onclick = () => {
+      const sub = !b.closest(".sp-nav");
+      settingsPane = b.dataset.spJump || b.getAttribute("aria-controls");
+      renderSettingsPage();
+      page.querySelector(`${sub ? ".sp-agent-nav" : ".sp-nav"} [aria-current=true]`)?.focus({ focusVisible: false });
+    };
   });
+  body.querySelector("#spCharacters").onclick = () => {
+    settingsPane = "sp-agents";
+    renderSettingsPage();
+    const faces = body.querySelector(".face-sec");
+    faces.open = true;
+    faces.querySelector("summary").focus();
+    faces.scrollIntoView({ block: "nearest" });
+  };
+  body.querySelector("#spReduceMotion").onchange = (e) => {
+    document.documentElement.classList.toggle("reduce-motion", e.target.checked);
+    store.set("reduceMotion", e.target.checked ? "1" : "0");
+  };
   body.querySelectorAll("[data-cast]").forEach((b) => {
     b.onclick = () => {
       const a = b.dataset.cast;
@@ -2412,6 +2744,7 @@ function renderSettingsPage() {
 }
 
 $("#settingsPage").addEventListener("mousedown", (e) => { if (e.target.id === "settingsPage") closeSettings(); });
+$("#settingsPage .sp-skills").onclick = openSkills;
 $("#settingsPage .sp-guide").onclick = () => { closeSettings(); Setup.start(true); };
 $("#settingsPage .sp-x").onclick = closeSettings;
 $("#settingsPage .sp-recheck").onclick = async () => {
@@ -2554,9 +2887,9 @@ async function addProject(path, host, name) {
     if (name) body.name = name;
     const j = await api("/projects", { method: "POST", body });
     await loadProjects();
-    Setup.folderChosen(j.project);
     if (host !== "host" && !j.project.host && HOST_SSH) toast("這個資料夾已經在清單裡了");
-    openProject(j.project.id);
+    await openProject(j.project.id);
+    Setup.folderChosen(j.project);
     return true;
   } catch (e) { toast(e.message); return false; }
 }
@@ -2841,12 +3174,18 @@ lgEl(".lg-form").onsubmit = lgSubmit;
 const sk = { tab: "add", staged: null, places: null, busy: false, picked: new Set(), targets: new Set(JSON.parse(store.get("skTargets", "[]"))) };
 const skEl = (s) => document.querySelector("#skillsBox " + s);
 
+let skillsReturn;
 function openSkills() {
+  skillsReturn = document.activeElement;
   $("#skillsBox").hidden = false;
   skTab(sk.tab);
-  if (sk.tab === "add") setTimeout(() => skEl(".sk-in").focus(), 0);
+  setTimeout(() => skEl(sk.tab === "add" ? ".sk-in" : ".sk-tabs .on").focus(), 0);
 }
-function closeSkills() { if (!sk.busy) $("#skillsBox").hidden = true; }
+function closeSkills() {
+  if (sk.busy) return;
+  $("#skillsBox").hidden = true;
+  skillsReturn?.focus({preventScroll: true});
+}
 
 function skTab(tab) {
   sk.tab = tab;
@@ -3201,6 +3540,7 @@ async function removeProject(id) {
 }
 
 function showEmpty() {
+  closeComposerMenu();
   ++projectRequest;
   Teams.set(null,true);
   $("#journalBtn").hidden = true;
@@ -3215,6 +3555,7 @@ function showEmpty() {
 let projectRequest = 0;
 async function openProject(id) {
   const request = ++projectRequest;
+  closeComposerMenu();
   closeModes();
   closeAgentPopover();
   document.body.classList.remove("drawer");
@@ -3234,7 +3575,7 @@ async function openProject(id) {
   showAgentStatus(catalog);
   store.set("project", id);
   if (NATIVE) bridge.postMessage({ action: "viewing", pid: id });  // no notification for the project on screen
-  $("#msgs").hidden = false; $("#empty").hidden = true; $("#composer").hidden = false; $("#resetBtn").hidden = false;
+  $("#msgs").hidden = false; $("#empty").hidden = true; $("#composer").hidden = false;
   $("#previewBtn").hidden = false;
   pv.info = null; pv.url = "";
   if (store.get("pvOpen", "") && window.innerWidth > 760) openPreview();
@@ -3371,8 +3712,8 @@ function planDraft({context, steps, unknown}, text) {
     const agent = (name.agent === "hermes" && !name.nickname && paired && participants.find(a => participantType(a) === "hermes")) || draftAgent(name);
     const key = name.nicknameKey || AG[agent]?.nickname_key || agent;
     // A grant belongs to this job, not to whichever job becomes e.g. Claude's first.
-    const slot = JSON.stringify([cur?.id, i, agent, key, paired ? task : null]);
-    const access = assign.access.get(slot) || (paired ? "read" : "write");
+    const slot = JSON.stringify([cur?.id, i, agent, key, context, task]);
+    const access = assign.access.get(slot) || "read";
     const info = recipientApproval(agent, key), read = access === "read";
     // An older Hermes that takes over from someone asks once before it starts.
     const mode = read ? "readonly" : i && info?.mode === "legacy_hermes" ? "legacy_handoff" : info?.mode;
@@ -3464,8 +3805,13 @@ $("#restoreDraft").onclick = () => {
   $("#input").focus();
 };
 
-async function send() {
+async function send(reviewed = null) {
   if (!cur) return;
+  // A different run can start in another window while the review is open.
+  const approvedDraft = reviewed && addressedDraft($("#input").value.trim());
+  if (reviewed && reviewed !== reviewKey(approvedDraft)) {
+    return toast("分工已變更，請確認新的步驟再送出。");
+  }
   if (Teams.current()) return Teams.show(Teams.current().id);
   if (runs.length) {
     if (!runs[0].analysis) {
@@ -3482,7 +3828,7 @@ async function send() {
   if (!LiveTask.canSend()) return;
   if (hostOffline(cur)) { toast("先重新連上這個資料夾所在的電腦。"); return; }
   if (paired === "team") return Teams.submit(text, files);
-  const draft = addressedDraft(text);
+  const draft = approvedDraft || addressedDraft(text);
   if (!draft.steps && ["checking", "nogit"].includes(paired)) return;
   const destination = draftTarget(draft);
   if (changedRecipient(destination)) return toast(recipientChanged);
@@ -3500,7 +3846,7 @@ async function send() {
       draftApproval.remoteRevision = destination.remoteRevision;
       return toast(modeChanged);
     }
-    if (!confirm(I18N.t("這次依預覽的順序和權限分派工作？取消會保留草稿。"))) return;
+    if (!reviewed) return reviewPlan();
     target = {context: draft.context, steps: draft.steps.map(s => ({
       agent: AG[s.agent].instance ? "hermes" : s.agent, instance: AG[s.agent].instance, mention: s.nickname, text: s.text,
       readonly: s.access === "read", expected_recipient: s.key, expected_approval: s.mode, expected_remote_revision: s.revision}))};
@@ -3586,11 +3932,15 @@ async function resetChat() {
   try { await api(`/projects/${cur.id}/reset`, { method: "POST" }); msgs = []; render(); } catch (e) { toast(e.message); }
 }
 
-function autosize() {
+function fitInput() {
   const t = $("#input");
   t.style.height = "auto";
   if (t.value) t.style.height = Math.min(t.scrollHeight, 220) + "px";  // empty: one line, however long the placeholder is
+}
+window.addEventListener("resize", fitInput);
+function autosize() {
   renderComposer();
+  fitInput();
 }
 
 /* ------------------------------------------------------------ browser preview
@@ -3762,6 +4112,44 @@ $("#msgs").addEventListener("click", (e) => {
   if (/\.html?$/i.test(path) && !(e.metaKey || e.ctrlKey)) return openPreview(path);
   reveal(path);
 });
+// Keep secondary actions in one menu. Focus the trigger before opening a
+// dialog so cancelling it returns to the same place in the composer.
+const composerMenu = $("#composerMenu"), composerMore = $("#composerMore");
+function closeComposerMenu(refocus = false) {
+  if (composerMenu.hidden) return;
+  composerMenu.hidden = true;
+  composerMore.setAttribute("aria-expanded", "false");
+  if (refocus) composerMore.focus({preventScroll: true});
+}
+function openComposerMenu() {
+  closeAgentPopover();
+  closeModes();
+  closeSlash();
+  composerMenu.hidden = false;
+  composerMore.setAttribute("aria-expanded", "true");
+  floatBy(composerMenu, composerMore);
+  $("#attachBtn").focus({preventScroll: true});
+}
+composerMore.onclick = () => composerMenu.hidden ? openComposerMenu() : closeComposerMenu();
+composerMenu.addEventListener("focusout", e => {
+  if (e.relatedTarget && !composerMenu.contains(e.relatedTarget) && e.relatedTarget !== composerMore) closeComposerMenu();
+});
+composerMenu.addEventListener("click", e => {
+  if (e.target.closest("button")) closeComposerMenu(true);
+}, true);
+composerMenu.onkeydown = e => {
+  if (e.key === "Escape") {
+    e.preventDefault(); e.stopPropagation(); closeComposerMenu(true);
+  } else if (e.key === "Tab") {
+    closeComposerMenu(true);
+  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const items = [...composerMenu.querySelectorAll("button:not([hidden])")];
+    const next = items.indexOf(document.activeElement) + (e.key === "ArrowDown" ? 1 : -1);
+    items[(next + items.length) % items.length].focus();
+  }
+};
+$("#skillsBtn").onclick = openSkills;
 $("#attachBtn").onclick = () => $("#fileInput").click();
 $("#fileInput").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; $("#input").focus(); };
 $("#pending").addEventListener("click", (e) => {
@@ -3828,14 +4216,15 @@ $("#input").addEventListener("keydown", (e) => {
 document.addEventListener("pointerdown", (e) => {
   if (popState.agent && !$("#agentPopover").contains(e.target) && !popState.at?.contains(e.target)) closeAgentPopover();
   if (!e.target.closest("#modeMenu, #modeBtn")) closeModes();
+  if (!e.target.closest("#composerMenu, #composerMore")) closeComposerMenu();
 });
-window.addEventListener("resize", () => { closeModes(); closeAgentPopover(); });
+window.addEventListener("resize", () => { closeModes(); closeComposerMenu(); closeAgentPopover(); });
 document.addEventListener("keydown", (e) => {
   if (e.repeat && (e.key === "Enter" || e.key === " ") && e.target.closest(".approval button")) {
     e.preventDefault();
     return;
   }
-  if ($("#teamBox").open || locationBox.open || $("#cliEditor").open || $("#policyConfirm").open) return;
+  if (assignBox.open || $("#teamBox").open || locationBox.open || $("#cliEditor").open || $("#policyConfirm").open) return;
   if (e.key === "Escape" && popState.agent) { e.preventDefault(); const at = popState.at; closeAgentPopover(); at?.focus(); return; }
   if (e.key === "Escape" && document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); return; }
   if (e.key === "Escape" && !$("#lightbox").hidden) { $("#lightbox").hidden = true; return; }

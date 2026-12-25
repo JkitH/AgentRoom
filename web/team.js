@@ -61,67 +61,129 @@ const Teams = (() => {
     const group = parsed.known.map(x => draftAgent(x.name)).filter(k=>keys.includes(k));
     const defaultIds = group.length > 1 ? group : initialParticipants("analysis");
     const ordered = [...new Set([...named.keys(), ...Object.keys(previous.members||{}).filter(k=>keys.includes(k)), ...keys])];
-    const rows = ordered.map(k => {
+    const people = [], managers = [], jobs = [], roles = [];
+    for (const k of ordered) {
       const m = previous.members?.[k], key = AG[k].nickname_key || k;
       const saved = m?.key === key ? m : null;
       const selected = !!saved || (!previous.members && defaultIds.includes(k)) || named.has(k);
       const job = draft && saved && (draft.raw === raw || !draft.raw && !named.has(k)) ? saved.job : named.get(k) || "";
       const write = !!(draft && draft.raw === raw && saved?.write);
       const canWrite = recipientApproval(k,key)?.interactive;
-      return `<article class="tmember" data-id="${esc(k)}" data-key="${esc(key)}" style="--c:${color(k)}">
-        <label class="tm-person"><input type="checkbox" name="joined"${check(selected)}>${face(k)}<b class="no-i18n">${esc(aname(k))}</b></label>
-        <div class="tm-flags">${[["pm","指揮",saved?.pm],["work","實作",saved?.work ?? true],["write","可以改檔案",write]].map(([f,l,on]) =>
-          `<label><input name="${f}" type="checkbox"${check(on)}${f==="write" && !canWrite ? " data-unavailable" : ""}>${l}</label>`).join("")}</div>
-        <div class="tm-detail">
-          <textarea rows="1" name="job" maxlength="2000" placeholder="你指定的工作（選填）" aria-label="${esc(aname(k))} 的工作">${esc(job)}</textarea>
-          <div class="tm-manager">
-            <input name="area" maxlength="120" value="${esc(saved?.area||"")}" placeholder="負責領域（分領域時必填）" aria-label="${esc(aname(k))} 負責領域">
-            <div class="tm-scope">可指派 ${keys.filter(a=>a!==k).map(a =>
-              `<label><input type="checkbox" value="${esc(a)}" name="scope"${check(saved ? saved.scope.includes(a) : true)}>${esc(aname(a))}</label>`).join("")}</div>
-          </div>
-        </div></article>`;
-    }).join("");
-    display("團隊設定", `<p class="tintro">沒有 PM 時，團隊會照你的分工做。沒分工就由每位實作成員各自回答。勾選「可以改檔案」只限這次任務，會直接改原檔。</p>
+      const tag = `data-id="${esc(k)}" style="--c:${color(k)}"`;
+      const member = `<b class="no-i18n">${esc(aname(k))}</b>`;
+      people.push(`<label class="tm-person" ${tag} data-key="${esc(key)}">
+        <input type="checkbox" name="joined"${check(selected)}>${face(k)}${member}</label>`);
+      managers.push(`<label ${tag}><input type="checkbox" name="pm"${check(saved?.pm)}>${member}</label>`);
+      jobs.push(`<div class="tmember" ${tag}>${member}
+        <textarea rows="1" name="job" maxlength="2000" placeholder="指定工作（選填）" aria-label="${esc(aname(k))} 的工作">${esc(job)}</textarea>
+        <span class="tintro">不參與實作</span>
+        <label><input name="write" type="checkbox" aria-label="${esc(aname(k))} 可以改檔案"${check(write)}${canWrite ? "" : " data-unavailable"}>可改原檔</label></div>`);
+      roles.push(`<div class="tm-detail" ${tag}>
+        <label><input name="work" type="checkbox"${check(saved?.work ?? true)}>${member} <span>參與實作</span></label>
+        <div class="tm-manager">
+          <input name="area" maxlength="120" value="${esc(saved?.area||"")}" placeholder="負責領域（分領域時必填）" aria-label="${esc(aname(k))} 負責領域">
+          <div class="tm-scope">可指派 ${keys.filter(a=>a!==k).map(a =>
+            `<label><input type="checkbox" value="${esc(a)}" name="scope"${check(saved ? saved.scope.includes(a) : true)}>${esc(aname(a))}</label>`).join("")}</div>
+        </div></div>`);
+    }
+    display("團隊設定", `<div class="tsetup">
+      <h3>誰要參加？</h3>
       ${unresolved.length ? `<label class="tunresolved"><input name="ignore" type="checkbox" required>
         <span>以下點名找不到可用成員，當成一般文字</span>
         <b class="no-i18n">${unresolved.map(x=>esc(raw.slice(x.at,x.end)||"@"+(x.word||""))).join("、")}</b></label>` : ""}
-      <div class="tpeople">${rows}</div>
+      <div class="tpeople">${people.join("")}</div>
+      <h3>誰來分工？</h3>
+      <div class="tmanagers">${button("manual","我自己")}${managers.join("")}</div>
+      <p class="tintro tm-hint"></p>
+      <h3>誰可以改檔案？</h3>
+      <p class="tintro">預設只看。勾選後，這次任務可以直接修改原檔。</p>
+      ${jobs.join("")}
+      <details class="tadvanced"><summary><span>進階設定</span><small></small></summary>
+      ${roles.join("")}
       <div class="tfields">
         ${select("structure","管理方式",{peers:"平級 PM", areas:"分領域 PM",lead:"主 PM"},previous.structure)}
         ${select("term","指揮期限",{task:"當次任務", chat:"本次對話",project:"本專案"},previous.term)}
         ${select("review","執行前確認",{first:"首次計畫", always:"每次決議",auto:"共識後執行"},previous.review)}
         ${select("rule","決策方式",{consensus:"共識，否則問我",majority:"過半數，平票問我",lead:"僵局交主 PM",owner:"由我裁決"},previous.rule)}
         ${select("lead","主 PM",{"":"請選擇",...Object.fromEntries(keys.map(k=>[k,aname(k)]))},previous.lead)}
+      </div>
+      <button type="button" class="tlimits-toggle" aria-expanded="false" aria-controls="teamLimits">
+        <span>討論限制</span><small hidden>已自訂</small>${DOWN_SVG}
+      </button>
+      <div id="teamLimits">
+        <div class="tfields">
         ${select("depth","討論方式",{free:"達成目標即停止",rounds:"限制討論輪數",independent:"只提案與表決"},previous.depth)}
-        <label>最多協商輪數<input type="number" name="rounds" min="1" max="8" value="${previous.rounds||3}"></label>
-        <label>討論預算（估算 token）<input type="number" name="budget" min="1000" max="200000" value="${previous.budget||24000}"></label>
-      </div><p class="tintro">預算依每輪送出的文字與回覆估計，不含工具與模型內部用量。達上限後暫停下一輪。</p>`,
+        <label>最多協商輪數<input type="number" name="rounds" required min="1" max="8" value="${previous.rounds||3}"></label>
+        <label>討論預算（估算 token）<input type="number" name="budget" required min="1000" max="200000" value="${previous.budget||24000}"></label>
+        </div>
+        <p class="tintro">預算依每輪送出的文字與回覆估計，不含工具與模型內部用量。達上限後暫停下一輪。</p>
+      </div></details></div>`,
       (defaults.members ? button("forget","清除授權") : "")+button("save","確認團隊",true));
     refreshForm();
   }
 
+  // The three sections share a member ID, including when nicknames or row order change.
+  function memberFields(row) {
+    const selector = `[data-id="${CSS.escape(row.dataset.id)}"]`;
+    return key => body.querySelector(`${selector} [name="${key}"]`);
+  }
+
+  // A solo PM or a manual team can still exchange questions and hit the budget.
+  // Keep these controls available without expanding them for every team.
+  function showLimits(multi) {
+    const toggle = body.querySelector(".tlimits-toggle");
+    toggle.hidden = multi;
+    body.querySelector("#teamLimits").hidden = !multi && toggle.getAttribute("aria-expanded") !== "true";
+    const independent = field("depth").value === "independent";
+    field("rounds").parentElement.hidden = independent;
+    toggle.querySelector("small").hidden = field("depth").value === "free" &&
+      field("rounds").value === "3" && field("budget").value === "24000";
+  }
+
   function refreshForm() {
-    const rows = [...body.querySelectorAll(".tmember")];
+    foot.querySelector("[role=alert]").textContent = "";
+    const rows = [...body.querySelectorAll(".tm-person")];
     const managers = [];
     for (const row of rows) {
-      const f = k => row.querySelector(`[name=${k}]`), joined = f("joined").checked;
-      f("work").disabled = f("pm").disabled = !joined;
+      const f = memberFields(row), joined = f("joined").checked;
+      f("pm").parentElement.hidden = f("work").closest(".tm-detail").hidden = !joined;
+      f("job").closest(".tmember").hidden = !joined;
+      if (!joined) f("pm").checked = false;
       f("write").disabled = !joined || !f("work").checked || f("write").hasAttribute("data-unavailable");
       if (f("write").disabled) f("write").checked = false;
-      row.querySelector(".tm-detail").hidden = !joined;
       f("job").hidden = !f("work").checked;
-      f("area").hidden = field("structure").value !== "areas" && !f("area").value;
-      row.querySelector(".tm-manager").hidden = !f("pm").checked;
-      if (joined && f("pm").checked) managers.push(row.dataset.id);
+      f("job").nextElementSibling.hidden = !f("job").hidden;
+      f("area").closest(".tm-manager").hidden = !f("pm").checked;
+      if (f("pm").checked) managers.push(row.dataset.id);
     }
+    const multi = managers.length > 1;
+    body.querySelector("[data-action=manual]").setAttribute("aria-pressed", !managers.length);
+    body.querySelector(".tm-hint").textContent = I18N.t(managers.length
+      ? "可選多位 PM。改檔權限需另外勾選。" : "沒指定工作時，每位實作成員會各自回答。");
     for (const f of body.querySelectorAll("[name=scope]")) {
       const other = rows.find(row => row.dataset.id === f.value);
       f.parentElement.hidden = managers.includes(f.value) || !other.querySelector("[name=joined]").checked;
     }
+    for (const el of body.querySelectorAll("[name=area]")) el.hidden = !multi || field("structure").value !== "areas";
+    field("term").parentElement.firstChild.textContent = managers.length ? "指揮期限" : "沿用成員設定";
+    field("review").parentElement.hidden = !managers.length;
+    showLimits(multi);
+    field("structure").parentElement.hidden = !multi;
+    field("rule").parentElement.hidden = !managers.length;
+    for (const option of field("rule").options) {
+      option.disabled = option.hidden = !multi && !["consensus","owner"].includes(option.value);
+    }
+    if (multi) field("rule").value = field("rule").dataset.multi || field("rule").value;
+    else if (field("rule").selectedOptions[0]?.hidden) {
+      field("rule").dataset.multi = field("rule").value;
+      field("rule").value = "consensus";
+    }
     const leadMode = field("structure").value === "lead";
-    field("lead").parentElement.hidden = !leadMode && field("rule").value !== "lead";
+    field("lead").parentElement.hidden = !multi || (!leadMode && field("rule").value !== "lead");
     for (const option of field("lead").options) option.disabled = !!option.value && !managers.includes(option.value);
     if (!managers.includes(field("lead").value)) field("lead").value = "";
+    body.querySelector(".tadvanced summary small").textContent = (managers.length ? ["term","review"] : ["term"])
+      .map(k=>I18N.t(field(k).selectedOptions[0].textContent)).join(" · ");
   }
 
   function save() {
@@ -129,22 +191,48 @@ const Teams = (() => {
     const config = {members:{}, raw:$("#input").value.trim()};
     for (const k of ["structure","term","review","rule","lead","depth","rounds","budget"]) {
       const el = field(k);
-      if (!el.reportValidity()) return;
+      if (k === "rounds" && el.parentElement.hidden && !el.validity.valid) {
+        config.rounds = Number(el.defaultValue);
+        continue;
+      }
+      if (!el.checkValidity()) {
+        body.querySelector(".tadvanced").open = true;
+        if (el.closest("#teamLimits")?.hidden) {
+          body.querySelector(".tlimits-toggle").setAttribute("aria-expanded", "true");
+          showLimits(false);
+        }
+        el.reportValidity();
+        return;
+      }
       config[k] = el.type==="number" ? Number(el.value) : el.value;
     }
-    const rows = [...body.querySelectorAll(".tmember")].filter(row=>row.querySelector("[name=joined]").checked);
+    if (field("structure").parentElement.hidden) config.structure = "peers";
+    const rows = [...body.querySelectorAll(".tm-person")].filter(row=>row.querySelector("[name=joined]").checked);
     if (rows.length<2 || rows.length>8) throw Error("請選擇 2 至 8 位成員。");
     for (const row of rows) {
-      const f = k => row.querySelector(`[name=${k}]`), id = row.dataset.id, key = row.dataset.key;
+      const f = memberFields(row), id = row.dataset.id, key = row.dataset.key;
       const pm = f("pm").checked, work = f("work").checked;
       const info = recipientApproval(id,key);
-      if (pm && config.structure==="areas" && !f("area").value.trim()) throw Error("請填寫每位 PM 負責的領域。");
+      if (pm && config.structure==="areas" && !f("area").value.trim()) {
+        body.querySelector(".tadvanced").open = true;
+        f("area").focus();
+        throw Error("請填寫每位 PM 負責的領域。");
+      }
+      const scopes = f("work").closest(".tm-detail").querySelectorAll("[name=scope]:checked");
       config.members[id] = {id, key, pm, work, write:f("write").checked, area:f("area").value.trim(),
         job:work ? f("job").value.trim() : "", approval:info?.mode, revision:onHost()?groupRevision:undefined,
-        write_revision:info?.remote_revision, scope:[...row.querySelectorAll("[name=scope]:checked")].filter(el=>!el.parentElement.hidden).map(el=>el.value)};
+        write_revision:info?.remote_revision, scope:[...scopes].filter(el=>!el.parentElement.hidden).map(el=>el.value)};
     }
-    if (!field("lead").parentElement.hidden && !config.lead) throw Error("請指定主 PM。");
-    if (!Object.values(config.members).some(m=>m.work)) throw Error("請選擇參與實作的成員。");
+    if (!field("lead").parentElement.hidden && !config.lead) {
+      body.querySelector(".tadvanced").open = true;
+      field("lead").focus();
+      throw Error("請指定主 PM。");
+    }
+    if (!Object.values(config.members).some(m=>m.work)) {
+      body.querySelector(".tadvanced").open = true;
+      memberFields(rows[0])("work").focus();
+      throw Error("請選擇參與實作的成員。");
+    }
     draft = config;
     participants = Object.keys(config.members);
     draftApproval = null;
@@ -316,6 +404,7 @@ const Teams = (() => {
 
   box.addEventListener("change",e=>{
     if (view!=="edit") return;
+    if (["structure","rule"].includes(e.target.name)) delete field("rule").dataset.multi;
     if (e.target.name==="structure" && e.target.value==="lead") field("rule").value="lead";
     if (e.target.name==="rule" && e.target.value!=="lead" && field("structure").value==="lead") field("structure").value="peers";
     refreshForm();
@@ -334,6 +423,14 @@ const Teams = (() => {
     }
     else if (b.dataset.filter) show(view,Number(b.dataset.filter));
     else if (b.dataset.journal) show(b.dataset.journal);
+    else if (b.matches(".tlimits-toggle")) {
+      b.setAttribute("aria-expanded", b.getAttribute("aria-expanded") !== "true");
+      showLimits(false);
+    }
+    else if (b.dataset.action==="manual") {
+      for (const el of body.querySelectorAll("[name=pm]")) el.checked = false;
+      refreshForm();
+    }
     else if (b.dataset.action) {
       try { await action(b); }
       catch (err) { foot.querySelector("[role=alert]").textContent=err.message; }
