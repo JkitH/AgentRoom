@@ -43,6 +43,12 @@ def permission_options(options):
     return choices
 
 
+def edit_pair(edit):
+    require(isinstance(edit, dict) and edit.keys() == {"Target", "Replacement"}
+            and all(isinstance(value, str) for value in edit.values()), "ACP 編輯格式錯誤")
+    return {"old_string": edit["Target"], "new_string": edit["Replacement"]}
+
+
 def preview(tool):
     """Only recognized, inspectable native operations can inherit a run grant."""
     name, kind = tool.get("name"), tool.get("kind")
@@ -71,10 +77,15 @@ def preview(tool):
             require(isinstance(fields.get("Content"), str), "ACP 寫檔格式錯誤")
             fields["content"] = fields.pop("Content")
             return "write", fields
-        require(isinstance(fields.get("Target"), str) and isinstance(fields.get("Replacement"), str),
-                "ACP 編輯格式錯誤")
-        fields["old_string"] = fields.pop("Target")
-        fields["new_string"] = fields.pop("Replacement")
+        require("edits" not in fields, "ACP 編輯格式錯誤")
+        if "Edits" in fields:
+            # agy submits all replacements for this path as one permission request.
+            edits = fields.pop("Edits")
+            require(isinstance(edits, list) and edits and not {"Target", "Replacement"}.intersection(fields),
+                    "ACP 編輯格式錯誤")
+            fields["edits"] = [edit_pair(edit) for edit in edits]
+        else:
+            fields.update(edit_pair({key: fields.pop(key, None) for key in ("Target", "Replacement")}))
         return "edit", fields
     return "tool", {"title": title, "kind": kind, "arguments": args,
                     "content": tool.get("content"), "locations": tool.get("locations")}

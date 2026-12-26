@@ -496,7 +496,9 @@ function approvalHTML(a, run) {
     const path = take("file_path");
     if (path) { name(fileAsks[a.operation_type], pathIn(path, ...home)); row("檔案", path); }
     if (a.operation_type === "edit") {
-      body = beforeAfter(take("old_string") || "", take("new_string") || "");
+      const edits = a.agent === "gemini" && take("edits");
+      body = edits ? edits.map((e) => `<div>${beforeAfter(e.old_string, e.new_string)}</div>`).join("")
+        : beforeAfter(take("old_string") || "", take("new_string") || "");
       if (take("replace_all")) notes.push("每個一樣的地方都會改。");
     } else if (a.operation_type === "write") body = beforeAfter("", take("content") || "") || "<p>會是一個空的檔案。</p>";
   } else if (a.operation_type === "file_change") {

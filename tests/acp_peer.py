@@ -115,6 +115,16 @@ def run():
     elif mode == "unsafe":
         update("current_mode_update", currentModeId="auto")
         return
+    elif mode == "multi-edit":
+        path = str(Path.cwd() / "sample.txt")
+        args = dict(Path=path, Edits=[dict(Target="demo", Replacement="done"),
+                                     dict(Target="<remove>", Replacement="")])
+        update("tool_call", toolCallId="edit", name="edit_file", kind="edit", rawInput=args,
+               locations=[dict(path=path)], status="pending")
+        ask("edit-id", dict(toolCallId="edit", status="pending"))
+        decision("edit-id", "yes-7")
+        update("tool_call_update", toolCallId="edit", status="completed")
+        text("done")
     elif mode in ("concurrent", "revised"):
         path = str(Path.cwd() / "sample.txt")
         args = dict(Path=path, Target="demo", Replacement="done")
