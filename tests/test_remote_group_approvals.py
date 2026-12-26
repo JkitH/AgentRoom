@@ -35,6 +35,19 @@ class RemoteGroup(RemoteService):
         return self.api(self.base + "reviews/" + review["id"],
                         dict(action=action, commit=review["commit"], **body))
 
+    def test_remote_test_evidence_matches_the_saved_copy(self):
+        self.api(self.base + "repository", {})
+        for suffix, stale in [("", False), (" LATE_SILENT_EDIT", True)]:
+            with self.subTest(stale=stale):
+                msg, cards = self.group(text="WORKTREE_TEST REVIEW_EVIDENCE" + suffix)
+                self.decide(cards["claude"], "deny")
+                self.decide(cards["codex"], "allow_run")
+                result = self.replies(msg)["codex"]
+                run, = result["test_runs"]
+                self.assertEqual(run["exit_code"], 0)
+                self.assertEqual(run.get("stale", False), stale)
+                self.assertNotIn("tree", run)
+
     def test_independent_remote_leases_and_manual_merge(self):
         self.api(self.base + "repository", {})
         msg, cards = self.group(agents=["claude", "codex", "gemini"])

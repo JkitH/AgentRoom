@@ -29,6 +29,7 @@ install -m 400 "$HERE/../server/project_folders.py" $BASE/project_folders.py
 install -m 400 "$HERE/../server/agent_capabilities.py" $BASE/agent_capabilities.py
 install -m 400 "$HERE/../server/worktree_reviews.py" $BASE/worktree_reviews.py
 install -m 400 "$HERE/../server/worktree_editor.py" $BASE/worktree_editor.py
+install -m 400 "$HERE/../server/review_evidence.py" $BASE/review_evidence.py
 install -m 400 "$HERE/../server/codex_analysis.py" $BASE/codex_analysis.py
 install -m 400 "$HERE/../server/codex_cli.py" $BASE/codex_cli.py
 install -m 400 "$HERE/../server/antigravity_cli.py" $BASE/antigravity_cli.py

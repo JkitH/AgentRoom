@@ -36,7 +36,8 @@ const Assign = (() => {
     return found;
   }
 
-  const trimTask = (s) => s.replace(/^[\s,，:：、;；]+|[\s,，、;；]+$/g, "")
+  const trimSeparators = s => s.replace(/^[\s,，:：、;；]+|[\s,，、;；]+$/g, "");
+  const trimTask = (s) => trimSeparators(s)
     .replace(/(^|[\s,，。.;；、!！?？])(?:(?:and|then|然後|然后|接著|接着|最後|最后|再)\s*)*(?:請|请|please)?$/i, "$1").replace(/[\s,，、;；]+$/, "");
   const link = /^(?:和|跟|與|与|及|、|and|&|\+)?$/i;
 
@@ -77,5 +78,5 @@ const Assign = (() => {
     return { at: caret - m[2].length - 1, query: m[2] };
   }
 
-  return { scan, parse, shape, typing };
+  return { scan, parse, shape, typing, trimSeparators };
 })();

@@ -64,8 +64,21 @@ const LivePlan = (() => {
     }
     if (draftBackup && draftBackup.binding !== binding) draftBackup = null;
     view = data && {...data, r, binding, choices, fallback:r ? data.fallback : draftBackup?.agent};
-    $("#draftQuota").hidden = !initial || choices.length < 2;
-    if (initial) quotaLabel($("#draftQuota"), view.fallback);
+    const option = $("#quotaOption"), active = $("#draftQuota");
+    const hide = !initial || choices.length < 2;
+    if (option.hidden !== hide) closeComposerMenu();
+    option.hidden = hide;
+    active.hidden = hide || !draftBackup;
+    if (!hide) {
+      const name = draftBackup?.agent.name;
+      if (option._name !== name) {
+        option._name = name;
+        const state = option.querySelector("small");
+        state.classList.toggle("no-i18n", !!name);
+        state.textContent = name || waiting;
+      }
+      if (draftBackup) quotaLabel(active, draftBackup.agent);
+    }
     if (!r) return;
     $("#taskQuota").hidden = onHost() || view.blocked === "queue";
     if (!onHost()) quotaLabel($("#taskQuota"), view.fallback);
@@ -187,7 +200,7 @@ const LivePlan = (() => {
   function wire() {
     $("#taskLead").onclick = () => open("summary");
     $("#taskChange").onclick = () => open("reassign");
-    $("#taskQuota").onclick = $("#draftQuota").onclick = () => open("fallback");
+    $("#taskQuota").onclick = $("#draftQuota").onclick = $("#quotaOption").onclick = () => open("fallback");
     box.onclose = () => { if (!box.open) editing = null; };
     box.onclick = e => {
       const b = e.target.closest("button");

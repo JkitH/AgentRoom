@@ -8,6 +8,8 @@ import subprocess
 import time
 
 import antigravity_cli
+import worktree_reviews as wt
+from review_evidence import test_runner
 from claude_stdio import frame
 from ssh_protocol import DECISION_SECONDS, Link, MAX_FRAME, require
 from stream_io import byte_lines
@@ -74,6 +76,10 @@ def exchange(link, prompt, inbox, acc, parse, limit, stopped, req, preview):
                 if event.get("agentroom") == "model":
                     acc.model = event.get("model") or acc.model
                 else:
+                    if mode == "worktree":
+                        # The gate supplies the tree for this event only, never the child's claim.
+                        tree = event.pop("agentroom_test_tree", None)
+                        acc.test_snapshot = lambda tree=tree: tree
                     parse(event, acc)
                 deadline = None
                 continue
@@ -169,7 +175,7 @@ def run(req, argv, env, cwd, max_prompt, workspace, current, model_after, on_lau
         else:
             data = memoryview(prompt.encode())
         on_launch()
-        stream(link, proc, data, current)
+        stream(link, proc, data, current, workspace[0] if workspace else None)
         if agy:
             label = model_after(started)
             if label:
@@ -243,7 +249,22 @@ def editor_ready(link, proc, current):
     return False
 
 
-def stream(link, proc, data, current):
+def test_result_event(event):
+    kind = event.get("type")
+    if kind == "item.completed":
+        item = event.get("item")
+        return (isinstance(item, dict) and item.get("type") == "command_execution"
+                and test_runner(item.get("command")))
+    # The client still checks the matching tool ID, actual command and exit status.
+    if kind == "user":
+        result = event.get("tool_use_result")
+        return isinstance(result, dict) and ("exit_code" in result or "exitCode" in result)
+    return kind == "tool_result" and ("exit_code" in event or "exitCode" in event
+                                      or isinstance(event.get("output"), dict)
+                                      or str(event.get("output", "")).startswith("{"))
+
+
+def stream(link, proc, data, current, worktree=None):
     inputs = [proc.stdout.fileno()]
     outputs = [proc.stdin.fileno()] if proc.stdin else []
     for fd in inputs + outputs:
@@ -273,6 +294,9 @@ def stream(link, proc, data, current):
                 except ValueError:
                     continue
                 if isinstance(event, dict):
+                    event.pop("agentroom_test_tree", None)
+                    if worktree and test_result_event(event):
+                        event["agentroom_test_tree"] = wt.test_tree(worktree)
                     link.send("output", event=event)
             require(len(buffer) < MAX_FRAME)
             if not block:
