@@ -1,37 +1,36 @@
 "use strict";
-/* The first launch: four short steps that tick themselves off. Skippable, and settings can replay it. */
+/* The first launch: check the agents, then choose a folder. Replay also offers a guided first message. */
 const Setup = (function setup() {
-  const TITLES = ["找到你的夥伴", "登入", "選一個資料夾", "說第一句話"];
   // loaded before app.js, so nothing here may use its helpers until start()
   const byId = (id) => document.getElementById(id);
   const box = byId("setup"), room = byId("room"), list = byId("steps");
-  let at, done, later, scanning, waiting, folder, who, poll, leaving, token = 0;
+  let guided, later, scanning, waiting, folder, who, poll, leaving, draft, token = 0;
 
   // the four built-in companions; ones switched off in settings stay out of it
   const crew = () => agentOrder.filter((a) => !allAgents[a].custom && allAgents[a].state !== "off");
-  const stateNow = (a) => allAgents[a]?.state || "checking";
+  const stateNow = (a) => stateOf(a) || "checking";
   const here = () => crew().filter((a) => !["missing", "cli_missing", "checking"].includes(stateNow(a)));
-  const ready = () => crew().filter((a) => stateNow(a) === "ok");
+  const ready = () => ORDER.filter((a) => stateOf(a) === "ok");
   const asleep = () => crew().filter((a) => stateNow(a) === "login");
   const names = (ids) => ids.map(aname).join("、");
   const direct = (a) => ["legacy_hermes", "ssh", "custom_cli"].includes(AG[a]?.approval?.mode);
 
   async function start(replay) {
     const me = ++token;
-    at = 0; done = [false, false, false, false]; later = false; waiting = ""; leaving = false; scanning = true;
-    folder = replay && cur ? cur.name : "";
-    done[2] = !!folder;
+    clearInterval(poll);
+    guided = !!replay;
+    later = leaving = false;
+    scanning = true;
+    waiting = draft = "";
+    folder = guided && cur ? cur.name : "";
     who = selected;
     box.hidden = false;
     $("#app").inert = true;
     shell(true);
-    list.innerHTML = TITLES.map((t, i) => `<li class="step"><button type="button" class="step-h"><span class="tick"><span>${i + 1}</span>${CHK_SVG}</span><span>${t}</span><span class="sum"></span></button>` +
-      `<div class="step-b"><div><div class="step-in"></div></div></div></li>`).join("");
-    list.querySelectorAll(".step-h").forEach((b, i) => (b.onclick = () => go(i)));
+    list.innerHTML = '<li class="step"></li><li class="step now"></li>';
     room.innerHTML = "";
     draw();
-    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-    await Promise.all([loadAgents(true), pause(calm() ? 0 : 1500)]);
+    await loadAgents(true);
     if (me !== token) return;
     scanning = false;
     draw();
@@ -50,21 +49,7 @@ const Setup = (function setup() {
     api("/settings", { method: "POST", body: { onboarded: true } }).catch((e) => toast(e.message));
   }
 
-  function go(step) {
-    at = step;
-    if (step === 3 && !ready().includes(who)) who = ready()[0] || "";
-    draw();
-    if (step === 3 && matchMedia("(hover:hover)").matches) setTimeout(() => list.querySelector(".first input")?.focus({ preventScroll: true }), 380);
-  }
-  function next() {
-    done[at] = true;
-    let n = at + 1;
-    while (n < 3 && done[n]) n++;
-    go(n);
-  }
-
-  function drawRoom() {
-    const picking = at === 3 && !done[3];
+  function drawRoom(picking) {
     crew().forEach((a, i) => {
       const st = stateNow(a), ok = st === "ok", can = picking && ok;
       let seat = room.querySelector(`[data-seat="${a}"]`);
@@ -93,43 +78,61 @@ const Setup = (function setup() {
 
   function draw() {
     if (box.hidden) return;
-    drawRoom();
-    const sums = [done[0] && `找到 ${here().length} 位`, done[1] ? "都登入了" : later && "之後再做", folder, done[3] && "送出了"];
-    list.querySelectorAll(".step").forEach((li, i) => {
-      li.classList.toggle("now", at === i);
-      li.classList.toggle("done", done[i]);
-      const head = li.querySelector(".step-h");
-      head.disabled = at === i || done[3] || !(done[i] || (i === 1 && later));
-      head.setAttribute("aria-expanded", at === i);
-      li.querySelector(".sum").textContent = at === i ? "" : sums[i] || "";
-      li.querySelector(".sum").classList.toggle("no-i18n", i === 2);
-      if (at !== i) return;
-      const inner = li.querySelector(".step-in"), html = body(i);
-      if (inner.dataset.html !== html) { inner.dataset.html = html; inner.innerHTML = html; wire(inner); }
-    });
+    const available = ready(), canStart = !scanning && (available.length > 0 || later);
+    const [agents, work] = list.children;
+    if (!leaving && !available.includes(who)) who = available[0] || "";
+    drawRoom(canStart && !!folder && !leaving);
+    const tick = `<span class="tick"><span>1</span>${CHK_SVG}</span>`;
+    const title = available.length ? `<span>${esc(names(available))} 已經準備好了</span>` : "之後再做";
+    agents.classList.toggle("done", !!canStart && !!available.length);
+    agents.classList.toggle("now", !canStart);
+    const open = agents.querySelector("details")?.open || waiting;
+    const info = `<div class="step-in">${agentHelp()}</div>`;
+    update(agents, canStart
+      ? `<details><summary class="step-h">${tick}${title}</summary>${info}</details>`
+      : `<h3 class="step-h">${tick}找到你的夥伴</h3>${info}`);
+    if (open && canStart) agents.querySelector("details").open = true;
+    work.hidden = !canStart;
+    const head = folder ? `<span>說第一句話</span>${button("change", "換一個資料夾", "bare")}` : "你想在哪個資料夾開始工作？";
+    update(work, !canStart ? "" :
+      `<div class="step-h"><span class="tick">2</span>${head}</div>` +
+      `<div class="step-in">${folder ? `<p class="setup-folder no-i18n">${esc(folder)}</p>${firstMessage()}` : chooseFolder()}</div>`);
+  }
+
+  function update(el, html) {
+    if (el.dataset.html === html) return;
+    const input = el.querySelector(".first input");
+    if (input) draft = input.value;
+    el.dataset.html = html;
+    el.innerHTML = html;
+    wire(el);
   }
 
   const button = (act, text, cls = "main") => `<button type="button" class="btn ${cls}" data-do="${act}">${text}</button>`;
   const installLink = (a) => `<a href="${INSTALL_PAGES[a]}" target="_blank" rel="noopener">${esc(aname(a))}</a>`;
 
-  function body(i) {
-    if (i === 0) {
-      if (scanning) return "<p>正在看看這台 Mac 上有誰…</p>";
-      const gone = crew().filter((a) => ["missing", "cli_missing"].includes(stateNow(a)) && INSTALL_PAGES[a]);
-      if (!here().length) return `<p>這台 Mac 上還沒有夥伴。先裝好其中一位，再回來檢查。<br>安裝方式：${gone.map(installLink).join("、")}</p><div class="row">${button("scan", "再檢查一次")}</div>`;
-      return `<p>夥伴是能幫你看檔案、改檔案的 AI。${gone.length ? `<br>還沒安裝的，想用時再裝就好：${gone.map(installLink).join("、")}` : ""}</p><div class="row">${button("next", "下一步")}</div>`;
-    }
-    if (i === 1) {
-      const need = asleep();
-      if (!need.length) return ready().length
-        ? `<p>${esc(names(ready()))} 都登入了。</p><div class="row">${button("next", "下一步")}</div>`
-        : `<p>目前連不上任何一位夥伴，檢查網路後再試一次。</p><div class="row">${button("scan", "再檢查一次")}${button("later", "之後再說", "bare")}</div>`;
-      if (waiting && need.includes(waiting)) return `<p>${NATIVE ? `終端機打開了。照著畫面登入 ${esc(aname(waiting))}，完成後這裡會自己打勾。` : esc(AG[waiting]?.hint || `請在終端機登入 ${aname(waiting)}，完成後按「檢查登入」。`)}</p>` +
-        `<div class="row">${button("check", "檢查登入")}${button("cancel", "返回", "bare")}</div>`;
-      return `<p>${esc(names(need))} 還在睡，用你的帳號登入就會醒來。${ready().length ? `<br>${esc(names(ready()))} 已經登入了。` : ""}</p>` +
-        `<div class="row">${need.map((a, n) => `<button type="button" class="btn ${n ? "soft" : "main"}" data-login="${esc(a)}">登入 ${esc(aname(a))}</button>`).join("")}${button("later", "之後再登入", "bare")}</div>`;
-    }
-    if (i === 2) return `<p>夥伴會讀取和修改裡面的檔案。<br>之後可以再加其他資料夾。</p><div class="row">${button("folder", folder ? "換一個資料夾" : "選擇資料夾")}${folder ? button("next", "不用換", "bare") : button("remote", "在另一台電腦上", "bare")}</div>`;
+  function agentHelp() {
+    if (scanning) return "<p>正在看看這台 Mac 上有誰…</p>";
+    const gone = crew().filter((a) => ["missing", "cli_missing"].includes(stateNow(a)) && INSTALL_PAGES[a]);
+    const need = asleep();
+    if (waiting && need.includes(waiting)) return `<p>${NATIVE ? `終端機打開了。照著畫面登入 ${esc(aname(waiting))}，完成後這裡會自己打勾。` : esc(AG[waiting]?.hint || `請在終端機登入 ${aname(waiting)}，完成後按「檢查登入」。`)}</p>` +
+      `<div class="row">${button("check", "檢查登入")}${button("cancel", "返回", "bare")}</div>`;
+    const ok = ready().length;
+    const hint = need.length ? `${esc(names(need))} 還在睡，用你的帳號登入就會醒來。`
+      : ok ? "夥伴是能幫你看檔案、改檔案的 AI。"
+      : here().length ? "目前連不上任何一位夥伴，檢查網路後再試一次。" : "這台 Mac 上還沒有夥伴。先裝好其中一位，再回來檢查。";
+    const links = gone.length ? `<br>安裝方式：${gone.map(installLink).join("、")}` : "";
+    const logins = need.map((a, n) => `<button type="button" class="btn ${n ? "soft" : "main"}" data-login="${esc(a)}">登入 ${esc(aname(a))}</button>`).join("");
+    return `<p>${hint}${links}</p><div class="row">${logins}${button("scan", "再檢查一次", need.length ? "soft" : "main")}` +
+      `${ok || later ? "" : button("later", need.length ? "之後再登入" : "之後再說", "bare")}</div>`;
+  }
+
+  function chooseFolder() {
+    return `<p>夥伴會讀取和修改裡面的檔案。<br>之後可以再加其他資料夾。</p>` +
+      `<div class="row">${button("folder", "選擇資料夾")}${button("remote", "在另一台電腦上", "bare")}${guided && cur ? button("keep", "不用換", "bare") : ""}</div>`;
+  }
+
+  function firstMessage() {
     if (leaving) return `<p>${esc(aname(who))} 收到了，馬上帶你過去。</p>`;
     if (!who) return `<p>還沒有夥伴準備好。登入其中一位就能開始。</p><div class="row">${button("login", "回去登入")}${button("enter", "先進去看看", "bare")}</div>`;
     const approval = AG[who]?.approval;
@@ -147,31 +150,43 @@ const Setup = (function setup() {
     await loadAgents(true);
     if (me !== token || box.hidden) return false;
     const woke = before.filter((a) => stateNow(a) === "ok");
-    if (woke.length) { waiting = ""; clearInterval(poll); if (!asleep().length && at === 1) done[1] = true; }
+    if (woke.includes(waiting)) {
+      waiting = "";
+      clearInterval(poll);
+      const details = list.querySelector("details");
+      if (details) details.open = false;
+    }
     draw();
-    if (woke.length && !asleep().length && at === 1) setTimeout(() => me === token && at === 1 && next(), 900);
     return !!woke.length;
   }
 
   const actions = {
-    next,
-    async scan() { scanning = true; at = 0; draw(); await loadAgents(true); scanning = false; draw(); },
-    later() { later = true; waiting = ""; clearInterval(poll); go(done[2] ? 3 : 2); },
+    async scan() {
+      const me = token;
+      scanning = true;
+      draw();
+      await loadAgents(true);
+      if (me === token) { scanning = false; draw(); }
+    },
+    change() { folder = ""; draw(); },
+    keep() { folder = cur.name; draw(); },
+    later() { later = true; draw(); },
     cancel() { waiting = ""; clearInterval(poll); draw(); },
     async check() { if (!await check() && waiting) toast("還沒收到登入結果，完成後再按一次。"); },
     folder: () => askMacFolder(),
     remote: () => askFolder(),
-    login() { go(1); },
+    login() { later = false; draw(); },
     enter: () => close(),
   };
 
   function wire(inner) {
     inner.querySelectorAll("[data-do]").forEach((b) => (b.onclick = async () => { b.disabled = true; try { await actions[b.dataset.do](); } finally { b.disabled = false; } }));
     inner.querySelectorAll("[data-login]").forEach((b) => (b.onclick = async () => {
-      const a = b.dataset.login;
+      const a = b.dataset.login, me = token;
       waiting = a;
       draw();
       await login(a);
+      if (me !== token || waiting !== a) return;
       clearInterval(poll);
       let tries = 0, busy = false;
       poll = setInterval(async () => {
@@ -186,12 +201,14 @@ const Setup = (function setup() {
     const { mode, remote_revision } = AG[who]?.approval || {};
     const input = form.querySelector("input"), send1 = form.querySelector(".go");
     input.oninput = () => (send1.disabled = !input.value.trim());
+    input.value = draft;
+    input.oninput();
     inner.querySelectorAll(".ideas button").forEach((b) => (b.onclick = () => { input.value = b.textContent; send1.disabled = false; send1.focus({ focusVisible: false }); }));
     form.onsubmit = async (e) => {
       e.preventDefault();
       const text = input.value.trim(), me = token;
       if (!text || !cur) return;
-      done[3] = leaving = true;
+      leaving = true;
       draw();
       await new Promise((r) => setTimeout(r, calm() ? 0 : 900));
       if (me !== token) return;
@@ -208,14 +225,21 @@ const Setup = (function setup() {
     };
   }
 
-  /* called once a folder has really been added */
+  // Wait for the chosen project's catalog, including its remote permissions.
   function folderChosen(project) {
-    if (box.hidden) return;
+    if (box.hidden || cur?.id !== project.id) return;
+    clearInterval(poll);
+    waiting = "";
+    if (!guided) {
+      close();
+      if (!ready().includes(selected) && ready().length) pick(ready()[0]);
+      else $("#input").focus();
+      return;
+    }
     folder = project.name;
-    done[2] = true;
+    later = true;
     draw();
-    const me = token;
-    setTimeout(() => me === token && at === 2 && go(3), 320);
+    list.querySelector(".first input")?.focus({ preventScroll: true });
   }
 
   byId("setupSkip").onclick = () => { close(); toast("想再看一次，可以到設定打開新手教學"); };

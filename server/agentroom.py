@@ -1753,6 +1753,9 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
         instruction = ("你是本輪唯一的寫入者，請直接修改這個專案。" if direct else
                        "請在你目前的工作目錄依需求改檔，服務會保存差異供使用者審查。" if worktree
                        else "請在專案資料夾唯讀分析。")
+        if worktree:
+            instruction += ("若有改檔且使用者沒有指定回覆格式，請在最後回覆開頭用一到三個短句條列實際完成的改動，"
+                            "每項用動詞開頭，以使用者看得懂的方式說明效果。測試、限制和後續建議請另外寫。")
         return (f"你是 {name}，{instruction}請獨立作答。\n"
                 + (f"【之前的對話紀錄】\n{history}\n\n" if history else "")
                 + "【本次問題】\n" + user_text)
@@ -2140,6 +2143,8 @@ class Turn:
 
     def new_acc(self):
         self.acc = Acc(self.emit_text, self.emit_tool, self.mark_thought)
+        if self.worktree and not self.host:
+            self.acc.test_snapshot = lambda: wt.test_tree(self.cwd)
         return self.acc
 
     def mark_thought(self):
@@ -2648,6 +2653,8 @@ class Turn:
         msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": self.agent,
                "text": text if self.custom else (text or "").strip(), "tools": self.tools, "ms": now_ms() - self.started}
         msg.update(fold_thought(msg["text"], thought, said, whole))
+        if self.worktree and acc.test_runs:
+            msg["test_runs"] = acc.test_runs
         chosen = self.configured.get("model", "") if self.agent == "hermes" else cfg["agents"].get(self.agent, {}).get("model") or ""
         if self.agent == "gemini" and self.parallel and self.proc and not acc.model and not self.host:
             acc.model = gemini_model_from_log(self.started / 1000)
@@ -4085,6 +4092,8 @@ def finish_worktree(project, rid, msg, *, unstarted, binding=None):
             msg.update(review=review, cancelled_checkout=review["cleaned"])
         else:
             msg["review"] = review_op(project, "info", rid=rid)
+        if msg.get("test_runs"):
+            wt.match_test_runs(msg["review"].get("tree"), msg["test_runs"])
     except (wt.ReviewError, OSError) as exc:
         msg["review_error"] = str(exc)
 

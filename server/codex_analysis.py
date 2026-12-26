@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 
+from review_evidence import passed_count, test_runner
+
 
 def emit(kind, **fields):
     print(json.dumps({"type": kind, **fields}), flush=True)
@@ -67,7 +69,18 @@ def analyze(proc, prompt, model, effort, write):
             item_id = params["itemId"]
             emit("agent_message.delta", text=params["delta"])
         elif method == "item/started" and params["item"]["type"] == "commandExecution":
-            emit("item.started", item={"type": "command_execution", "command": params["item"].get("command", "")})
+            emit("item.started", item={"type": "command_execution", "id": params["item"].get("id"),
+                                       "command": params["item"].get("command", "")})
+        elif write and method == "item/completed" and params["item"]["type"] == "fileChange":
+            item = params["item"]
+            emit("item.completed", item={"type": "file_change", "status": item.get("status"),
+                                         "changes": [{"path": c.get("path", "")} for c in item.get("changes") or []]})
+        elif write and method == "item/completed" and params["item"]["type"] == "commandExecution":
+            item = params["item"]
+            count = passed_count(test_runner(item.get("command")), item.get("aggregatedOutput"))
+            emit("item.completed", item={"type": "command_execution", "id": item.get("id"),
+                                         "command": item.get("command", ""), "passed": count,
+                                         "status": item.get("status"), "exit_code": item.get("exitCode")})
         elif method == "item/completed" and params["item"]["type"] == "agentMessage":
             item = params["item"]
             # Stream all progress but give the meeting only the terminal answer.
