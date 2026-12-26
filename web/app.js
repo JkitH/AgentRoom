@@ -663,24 +663,26 @@ async function checkHost(button) {
   finally { button.disabled = false; }
 }
 
-async function selectWorktrees(initialize = false, members = null) {
-  if (!initialize) draftApproval = null;
+let repositoryCheck = 0;
+async function selectWorktrees(initialize = false, members = null, restoring = false) {
+  if (!initialize && !restoring) draftApproval = null;
   if (!initialize && ["worktree", "direct", "nogit"].includes(paired)) { paired = false; renderComposer(); return; }
   const id = cur?.id;
   if (!id || !hasGroup("worktree")) return;
   if (!initialize) participants = members || initialParticipants("worktree");
+  const request = ++repositoryCheck;
   paired = "checking"; repoHint = "正在準備…"; renderComposer();
   try {
     const repo = await api(`/projects/${id}/repository`, initialize ? {method: "POST"} : {});
-    if (cur?.id !== id || paired !== "checking") return;
+    if (cur?.id !== id || paired !== "checking" || repositoryCheck !== request) return;
     if (!repo.committed) {
       paired = "nogit"; repoHint = "大家要從同一份內容開始改。先把現在的內容存一份，好嗎？";
       renderComposer(); return;
     }
     if (!repo.target) throw new Error("這個資料夾停在 Git 的某個舊版本上，先切回平常用的分支再試。");
     repoHint = "大家各改一份，不會動到你的檔案。";
-    paired = "worktree"; selected = participants[0]; renderComposer(); $("#input").focus(); closeSlash();
-  } catch (e) { if (cur?.id === id && paired === "checking") { paired = false; renderComposer(); toast(e.message); } }
+    paired = "worktree"; selected = participants[0] || selected; renderComposer(); $("#input").focus(); closeSlash();
+  } catch (e) { if (request === repositoryCheck && cur?.id === id && paired === "checking") { paired = false; renderComposer(); toast(e.message); } }
 }
 
 const reviewCache = new Map();
@@ -985,9 +987,14 @@ const IDEAS = ["先看看，這個資料夾裡有什麼？", "幫我列出還沒
 function renderIdeas(show) {
   const el = $("#ideas");
   const list = !show ? [] : paired === "worktree" ? MAKE_IDEAS : IDEAS;
-  if (el.childElementCount === list.length && el.firstElementChild?.textContent === window.I18N.t(list[0] || "")) return;
+  if (el.childElementCount === list.length && (!list.length || el.firstElementChild.textContent === window.I18N.t(list[0]))) return;
   el.innerHTML = show ? list.map((t) => `<button type="button">${t}</button>`).join("") : "";
-  el.querySelectorAll("button").forEach((b) => (b.onclick = () => { $("#input").value = b.textContent; autosize(); $("#input").focus(); }));
+  el.querySelectorAll("button").forEach((b) => (b.onclick = () => {
+    if ($("#input").value) return;
+    $("#input").value = b.textContent;
+    autosize();
+    $("#input").focus();
+  }));
 }
 
 /* a message that starts with /<skill>: show the skill as a tag */
@@ -1157,6 +1164,11 @@ function renderSwitch() {
     b.disabled = !!groupDraft && !team && !eligible(groupDraft.mode === "analysis" ? "analysis" : "worktree").includes(a);
     b.style.setProperty("--c", color(a));
     if (b.dataset.pose !== pose) { b.dataset.pose = pose; b.querySelector(".hold").innerHTML = portrait(a, pose); }
+    const soloHint = groupDraft && !team && !b.disabled && !runs.length && !LiveTask.lead() ? `只交給 ${aname(a)}` : "";
+    if (soloHint) {
+      b.title = soloHint;
+      b.setAttribute("aria-label", soloHint);
+    } else b.removeAttribute("title");
     // Someone who can't join stays clickable, so a click can say why and what to do about it.
     const why = b.disabled && whyNot(a);
     b.setAttribute("aria-disabled", !!why);
@@ -1260,12 +1272,14 @@ function resumeSteps() {
   closeModes();
   paired = saved.paired;
   participants = saved.participants;
+  if (paired === "checking" && !hasGroup("worktree")) paired = false;
   assign.resume = null;
   assign.off = false;
   assign.access = saved.access;
   if (reviewKey(addressedDraft(saved.text)) !== saved.key) assign.access.clear();
   draftApproval = null;
-  renderComposer();
+  if (paired === "checking") selectWorktrees(false, participants);
+  else renderComposer();
   $("#input").focus();
 }
 function memberChoices() {
@@ -1286,12 +1300,27 @@ function renderMemberPicker() {
   const key = JSON.stringify(choices.map(a => [a, aname(a)]));
   if (picker.dataset.key !== key) {
     picker.dataset.key = key;
-    picker.innerHTML = "<span>選擇成員</span>" + choices.map(a =>
+    picker.innerHTML = '<div class="member-count"><span role="status"></span><span>點角色回到單人</span></div>' + choices.map(a =>
       `<button type="button" data-participant="${esc(a)}">${CHK_SVG}<span class="no-i18n">${esc(aname(a))}</span></button>`).join("");
   }
+  if (picker.hidden) return;
+  const count = choices.filter(a => participants.includes(a)).length;
+  const status = picker.querySelector("[role=status]");
+  const label = count < 2 ? `還要選 ${2 - count} 位` : `已選 ${count} 位`;
+  if (status.textContent !== I18N.t(label)) status.textContent = label;
+  status.classList.toggle("needed", count < 2);
   for (const b of picker.querySelectorAll("button")) b.setAttribute("aria-pressed", participants.includes(b.dataset.participant));
 }
 $("#memberPicker").onclick = e => toggleMember(e.target.closest("button")?.dataset.participant);
+$("#memberPicker").onkeydown = e => {
+  if (e.key === "Escape") { e.preventDefault(); $("#modeBtn").focus(); return; }
+  const buttons = [...e.currentTarget.querySelectorAll("button")];
+  const delta = {ArrowRight:1, ArrowDown:1, ArrowLeft:-1, ArrowUp:-1}[e.key];
+  if (delta && buttons.length) {
+    e.preventDefault();
+    buttons[(buttons.indexOf(e.target) + delta + buttons.length) % buttons.length].focus();
+  }
+};
 function renderModes() {
   const menu = $("#modeMenu"), now = ["analysis", "team"].includes(paired) ? paired : paired ? "worktree" : "one";
   const checked = plan ? "team" : groupDraft?.mode === "analysis" ? "analysis" : now;
@@ -1306,11 +1335,7 @@ function renderModes() {
     return `<button type="button" role="menuitemradio" class="${cls}" data-mode="${k}" aria-checked="${k === checked}"${can ? "" : " disabled"}>${CHK_SVG}<b>${name}</b>` +
       `<small>${plan && k === "team" ? "調整這次的接力分工。" : can ? about : reason || missing}</small></button>`;
   }).join("");
-  if (available.length) {
-    html += `<div class="mode-members" role="group" aria-label="選擇成員"><span>選擇成員</span>` +
-      available.map(a => `<button type="button" role="menuitemcheckbox" data-member="${esc(a)}" aria-checked="${participants.includes(a)}">
-        ${CHK_SVG}<span class="no-i18n">${esc(aname(a))}</span></button>`).join("") + "</div>";
-  }
+  if (available.length) html += '<button type="button" role="menuitem" data-pick-members aria-controls="memberPicker">調整成員</button>';
   if (plan && Teams.available()) html += '<button type="button" role="menuitem" data-team-settings>改用團隊設定</button>';
   if (assign.resume) html += '<button type="button" role="menuitem" data-resume-steps>恢復接力</button>';
   if (plan || groupDraft) {
@@ -1321,7 +1346,7 @@ function renderModes() {
   }
   if (menu._html === html && !menu.hidden) return;
   const active = menu.contains(document.activeElement) && document.activeElement.dataset;
-  const focus = active?.member ? `[data-member="${CSS.escape(active.member)}"]` : `[data-mode="${active?.mode}"]:enabled`;
+  const focus = active?.pickMembers !== undefined ? "[data-pick-members]" : `[data-mode="${active?.mode}"]:enabled`;
   menu._html = html;
   menu.innerHTML = html;
   menu.hidden = false;
@@ -1340,8 +1365,11 @@ $("#modeMenu").onclick = (e) => {
   if (action === "check") return checkGroups();
   if (action === "pair") return repairHost();
   if (e.target.closest(".mode-one")) return solo(selected);
-  const member = e.target.closest("[data-member]")?.dataset.member;
-  if (member) return toggleMember(member);
+  if (e.target.closest("[data-pick-members]")) {
+    closeModes();
+    $("#memberPicker button")?.focus();
+    return;
+  }
   if (e.target.closest("[data-resume-steps]")) return resumeSteps();
   const b = e.target.closest("button[data-mode], [data-team-settings]");
   if (!b) return;
@@ -1521,7 +1549,7 @@ function renderApprovalHint(draft, running) {
   } else {
     // Editing a granted job revokes its write access. Keep all recipient and
     // policy checks intact, including changes to other steps on a remote host.
-    if (draft.steps && draftApproval.group === "steps" && draftApproval.text !== text && !changedRecipient(target)) {
+    if (draft.steps && draftApproval.group === "steps" && (draftApproval.text !== text || draftApproval.recheckSteps) && !changedRecipient(target)) {
       const modes = draftApproval.mode.split("\n"), revisions = draftApproval.remoteRevision.split("\n");
       draft.steps.forEach((step, i) => {
         if (step.access === "read" && modes[i] !== "readonly") {
@@ -1529,6 +1557,7 @@ function renderApprovalHint(draft, running) {
           revisions[i] = step.revision || "";
         }
       });
+      delete draftApproval.recheckSteps;
       draftApproval.mode = modes.join("\n");
       draftApproval.remoteRevision = revisions.join("\n");
     }
@@ -1753,7 +1782,7 @@ function renderPlan(draft) {
       html += `<div class="rule"><div class="route"><b class="no-i18n">${path}</b>
         <span class="${issue ? "bad" : ""}">${esc(issue || planRights(draft.steps))}</span></div>
         <button type="button" data-review aria-haspopup="dialog"${draft.unknown.length ? " disabled" : ""}>調整分工</button>
-        <button type="button" data-off>不要分派</button></div>`;
+        <button type="button" data-off>${paired === "analysis" ? "回到一起討論" : paired === "direct" ? "回到原模式" : paired ? "回到各做一版" : "不要分派"}</button></div>`;
     }
   } else if (draft.note && !runs.length && !sl.mention) {
     html = `<p class="rule"><span>${draft.note}</span>${draft.canUndo ? '<button type="button" data-off>不要點名</button>' : ""}</p>`;
@@ -1772,8 +1801,12 @@ $("#plan").onclick = (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   const inp = $("#input");
-  if (b.hasAttribute("data-review")) return reviewPlan();
-  if (b.hasAttribute("data-off")) assign.off = true;
+  if (b.hasAttribute("data-review")) {
+    reviewPlan();
+    if (assignBox.open) editSteps();
+    return;
+  }
+  if (b.hasAttribute("data-off")) useLiteralDraft();
   else {
     const lost = addressedDraft(inp.value.trim()).unknown?.[b.dataset.unknown];
     if (!lost) return;
@@ -1925,7 +1958,7 @@ async function upload(p, f) {
     Object.assign(p, { status: "ok", path: j.file.path, kind: j.file.kind, size: j.file.size, name: j.file.name });
   } catch (e) {
     p.status = "err"; p.err = e.message || "上傳失敗";
-    toast(`${p.name} 沒有附上：${p.err}`);
+    if (pending.includes(p)) toast(`${p.name} 沒有附上：${p.err}`);
   }
   if (pending.includes(p)) { renderPending(); renderComposer(); }
 }
@@ -2383,7 +2416,7 @@ function renderSettingsPage() {
     ["sp-agents", "夥伴", ["sp-agents", "sp-custom", "sp-hermes"]],
     ["sp-policy", "對話與權限", ["sp-policy", "sp-behavior"]],
     ["sp-look", "外觀與語言", ["sp-look"]],
-    ["sp-machines", "進階", ["sp-machines", "sp-system"]],
+    ["sp-machines", "連線與系統", ["sp-machines", "sp-system"]],
   ];
   const [group, , panes] = sections.find(([, , ids]) => ids.includes(settingsPane)) || sections[0];
   if (!settingsData.agents[settingsAgent]) settingsAgent = "claude";
@@ -2563,7 +2596,9 @@ function renderSettingsPage() {
     `<span class="pic" aria-hidden="true">${portrait("claude")}${portrait("codex")}</span><span class="cap">${name}</span></button>`;
   const lookHTML = `<div class="sp-card">
     <div class="sp-subrow">
-      <div class="sp-info"><b>跟隨系統</b></div>
+      <div class="sp-info"><b>跟隨系統</b>
+        <div class="theme-shortcut"><span>切換深淺色</span> <kbd>${/Mac/.test(navigator.platform) ? "⌘⇧L" : "Ctrl+Shift+L"}</kbd></div>
+      </div>
       <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spFollow" aria-label="跟隨系統外觀"${Look.follow ? " checked" : ""}><span></span></label></div>
     </div>
     <div class="modes" role="radiogroup" aria-label="外觀">${mode("light", "淺色")}${mode("dark", "深色")}</div>
@@ -3595,7 +3630,17 @@ async function removeProject(id) {
   if (!p || !confirm(`把「${p.name}」從清單移除？\n資料夾和對話都會保留。`)) return;
   try {
     await api("/projects/" + id, { method: "DELETE" });
-    if (cur && cur.id === id) { cur = null; showEmpty(); }
+    const files = projectDrafts.get(id)?.files || [];
+    for (const file of files) if (file.url) URL.revokeObjectURL(file.url);
+    projectDrafts.delete(id);
+    if (cur?.id === id) {
+      clearPending();
+      $("#input").value = "";
+      draftApproval = null;
+      assign = newAssign();
+      cur = null;
+      showEmpty();
+    }
     loadProjects();
   } catch (e) { toast(e.message); }
 }
@@ -3613,6 +3658,42 @@ function showEmpty() {
   hermesProfile = ""; renderAgentStatus();  // no project: the Hermes agent picker shows the default one
 }
 
+// Keep drafts in this window only. Retain each upload object so completion while
+// another project is open updates the right attachment, without re-uploading it.
+const projectDrafts = new Map();
+const returningMode = mode => ["checking", "nogit", "worktree", "direct"].includes(mode) ? "checking" : mode;
+function switchComposer(id) {
+  const input = $("#input");
+  if (cur) {
+    const team = Teams.leaveDraft();
+    if (input.value || pending.length || team || paired) {
+      // Preserve literal @names and intended recipients, never a previous write grant.
+      const resume = assign.resume && {...assign.resume, paired: returningMode(assign.resume.paired), access: new Map()};
+      projectDrafts.set(cur.id, {
+        text: input.value, files: pending, selected, participants, paired, team, approval: draftApproval,
+        assign: {...assign, access: new Map(), resume}
+      });
+    }
+  }
+  ++repositoryCheck;
+  const saved = projectDrafts.get(id);
+  projectDrafts.delete(id);
+  closeSlash();
+  input.value = saved?.text || "";
+  pending = saved?.files || [];
+  renderPending();
+  assign = saved?.assign || newAssign();
+  draftApproval = saved?.approval || null;
+  if (saved) selected = saved.selected;
+  participants = saved?.participants || [];
+  directWriter = repoHint = "";
+  // Recheck Git and ask again before allowing any direct edit in a non-Git folder.
+  paired = returningMode(saved?.paired) || false;
+  if (draftApproval?.group === "direct") draftApproval = {...draftApproval, group:"worktree", writer:undefined};
+  if (draftApproval?.group === "steps") draftApproval.recheckSteps = true;
+  return saved;
+}
+
 let projectRequest = 0;
 async function openProject(id) {
   const request = ++projectRequest;
@@ -3620,16 +3701,17 @@ async function openProject(id) {
   closeModes();
   closeAgentPopover();
   document.body.classList.remove("drawer");
-  if (!cur || cur.id !== id) { clearPending(); paired = false; assign = newAssign(); }
-  if (es) { es.close(); es = null; }
   let j, catalog;
   try { [j, catalog] = await Promise.all([api(`/projects/${id}/messages`), api("/agents", {}, id)]); }
   catch (e) { toast(e.message); return; }
   if (request !== projectRequest) return;
+  if (es) { es.close(); es = null; }
+  const changed = cur?.id !== id;
+  const saved = changed && switchComposer(id);
   reviewCache.clear();
   cur = j.project; msgs = j.messages; runs = j.runs;
   LiveTask.setPaused(j.paused);
-  Teams.set(j.teams, true);
+  Teams.set(j.teams, changed, saved?.team);
   chatPolicy = j.policy;
   hermesProfile = j.hermes_profile || "";
   sk.places = null;
@@ -3646,6 +3728,11 @@ async function openProject(id) {
   renderProjects();
   render();
   connect(id);
+  if (changed && paired === "checking") {
+    if (hasGroup("worktree")) selectWorktrees(false, participants.filter(a => eligible("worktree").includes(a)), true);
+    else { paired = false; renderComposer(); }
+  }
+  fitInput();
   $("#input").focus();
 }
 
@@ -4313,6 +4400,16 @@ document.addEventListener("keydown", (e) => {
   if (!$("#picker").hidden) {
     if (e.key === "Escape") { e.preventDefault(); if (!pkEl(".pk-new").hidden) pkEl(".pk-new").hidden = true; else closePicker(); }
     return;  // no agent shortcuts behind the dialog
+  }
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "l" &&
+      !e.isComposing && $("#setup").hidden && !document.querySelector("dialog[open]")) {
+    e.preventDefault();
+    if (!e.repeat) {
+      const followed = Look.follow;
+      Look.set({follow:false, manual:Look.dark ? "light" : "dark"});
+      if (followed) toast("改成手動切換了，想跟著系統可以到設定打開");
+    }
+    return;
   }
   if (!$("#settingsPage").hidden) {
     if (e.key === "Escape") { e.preventDefault(); closeSettings(); }

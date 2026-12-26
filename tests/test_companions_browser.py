@@ -219,7 +219,7 @@ class CompanionsBrowser(ProjectService):
         page.locator("#settingsBtn").click(timeout=30_000)
         page.set_viewport_size({"width": 390, "height": 844})
         nav = page.locator(".sp-nav button")
-        expect(nav).to_have_text(["夥伴", "對話與權限", "外觀與語言", "進階"])
+        expect(nav).to_have_text(["夥伴", "對話與權限", "外觀與語言", "連線與系統"])
         for group, sections in [(0, ["sp-agents"]), (1, ["sp-policy", "sp-behavior"]),
                                 (3, ["sp-machines", "sp-system"]), (2, ["sp-look"])]:
             nav.nth(group).click()
@@ -235,6 +235,10 @@ class CompanionsBrowser(ProjectService):
             page.locator(f'.sp-agent-nav [aria-controls="{target}"]').click()
             expect(page.locator("#" + target)).to_be_visible()
             expect(nav.first).to_have_attribute("aria-current", "true")
+        page.set_viewport_size({"width": 320, "height": 568})
+        page.evaluate("I18N.set('en')")
+        expect(nav.last).to_have_text("Connections & system")
+        self.assertTrue(nav.evaluate_all("items => items.every(el => el.scrollWidth <= el.clientWidth)"))
         page.reload()
         expect(page.locator("html")).to_have_class(re.compile("reduce-motion"))
         self.assertEqual(self.errors, [])
@@ -389,6 +393,12 @@ class CompanionsBrowser(ProjectService):
         page.locator("#settingsBtn").click(timeout=30_000)
         page.locator('[data-sp-jump="sp-look"]').click()
         page.locator("#spFollow").check()
+        expect(root).to_have_attribute("data-theme", "light")
+        page.keyboard.press("Control+Shift+l")
+        expect(root).to_have_attribute("data-theme", "dark")
+        expect(page.locator("#spFollow")).not_to_be_checked()
+        page.keyboard.press("Escape")
+        page.keyboard.press("Meta+Shift+l")
         expect(root).to_have_attribute("data-theme", "light")
         self.assertEqual(self.errors, [])
 

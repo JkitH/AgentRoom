@@ -679,7 +679,7 @@ details.err-box[open] summary::after { content: "⌃"; }
 .sl-opt.who-opt b { font-family: inherit; font-size: 14px; }
 
 #ideas { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 34px; }
-#ideas:empty, #composer:has(#plan:not([hidden])) #ideas { display: none; }
+#ideas:empty, #composer:has(#plan:not([hidden]), #input:not(:placeholder-shown)) #ideas { display: none; }
 body.fresh #main { justify-content: center; }
 .fresh #top { position: absolute; inset: 0 0 auto; }
 .fresh #pname { visibility: hidden; }
@@ -744,7 +744,8 @@ body:has(:is(#settingsPage, #setup):not([hidden])) #toast, dialog #toast { left:
 .pop-more:hover { color: var(--ink); }
 .menu { width: 320px; padding: 8px; }
 #memberPicker { display:flex; align-items:center; flex-wrap:wrap; justify-content:center; gap:6px; padding:4px 0; max-height: min(24dvh, 150px); overflow-y:auto; }
-#memberPicker > span { font-size:13px; color:var(--ink-2); margin-right:4px; }
+#memberPicker .member-count { font-size:13px; color:var(--ink-2); margin-right:4px; }
+.member-count span + span { display:none; }
 #memberPicker button { display:flex; align-items:center; justify-content:center; gap:5px; min-height:36px; padding:6px 12px; min-width:0; max-width:100%; border-radius:12px; background:var(--hover); color:var(--ink-2); font-size:14px; overflow-wrap:anywhere; }
 #memberPicker button:hover { background:var(--press); }
 #memberPicker button[aria-pressed=true] { color:var(--btn-ink); background:var(--btn); }
@@ -752,15 +753,13 @@ body:has(:is(#settingsPage, #setup):not([hidden])) #toast, dialog #toast { left:
 #memberPicker button[aria-pressed=false] svg { visibility:hidden; }
 @media (max-width: 580px) {
   #memberPicker { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; }
-  #memberPicker > span { grid-column:1/-1; }
+  #memberPicker .member-count { grid-column:1/-1; display:flex; justify-content:space-between; gap:6px; }
+  .member-count span + span { display:inline; }
   #memberPicker button { min-height:44px; padding:4px 6px; }
 }
-#modeMenu .mode-members { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; padding:10px 6px; border-top:1px solid var(--line); }
-.mode-members > span { grid-column:1/-1; color:var(--ink-2); font-size:13px; padding-bottom:3px; }
-#modeMenu [data-member] { grid-template-columns:15px minmax(0,1fr); align-items:center; gap:4px; min-height:44px; font-size:13px; overflow-wrap:anywhere; background:var(--hover); }
-#modeMenu [data-member] svg { margin:0; }
-#modeMenu [data-member][aria-checked=true] { background:var(--btn); color:var(--btn-ink); }
-#modeMenu :is(.mode-one,[data-team-settings],[data-resume-steps]) { display:block; border-top:1px solid var(--line); border-radius:0; text-align:center; font-size:14px; min-height:44px; }
+#memberPicker .needed { color:var(--ink); font-weight:600; }
+#memberPicker button:focus-visible { outline-offset:-2px; }
+#modeMenu :is(.mode-one,[data-pick-members],[data-team-settings],[data-resume-steps]) { display:block; border-top:1px solid var(--line); border-radius:0; text-align:center; font-size:14px; min-height:44px; }
 .menu button { display: grid; grid-template-columns: 20px 1fr; gap: 2px 8px; width: 100%; text-align: left; padding: 10px; border-radius: 11px; outline-offset: -2px; }
 .menu button:not(:disabled):is(:hover, :focus-visible) { background: var(--hover); }
 .menu button:disabled { cursor: default; }
@@ -849,6 +848,8 @@ details.face-sec > summary { font-size: 15px; font-weight: 550; color: var(--ink
 .sp-subrow.col { flex-direction: column; align-items: stretch; gap: 10px; }
 .sp-info { flex: 1; min-width: 0; }
 .sp-info b { font-weight: 600; }
+.theme-shortcut { color:var(--ink-2); margin-top:4px; font-size:13px; }
+.theme-shortcut kbd { font:inherit; font-weight:600; white-space:nowrap; }
 .sp-ctrl { flex: none; display: flex; align-items: center; gap: 8px; max-width: 100%; }
 .sp-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sp-field { display: flex; align-items: center; gap: 6px; }
@@ -1192,7 +1193,7 @@ code.pvlink:hover { color: var(--ink); }
   .proj .x { opacity: 1; width: 30px; line-height: 30px; }
 }
 @media (max-width: 760px) and (max-height: 760px) {
-  .fresh:has(#input:not(:placeholder-shown)) :is(.hello, #ideas) { display: none; }
+  .fresh:has(#input:not(:placeholder-shown)) .hello { display: none; }
   .fresh:has(#memberPicker:not([hidden])) .hello { display:none; }
   .fresh #composer:has(#memberPicker:not([hidden])) #ideas { margin-top:12px; max-height:88px; overflow-y:auto; flex-wrap:nowrap; justify-content:flex-start; }
   .fresh #composer:has(#memberPicker:not([hidden])) #ideas button { flex:none; }
@@ -1281,6 +1282,9 @@ code.pvlink:hover { color: var(--ink); }
   .sp-side h2 { position: absolute; top: calc(14px + env(safe-area-inset-top)); left: 8px; }
   body.native .sp-side h2 { left: 76px; }
   .sp-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  @media (max-width: 415px) {
+    html:lang(en) .sp-nav { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  }
   .sp-nav .sp-nav-btn { text-align: center; white-space: normal; padding: 4px; font-size: 13.5px; line-height: 1.25; }
   .sp-side-foot { flex-direction: row; margin: 0; justify-content: center; flex-wrap: wrap; }
   .sp-agent-nav button { min-height: 40px; padding: 5px 7px; font-size: 13px; }

@@ -36,7 +36,7 @@ To build a universal DMG on a development Mac, run `./mac/build.sh --dmg` at the
 
 ## Choose how to work
 
-Start with one agent or open **Collaborate** for three ways to work together. In **Discuss** and **Separate copies**, choose participants directly above the characters or in the mode menu. Click a character to return to one agent. During an `@` assignment, clicking a character adds a step. Choose **Back to one agent** to keep the message as plain text. **Restore steps** brings back the unchanged assignment. Replacing the message starts a new assignment. Each project has one active request at a time. Multiple agents can work on that request together.
+Start with one agent or open **Collaborate** for three ways to work together. In **Discuss** and **Separate copies**, choose participants above the characters. **Choose participants** in the mode menu focuses the same row. Click a character to return to one agent. During an `@` assignment, clicking a character adds a step. Choose **Back to one agent** to keep the message as plain text. **Restore steps** brings back the unchanged assignment. Replacing the message starts a new assignment. Each project has one active request at a time. Multiple agents can work on that request together.
 
 | Mode | What happens |
 | --- | --- |
@@ -47,7 +47,9 @@ Start with one agent or open **Collaborate** for three ways to work together. In
 
 Open **+** to attach files or manage skills. You can also drag in files, paste screenshots, or type `/` to use installed skills. For eligible tasks, **+ → On quota limit** appears after you type or attach a file. If you select a backup, click its name below the message box to change it.
 
-**Preview** stays available in the top bar. **New chat** appears after the first message. Open **Settings → Theme & language** to choose a light or dark theme or follow the system.
+**Preview** stays available in the top bar. **New chat** appears after the first message. Open **Settings → Theme & language** to choose a light or dark theme or follow the system. Press ⌘⇧L or Ctrl+Shift+L to switch themes manually. For remote connections, open **Settings → Connections & system**.
+
+Starter prompts hide as soon as you type. Switching folders keeps each project’s unsent text, attachments, participants and literal @names in this window until you reload or close it. Confirm file access again on return.
 
 ### Give several agents a job in one message
 
@@ -55,7 +57,7 @@ Write `@` and a name before each job. Type `@` to choose from the menu.
 
 > Checkout keeps failing on phones. @hermes collect the reports @antigravity design a simpler flow @claude update the code
 
-When each name has its own job, **In order** shows who goes first. Select **Review steps** or press Enter to check the jobs. Select **Review steps** on the card to change the assignee, task and file access together. Each step starts as **Read only**. Changing the assignee or task resets that step to **Read only**. You can grant access again in the same editor. **Cancel changes** restores the original steps and permissions. **Apply changes** returns to review without sending. Choose **Can edit** only for steps that may change the original files. Select **Assign steps** to send or **Back to draft** to edit. Text before the first name goes to everyone. Your next message keeps your chosen mode.
+When each name has its own job, **In order** shows who goes first. Select **Edit steps** to change the assignee, task and file access directly. Press Enter or Send to review first. If you cancel the assignment or return to the previous mode, **Restore steps** brings back the unchanged draft. Each step starts as **Read only**. Changing the assignee or task resets that step to **Read only**. You can grant access again in the same editor. **Cancel changes** restores the original steps and permissions. **Apply changes** returns to review without sending. Choose **Can edit** only for steps that may change the original files. Select **Assign steps** to send or **Back to draft** to edit. Text before the first name goes to everyone. Your next message keeps your chosen mode.
 
 Agents work in order. Each step starts only after the previous one succeeds and passes along its result. Your approval settings still apply. If a name doesn’t match an agent, pick one or keep it as text before sending. To send the same question to everyone, put all the names first, such as `@claude @antigravity review this plan`.
 
@@ -65,11 +67,11 @@ While a built-in agent works, type to add instructions. Open **⋯** beside the 
 
 - **Switch agent** works even with an empty message box. Switch just this step or include the same agent’s later steps. To change a future step without interrupting the current one, click the step counter and choose **Reassign**.
 - Send instructions to the current agent for **This step only** or **This and later steps**. For a separate job, choose **New step**, pick an agent and permissions, then choose **Insert next** or **Add to end**.
-- **On quota limit** defaults to **Wait for me**. Before sending or mid-task, choose a backup under **Switch automatically** for this task only. Only an explicit quota error from a local CLI triggers a switch. The backup takes over that agent’s unfinished steps with their original permissions. If it can’t take over, the task waits for you.
+- **On quota limit** defaults to **Wait for me**. Before sending, open **+ → On quota limit**. During a task use **⋯ → On quota limit**. Choose a backup under **Switch automatically** for this task only. Only an explicit quota error from a local CLI triggers a switch. The backup takes over that agent’s unfinished steps with their original permissions. If it can’t take over, the task waits for you.
 
 ### Assign work and review meetings
 
-If you switch away from a confirmed team, returning with the same draft restores its jobs. Confirm file access again before sending.
+If you switch away from a confirmed team, returning with the same draft restores its jobs. Confirm file access again before sending. After editing the goal, review the previous jobs or choose **Clear tasks**. Editing a member’s job resets their file access to read only.
 
 Select **Divide work**, pick members and choose who assigns the work. Select **I will** or choose one or more PMs. Under **Advanced settings**, clear **Works on tasks** for a PM who only manages. For manual assignments or a single PM, open **Discussion limits** to adjust the budget and number of rounds. Multiple PMs show those settings automatically. Roles default to this task. **Can edit** allows changes to the original files for this task only, even if you remember roles. Review each permission request the CLI sends.
 

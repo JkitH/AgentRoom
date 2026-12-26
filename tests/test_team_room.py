@@ -400,6 +400,8 @@ class MeetingService(ProjectService):
             claude = loc(".tmember[data-id=claude]")
             claude.locator("[name=write]").check()
             claude.locator("[name=job]").fill("SSH_APPROVAL_CHAIN")
+            expect(claude.locator("[name=write]")).not_to_be_checked()
+            claude.locator("[name=write]").check()
             loc("[data-action=save]").click()
             expect(loc("#approvalHint")).to_contain_text("直接改原檔")
             expect(loc("#modeBtn")).to_have_text("分工合作")

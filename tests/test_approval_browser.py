@@ -199,6 +199,10 @@ class ApprovalBrowser(ProjectService):
                     summary("## 已完成\n- 已調整首頁文字。\n## 尚未執行\n### 付款\n- 新增退款按鈕"),
                     summary("## 待處理\n- 修正付款流程\n## 已完成\n- 新增登入說明\n- 新增退款功能（未實作）"),
                     summary("## Not implemented\n- Added payments\n## Changes\n- Fixed sign-in."),
+                    summary("## 已完成\n- 修正登入失敗時的提示\n## 未來規劃\n- 新增訂單頁"),
+                    summary("预定工作\n- 新增退款按钮\n## 已完成\n- 修复登录失败时的提示"),
+                    summary("## Future work\n### Cart\n- Added checkout.\n## Updates\n- Fixed billing."),
+                    summary("## 預定工作\n- 新增訂單頁\n## 待確認\n- 新增身份驗證"),
                     summary("Added <img src=x onerror=alert(1)>")
                 ];
             }""", ids["codex"])
@@ -206,7 +210,8 @@ class ApprovalBrowser(ProjectService):
                 ["Fixed duplicate billing", "Updated cart", "Added help"],
                 ["已新增 codex.txt"], ["已新增 codex.txt"], ["已新增 codex.txt"],
                 ["修复登录问题", "新增安全提示"], ["已調整首頁文字"], ["新增登入說明"],
-                ["Fixed sign-in"], ["Added <img src=x onerror=alert(1)>"]])
+                ["Fixed sign-in"], ["修正登入失敗時的提示"], ["修复登录失败时的提示"],
+                ["Fixed billing"], ["已新增 codex.txt"], ["Added <img src=x onerror=alert(1)>"]])
             # Neither the reply nor a stale, incomplete or failing command can establish success.
             states = page.evaluate("""id => {
                 const m = msgs.find(m => m.review?.id === id);

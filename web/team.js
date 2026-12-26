@@ -21,8 +21,8 @@ const Teams = (() => {
   const field = key => body.querySelector(`[name="${key}"]`);
   const button = (action,label,primary=false,attrs="") => `<button type="button" class="${primary ? "primary" : "btn"}" data-action="${action}" ${attrs}>${label}</button>`;
 
-  function set(data, reset=false) {
-    if (reset) { box.close(); view = ""; draft = parked = null; }
+  function set(data, reset=false, restored=null) {
+    if (reset) { box.close(); view = ""; draft = null; parked = restored; }
     tasks = data?.tasks || [];
     defaults = data?.defaults || {};
     if (box.open && view !== "edit") {
@@ -47,18 +47,25 @@ const Teams = (() => {
     body.scrollTop = 0;
   }
 
+  function namedJobs(parsed, keys) {
+    const jobs = new Map();
+    for (const s of parsed.steps || []) {
+      const k = draftAgent(s.name);
+      if (keys.includes(k)) jobs.set(k, [jobs.get(k),s.text].filter(Boolean).join("\n"));
+    }
+    return jobs;
+  }
+
   function edit() {
     if (current()) return show(current().id);
     view = "edit";
     const raw = $("#input").value.trim(), parsed = Assign.parse(raw, handleNames());
     // A detour to another mode must not submit a previous team without confirmation.
-    const savedTeam = draft || (parked?.raw === raw ? parked : null);
+    const savedTeam = draft || (parked?.raw === raw || paired === "team" ? parked : null);
     const keys = choices(), previous = savedTeam || defaults;
-    const named = new Map();
-    for (const s of parsed.steps || []) {
-      const k = draftAgent(s.name);
-      if (keys.includes(k)) named.set(k, [named.get(k),s.text].filter(Boolean).join("\n"));
-    }
+    const changed = savedTeam?.raw && savedTeam.raw !== raw;
+    const named = namedJobs(parsed, keys);
+    const previousJobs = changed ? namedJobs(Assign.parse(savedTeam.raw, handleNames()), keys) : null;
     const unresolved = [...parsed.unknown, ...parsed.known.filter(x=>!keys.includes(draftAgent(x.name)))];
     const group = parsed.known.map(x => draftAgent(x.name)).filter(k=>keys.includes(k));
     const defaultIds = group.length > 1 ? group : initialParticipants("analysis");
@@ -68,7 +75,10 @@ const Teams = (() => {
       const m = previous.members?.[k], key = AG[k].nickname_key || k;
       const saved = m?.key === key ? m : null;
       const selected = !!saved || (!previous.members && defaultIds.includes(k)) || named.has(k);
-      const job = savedTeam && saved && (savedTeam.raw === raw || !savedTeam.raw && !named.has(k)) ? saved.job : named.get(k) || "";
+      // Only refresh work that came straight from an @mention. Keep manual edits for review.
+      const manual = saved?.job && saved.job !== previousJobs?.get(k);
+      const keepJob = savedTeam && saved && (savedTeam.raw === raw || manual || !named.has(k));
+      const job = keepJob ? saved.job : named.get(k) || "";
       const write = !!(draft && draft.raw === raw && saved?.write);
       const canWrite = recipientApproval(k,key)?.interactive;
       const tag = `data-id="${esc(k)}" style="--c:${color(k)}"`;
@@ -99,6 +109,7 @@ const Teams = (() => {
       <p class="tintro tm-hint"></p>
       <h3>誰可以改檔案？</h3>
       <p class="tintro">預設只看。勾選後，這次任務可以直接修改原檔。</p>
+      ${changed ? `<div class="tm-recheck"><span>目標已變更，請核對分工及改檔權限。</span>${button("clear-jobs","清空工作")}</div>` : ""}
       ${jobs.join("")}
       <details class="tadvanced"><summary><span>進階設定</span><small></small></summary>
       ${roles.join("")}
@@ -341,7 +352,7 @@ const Teams = (() => {
     $("#journalBtn").hidden = !tasks.length || !cur;
     bar.hidden = !cur || (!t && paired !== "team");
     if (bar.hidden) return;
-    const members = t?.members || draft?.members || defaults.members || {};
+    const members = t?.members || draft?.members || parked?.members || defaults.members || {};
     const pm = Object.keys(members).filter(a=>members[a].pm);
     const caption = pm.length ? pm.map(a=>esc(aname(a))).join(" · ")+" PM" : "由你指派";
     bar.innerHTML = `<span>${t ? statuses[t.status]+" · " : ""}${caption}</span>
@@ -406,6 +417,13 @@ const Teams = (() => {
     } finally { b.disabled=false; }
   }
 
+  // Changing a job revokes only that member's write grant. A new, explicit
+  // check in the same edit session can grant it again.
+  box.addEventListener("input", e => {
+    if (view === "edit" && e.target.name === "job") {
+      e.target.closest(".tmember").querySelector("[name=write]").checked = false;
+    }
+  });
   box.addEventListener("change",e=>{
     if (view!=="edit") return;
     if (["structure","rule"].includes(e.target.name)) delete field("rule").dataset.multi;
@@ -431,6 +449,12 @@ const Teams = (() => {
       b.setAttribute("aria-expanded", b.getAttribute("aria-expanded") !== "true");
       showLimits(false);
     }
+    else if (b.dataset.action==="clear-jobs") {
+      for (const job of body.querySelectorAll("[name=job]")) job.value = "";
+      for (const write of body.querySelectorAll("[name=write]")) write.checked = false;
+      b.closest(".tm-recheck").remove();
+      body.querySelector(".tmember:not([hidden]) [name=job]:not([hidden])")?.focus();
+    }
     else if (b.dataset.action==="manual") {
       for (const el of body.querySelectorAll("[name=pm]")) el.checked = false;
       refreshForm();
@@ -449,17 +473,19 @@ const Teams = (() => {
   });
   return {set, current, update, edit, submit, show, available:()=>choices().length>=2,
     leaveDraft() {
-      if (!draft) return;
+      if (!draft) return parked;
       // Remember the jobs for this composer only. Require fresh write consent on return.
-      parked = {...draft, raw:draft.raw || $("#input").value.trim()};
+      parked = structuredClone(draft);
+      parked.raw ||= $("#input").value.trim();
       for (const m of Object.values(parked.members)) m.write = false;
       draft = null;
+      return parked;
     },
     discardOtherDraft(text) {
-      if (parked && text !== parked.raw) parked = null;
+      if (parked && paired !== "team" && text !== parked.raw) parked = null;
     },
-    members:()=>Object.keys(current()?.members || draft?.members || defaults.members || {}),
+    members:()=>Object.keys(current()?.members || draft?.members || parked?.members || defaults.members || {}),
     hasWriter:()=>Object.values(current()?.members || draft?.members || {}).some(m=>m.write),
-    manager:k=>!!(current()?.members || draft?.members || defaults.members || {})[k]?.pm,
+    manager:k=>!!(current()?.members || draft?.members || parked?.members || defaults.members || {})[k]?.pm,
     card:id=>{const t=tasks.find(x=>x.id===id);return t?summary(t):"";}};
 })();

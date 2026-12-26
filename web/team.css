@@ -33,6 +33,8 @@ body:not(.fresh) #teamBar:not([hidden]) + .bench { margin-top:16px; }
 #teamBox textarea { resize:vertical; min-height:72px; margin:8px 0; }
 #teamBox input[type=checkbox] { accent-color:var(--ink); width:16px; height:16px; flex:none; margin:0; }
 .tintro { font-size:13px; color:var(--ink-2); }
+.tm-recheck { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:14px; }
+.tm-recheck button { flex:none; }
 .tunresolved { display:flex; gap:6px; font-size:13px; align-items:center; margin:12px 0; color:var(--danger); }
 .tsetup { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
 #teamBox .tsetup h3 { margin:10px 0 0; font-size:15px; }

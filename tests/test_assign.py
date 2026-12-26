@@ -298,7 +298,12 @@ class AssignBrowser(ProjectService):
         self.access = self.review.locator("select")
 
     def review_steps(self, expected):
-        self.plan.locator("[data-review]").click()
+        if self.go.is_enabled():
+            self.go.click()
+        else:
+            # Incomplete jobs can still be inspected via the mode menu.
+            self.page.locator("#modeBtn").click()
+            self.page.locator(".team-toggle").click()
         expect(self.review).to_be_visible()
         expect(self.access).to_have_count(len(expected))
         self.assertEqual(self.access.evaluate_all("els => els.map(e => e.value)"), expected)
@@ -354,7 +359,7 @@ class AssignBrowser(ProjectService):
         self.look_together()
         text = "@codex ANALYSIS_TEST 找路徑 @Antigravity 比較"
         self.draft.fill(text)
-        self.plan.get_by_role("button", name="不要分派").click()
+        self.plan.get_by_role("button", name="回到一起討論").click()
         with self.page.expect_response(f"{self.url}/api/projects/{self.pid}/send") as sent:
             self.go.click()
         message = sent.value.json()["message"]
@@ -590,6 +595,215 @@ class AssignBrowser(ProjectService):
         self.review.locator("#assignConfirm").click()
         expect(self.review.locator("#assignRights")).to_contain_text("分工格式")
 
+    def other_project(self):
+        other = self.home / "other"
+        other.mkdir()
+        pid = self.api("projects", {"host": "local", "path": str(other)})["project"]["id"]
+        self.open()
+        return pid
+
+    def switch_project(self, pid):
+        self.page.locator(f'.proj[data-id="{pid}"]').click()
+        expect(self.page.locator("#pname")).to_have_text("demo" if pid == self.pid else "other", timeout=20000)
+
+    def test_project_drafts_isolate_literal_names_and_pending_uploads(self):
+        other = self.other_project()
+        loc = self.page.locator
+        original = "請 Claude 摘錄文件中的 @Codex 這個字"
+        self.draft.fill(original)
+        self.plan.locator("[data-off]").click()
+        uploads = []
+        url = self.url + f"/api/projects/{self.pid}/files"
+        self.page.route(url, lambda r: uploads.append(r))
+        with self.page.expect_request(url):
+            loc("#fileInput").set_input_files({"name": "a.txt", "mimeType": "text/plain", "buffer": b"only a"})
+        expect(loc("#pending .up")).to_have_count(1)
+        self.switch_project(other)
+        expect(self.draft).to_have_value("")
+        expect(loc("#pending")).to_be_hidden()
+        loc('#switch [data-a="codex"]').click()
+        self.draft.fill("only B")
+        with self.page.expect_response(url) as saved:
+            uploads[0].continue_()
+        self.assertEqual(saved.value.status, 200)
+        expect(loc("#pending")).to_be_hidden()
+        self.switch_project(self.pid)
+        expect(self.draft).to_have_value(original)
+        expect(self.plan).to_be_hidden()
+        expect(loc('#switch [aria-pressed=true] .nm')).to_have_text(["Claude"])
+        expect(loc("#pending .pend:not(.up):not(.bad)")).to_contain_text("a.txt")
+        send = self.url + f"/api/projects/{self.pid}/send"
+        self.page.route(send, lambda r: r.fulfill(status=400, json={"error":"fixture"}))
+        with self.page.expect_request(send) as sent:
+            self.go.click()
+        body = sent.value.post_data_json
+        self.assertEqual((body["agent"], body["literal"], body["text"]), ("claude", True, original))
+        self.assertEqual([f["name"] for f in body["files"]], ["a.txt"])
+        expect(self.draft).to_have_value(original)
+        self.switch_project(other)
+        expect(self.draft).to_have_value("only B")
+        expect(loc('#switch [aria-pressed=true] .nm')).to_have_text(["Codex"])
+        expect(loc("#pending")).to_be_hidden()
+
+    def test_returning_group_rechecks_mentions_and_manual_choices(self):
+        other = self.other_project()
+        loc = self.page.locator
+        self.look_together()
+        loc("[data-participant=gemini]").click()
+        choices = loc("#memberPicker [aria-pressed=true] span")
+        before = choices.all_text_contents()
+        self.assertEqual(len(before), 3)
+        self.draft.fill("請一起看")
+        self.switch_project(other)
+        expect(loc("#memberPicker")).to_be_hidden()
+        self.switch_project(self.pid)
+        expect(choices).to_have_text(before)
+        self.draft.fill("@小紫 @Codex 看這裡")
+        self.switch_project(other)
+        self.api("agents/hermes/nickname", {"key": "native", "nickname": "小藍"})
+        self.switch_project(self.pid)
+        expect(loc("#approvalHint")).to_contain_text("收件的夥伴變了")
+        self.draft.press("Enter")
+        expect(self.draft).to_have_value("@小紫 @Codex 看這裡")
+        self.assertFalse(self.api(f"projects/{self.pid}/messages")["messages"])
+
+    def test_returning_to_unversioned_project_requires_a_fresh_writer(self):
+        other = self.other_project()
+        loc = self.page.locator
+        self.draft.fill("整理分類")
+        loc("#modeBtn").click()
+        loc(".worktree-toggle").click()
+        hint = loc("#worktreeHint")
+        writer = hint.get_by_role("button", name="只讓 Claude 動手")
+        writer.click()
+        expect(self.go).to_be_enabled()
+        self.switch_project(other)
+        expect(hint).to_be_hidden()
+        self.switch_project(self.pid)
+        expect(self.draft).to_have_value("整理分類")
+        expect(writer).to_be_visible()
+        expect(self.go).to_be_disabled()
+        writer.click()
+        expect(self.go).to_be_enabled()
+        expect(loc("#approvalHint .changed")).to_have_count(0)
+        self.assertFalse(self.api(f"projects/{self.pid}/messages")["messages"])
+
+    def test_relay_quick_edit_undo_and_project_return(self):
+        other = self.other_project()
+        loc = self.page.locator
+        self.draft.fill("@Claude 查 @Codex 改")
+        self.plan.locator("[data-review]").click()
+        expect(loc(".step-task")).to_have_count(2)
+        loc(".step-task").last.fill("修正重複扣款")
+        self.review.locator(".access").last.select_option("write")
+        loc("#assignConfirm").click()
+        expect(loc("#assignConfirm")).to_have_text("確認分派")
+        expect(loc("#assignRights")).to_contain_text("第 2 步")
+        self.edit()
+        self.plan.locator("[data-off]").click()
+        expect(self.plan).to_be_hidden()
+        loc("#modeBtn").click()
+        loc("[data-resume-steps]").click()
+        self.review_steps(["read","write"])
+        self.edit()
+        self.plan.locator("[data-off]").click()
+        self.switch_project(other)
+        expect(self.draft).to_have_value("")
+        self.switch_project(self.pid)
+        expect(self.plan).to_be_hidden()
+        loc("#modeBtn").click()
+        loc("[data-resume-steps]").click()
+        self.review_steps(["read","read"])
+        expect(self.review.locator(".job span").last).to_have_text("修正重複扣款")
+        self.assertFalse(self.api(f"projects/{self.pid}/messages")["messages"])
+
+    def test_team_recheck_keeps_jobs_and_revokes_only_edited_grants(self):
+        other = self.other_project()
+        loc = self.page.locator
+        self.draft.fill("整理結帳頁")
+        loc("#modeBtn").click()
+        loc(".team-toggle").click()
+        loc('.tm-person[data-id=codex] [name=joined]').check()
+        fields = lambda k, f: loc(f'.tmember[data-id="{k}"] [name="{f}"]')
+        for k, task in [("claude","檢查"), ("codex","修正")]:
+            fields(k,"job").fill(task)
+            fields(k,"write").check()
+        loc('[data-action=save]').click()
+        loc("#teamBar [data-edit]").click()
+        fields("claude","job").fill("整理摘要")
+        expect(fields("claude","write")).not_to_be_checked()
+        expect(fields("codex","write")).to_be_checked()
+        loc('[data-action=save]').click()
+        self.draft.fill("整理結帳頁。")
+        self.go.click()
+        expect(fields("claude","job")).to_have_value("整理摘要")
+        expect(fields("codex","job")).to_have_value("修正")
+        expect(fields("codex","write")).not_to_be_checked()
+        loc('[data-action=clear-jobs]').click()
+        expect(fields("codex","job")).to_have_value("")
+        self.page.keyboard.press("Escape")
+        self.go.click()
+        fields("codex","write").check()
+        loc('[data-action=save]').click()
+        self.switch_project(other)
+        expect(loc("#teamBar")).to_be_hidden()
+        self.switch_project(self.pid)
+        expect(loc("#teamBar")).to_be_visible()
+        self.go.click()
+        expect(fields("codex","job")).to_have_value("修正")
+        expect(fields("codex","write")).not_to_be_checked()
+        loc('[data-action=save]').click()
+        url = f"{self.url}/api/projects/{self.pid}/team"
+        self.page.route(url, lambda r: r.fulfill(status=400, json={"error":"fixture"}))
+        with self.page.expect_request(url) as sent:
+            self.go.click()
+        members = {m["id"]:m for m in sent.value.post_data_json["team"]["members"]}
+        self.assertEqual(members["claude"]["job"],"整理摘要")
+        self.assertFalse(any(m["write"] for m in members.values()))
+
+    def test_named_team_jobs_refresh_without_overwriting_manual_edits(self):
+        loc = self.page.locator
+        self.draft.fill("@Claude 檢查 @Codex 修改")
+        loc("#modeBtn").click()
+        loc("[data-team-settings]").click()
+        reviewer = loc(".tmember[data-id=claude] [name=job]")
+        writer = loc(".tmember[data-id=codex] [name=job]")
+        expect(reviewer).to_have_value("檢查")
+        expect(writer).to_have_value("修改")
+        reviewer.fill("只讀說明文件")
+        loc("[data-action=save]").click()
+        self.draft.fill("@Claude 檢查 @Codex 修改首頁")
+        self.go.click()
+        expect(reviewer).to_have_value("只讀說明文件")
+        expect(writer).to_have_value("修改首頁")
+        expect(loc(".tm-recheck")).to_be_visible()
+        self.assertFalse(self.api(f"projects/{self.pid}/messages")["messages"])
+
+    def test_home_ideas_and_member_count_follow_the_draft(self):
+        loc = self.page.locator
+        for width, height in ((1180,800),(390,844),(320,568)):
+            self.page.set_viewport_size({"width":width,"height":height})
+            self.draft.fill("我自己寫的工作")
+            expect(loc("#ideas")).to_be_hidden()
+            loc("#ideas button").first.evaluate("b => b.click()")
+            expect(self.draft).to_have_value("我自己寫的工作")
+            self.draft.fill("")
+            expect(loc("#ideas")).to_be_visible()
+        loc("#ideas button").first.click()
+        expect(self.draft).not_to_have_value("")
+        self.look_together()
+        count = loc("#memberPicker [role=status]")
+        expect(count).to_have_text("已選 2 位")
+        loc("#memberPicker [aria-pressed=true]").last.click()
+        expect(count).to_have_text("還要選 1 位")
+        expect(self.go).to_be_disabled()
+        expect(loc("#switch [data-a=codex]")).to_have_attribute("title","只交給 Codex")
+        loc("#memberPicker [aria-pressed=false]").last.click()
+        expect(self.go).to_be_enabled()
+        self.page.evaluate("I18N.set('en')")
+        expect(count).to_have_text("2 selected")
+        expect(loc("#switch [data-a=codex]")).to_have_attribute("title","Send only to Codex")
+
     def test_three_modes_keep_member_selection_and_solo_return(self):
         page = self.page
         self.draft.fill("keep my draft")
@@ -599,8 +813,14 @@ class AssignBrowser(ProjectService):
         menu = page.locator("#modeMenu")
         expect(menu.locator("[data-mode]")).to_have_count(3)
         expect(menu.locator("[data-mode=analysis]")).to_have_attribute("aria-checked", "true")
-        other = menu.locator('[data-member][aria-checked=false]').first
-        key = other.get_attribute("data-member")
+        menu.locator("[data-pick-members]").click()
+        expect(menu).to_be_hidden()
+        picker = page.locator("#memberPicker")
+        expect(picker.locator("button").first).to_be_focused()
+        page.keyboard.press("ArrowRight")
+        expect(picker.locator("button").nth(1)).to_be_focused()
+        other = picker.locator('[data-participant][aria-pressed=false]').first
+        key = other.get_attribute("data-participant")
         other.click()
         expect(page.locator(f'#switch [data-a="{key}"]')).to_have_attribute("aria-pressed", "true")
         page.keyboard.press("Escape")
