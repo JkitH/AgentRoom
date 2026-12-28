@@ -136,10 +136,11 @@ const Setup = (function setup() {
     if (leaving) return `<p>${esc(aname(who))} 收到了，馬上帶你過去。</p>`;
     if (!who) return `<p>還沒有夥伴準備好。登入其中一位就能開始。</p><div class="row">${button("login", "回去登入")}${button("enter", "先進去看看", "bare")}</div>`;
     const approval = AG[who]?.approval;
-    const auto = ["auto", "allow"].includes(chatPolicy?.mode) && approval?.mode === "interactive";
+    const mode = policyFor(null, approval);
+    const auto = mode === "allow" ? "什麼事都不會先問你，會直接做。" : mode === "auto" ? "一般的事不會先問你，會直接做。" : "";
     const ssh = ["ssh_interactive", "ssh_unavailable"].includes(approval?.mode);
-    const notice = ssh ? `${onPlace(approval.target)}${approval.mode === "ssh_unavailable" ? " · <span>現在連不上</span>" : ""}`
-      : auto ? (chatPolicy.mode === "allow" ? "什麼事都不會先問你，會直接做。" : "一般的事不會先問你，會直接做。") : esc(aname(who)) + " 會直接執行指令，不會先問你。";
+    const notice = ssh ? `${onPlace(approval.target)}${approval.mode === "ssh_unavailable" ? " · <span>現在連不上</span>" : auto ? " · " + auto : ""}`
+      : auto || esc(aname(who)) + " 會直接執行指令，不會先問你。";
     return `<form class="first"><input aria-label="第一句話" placeholder="跟 ${esc(aname(who))} 說…" maxlength="300" autocomplete="off"><button class="go" aria-label="送出並開始" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>` +
       `<p class="risk"${direct(who) || auto || ssh ? "" : " aria-hidden=\"true\""}>${notice}</p>` +
       `<div class="ideas">${IDEAS.map((t) => `<button type="button">${t}</button>`).join("")}</div>`;
@@ -219,8 +220,8 @@ const Setup = (function setup() {
       renderComposer();
       // The guide can be replayed in an existing project. Keep the first
       // message in the composer if the policy changed while it was open.
-      if (revision !== chatPolicy?.revision) return toast(policyChanged);
       if (mode !== AG[who]?.approval?.mode || remote_revision !== AG[who]?.approval?.remote_revision) return toast(modeChanged);
+      if (revision !== chatPolicy?.revision) return toast(policyChanged);
       send();
     };
   }

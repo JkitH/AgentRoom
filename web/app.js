@@ -1423,14 +1423,20 @@ function floatBy(el, at, end) {
 const DIRECT = "會直接執行指令，不會先問你";
 // What this folder's companions do before they act. The same names appear beside the message box and in settings.
 const POLICY_NAMES = {manual: "一律詢問", auto: "自動", allow: "一律同意"};
-// Behind ? where the setting shows but cannot be switched (the companion's card, and its settings).
+// Behind ? on the companion's card and in settings.
 const POLICY_WHY = {
   manual: "要權限時會在對話裡跳出卡片，你同意了才繼續。它本來就能做的小事不會問。",
   auto: "常見的事直接做，少見的才跳出卡片問你。",
   allow: "要權限時都直接同意，不會跳出卡片。",
 };
 /* The folder's setting as a run feels it: a run keeps the setting it started with, and asks again once that changes. */
-const policyFor = (run) => !cur || !chatPolicy ? "" : run && run.auto_revision !== chatPolicy.revision ? "manual" : chatPolicy.mode || "manual";
+function policyFor(run, info) {
+  if (!cur || !chatPolicy || !info) return "";
+  const scope = info.mode === "ssh_interactive" && info.remote_revision && info.target === chatPolicy.ssh?.target
+    ? chatPolicy.ssh : info.mode === "interactive" && !onHost() ? chatPolicy : null;
+  if (!scope) return "";
+  return run && run.auto_revision !== chatPolicy.revision ? "manual" : scope.mode;
+}
 // The paired computer goes by the name the person gave it. An address only shows for a computer that is no longer paired.
 const hostLabel = (target) => (target && target !== HOST_SSH ? target : HN);
 const onPlace = (target) => `<span>${esc(at(hostLabel(target)))}</span>`;
@@ -1444,9 +1450,7 @@ function approvalNotice(info, {agent, name, detail, policy, short, apart} = {}) 
   // The top of the chat already says so when the folder itself is on the other computer.
   if (info.target && !(short && onHost())) name = [...new Set([name, hostLabel(info.target)])].filter(Boolean).join(" · ");
   if (info.route?.profile && info.route.profile !== "default") name = [name, info.route.profile].filter(Boolean).join(" · ");
-  // This folder's own setting decides for a companion whose cards show in this chat. Beside the message box it can be switched.
-  const ruled = policy && mode === "interactive" && !onHost() ? (POLICY_NAMES[policy] ? policy : "manual") : "";
-  const switchable = short && ruled;
+  const ruled = POLICY_NAMES[policy] ? policy : "";
   let label = "會先問你", why = "", note = "";
   if (mode === "interactive" || mode === "ssh_interactive") {
     if (ruled) { label = POLICY_NAMES[ruled]; if (!short) why = (apart ? "目前資料夾的設定。" : "") + POLICY_WHY[ruled]; }
@@ -1471,8 +1475,9 @@ function approvalNotice(info, {agent, name, detail, policy, short, apart} = {}) 
   if (detail) why = detail;
   // Beside the message box, a warning keeps its reason one tap away. In settings it is always in sight.
   if (warn && !short) { note ||= why; why = ""; }
-  const text = switchable
-    ? `<button type="button" class="ask" aria-haspopup="menu" aria-expanded="false" title="要不要先問你">${label}${DOWN_SVG}</button>` : `<strong>${label}</strong>${why ? explain(why) : ""}`;
+  const text = (ruled
+    ? `<button type="button" class="ask" data-remote="${mode === "ssh_interactive"}" aria-haspopup="menu" aria-controls="askMenu" aria-expanded="false" title="要不要先問你">${label}${DOWN_SVG}</button>`
+    : `<strong>${label}</strong>`) + (why ? explain(why) : "");
   const loose = ruled && ruled !== "manual" ? " " + ruled : "";  // auto or allow: it may act without asking
   return `<div class="approval-mode${mode === "team" || note || (name && info.target) ? " own-line" : ""}${loose}" data-mode="${esc(mode)}">
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">${warn || mode === "legacy_handoff" || loose === " allow" ? WARN_ICON : TICK_ICON}</svg>
@@ -1582,7 +1587,7 @@ function renderApprovalHint(draft, running) {
         html = approvalNotice({mode: draft.mode}, {short: true});
       }
     } else if (!running?.analysis && (running || ORDER.includes(agent))) {
-      html = approvalNotice(info, {agent, name, policy: policyFor(running), short: true});
+      html = approvalNotice(info, {agent, name, policy: policyFor(running, info), short: true});
     }
     if (!running && changedRecipient(target)) html += '<div class="approval-mode changed">' + recipientChanged + '</div>';
     else if (!running && draftApproval && draftApproval.revision !== chatPolicy?.revision) {
@@ -1598,7 +1603,6 @@ function renderApprovalHint(draft, running) {
   node.hidden = !html;
   node.innerHTML = html;
 }
-$("#approvalHint").onclick = (e) => { if (e.target.closest(".ask")) policyManager.toggleMenu(); };
 
 /* Who does what, in order, and who may change files. Shown before anything is sent. */
 const askText = {interactive: "會先問你", ssh_interactive: "會先問你", legacy_handoff: "接手前會先問你"};
@@ -1622,10 +1626,12 @@ function reviewPlan() {
   $("#assignConfirm").textContent = "確認分派";
   reviewing = reviewKey(plan);
   if (!reviewing) return;
-  let remote = false;
+  let automatic = plan.steps[0].access !== "read";
   const rows = plan.steps.map((s, i) => {
-    const own = s.mode === "interactive" && !remote ? policyAsks[chatPolicy?.mode] : "";
-    remote ||= s.mode === "ssh_interactive";
+    const remote = !!s.revision;
+    if (i && remote !== !!plan.steps[i-1].revision) automatic = false;
+    const own = automatic && (s.mode === "ssh_interactive" || s.mode === "interactive")
+      ? policyAsks[remote ? chatPolicy?.ssh?.mode : chatPolicy?.mode] : "";
     const how = s.error ? `<small class="bad">${esc(s.error)}</small>` : s.access === "read" ? ""
       : `<small${askText[s.mode] && !own ? "" : ' class="bad"'}>${own || askText[s.mode] || DIRECT}</small>`;
     return `<li style="--c:${color(s.agent)}"><span class="tiny">${portrait(s.agent)}</span>
@@ -2203,7 +2209,7 @@ function renderAgentPopoverContent(a) {
     if (s.efforts?.length) body += pickList("data-pop-effort", reasoningOptions(s, "effort"), reasoningOption(s, "effort"), "想多深");
     if (s.supports_ultracode) body += pickList("data-pop-ultra", ultraOptions, reasoningOption(s, "ultracode"), "Ultracode");
   }
-  if (ok) body += approvalNotice(s.approval, {agent: a, policy: policyFor(run)});
+  if (ok) body += approvalNotice(s.approval, {agent: a, policy: policyFor(run, s.approval)});
   if ((s.approval?.mode === "ssh_unavailable" || why?.includes("重新連線")) && HOST_SSH && (onHost() || cur?.hermes_ssh_target === HOST_SSH)) {
     body += '<button type="button" class="btn soft sm" data-pop-pair>重新連線</button>';
   }
@@ -2397,16 +2403,18 @@ function settingsModelBlock(a, labelPrefix, sObj, hostMode) {
 
 /* How a companion asks in the open folder, as its settings card says it. Its card in the chat says the same.
    A Hermes routed to the other computer for this folder doesn't use the one on this Mac, so that one keeps its own words. */
-function settingsAsk(a) {
-  const st = allAgents[a] || {}, policy = policyFor(runOf(a));
-  return a === "hermes"
-    ? approvalNotice(st.local?.approval, {agent: a, name: LN, policy: st.approval?.route ? "" : policy, apart: true})
-    : approvalNotice(st.approval, {agent: a, name: onHost() ? HN : LN, policy, apart: true});
+function settingsAsk(a, remote = false) {
+  const st = allAgents[a] || {};
+  const info = a !== "hermes" ? st.approval : remote
+    ? (st.approval?.route ? st.approval : st.host_approval) : st.local?.approval;
+  const name = (a === "hermes" ? remote : onHost()) ? HN : LN;
+  return approvalNotice(info, {agent: a, name, policy: policyFor(runOf(a), info), apart: true});
 }
 /* When the folder's setting changes, only that line in settings is redrawn, so nothing half-typed there is lost. */
 function refreshSettingsAsk() {
-  const line = $("#settingsPage").hidden ? null : document.getElementById("sp-agent-" + settingsAgent)?.querySelector(".approval-mode");
-  if (line) line.outerHTML = settingsAsk(settingsAgent);
+  if ($("#settingsPage").hidden) return;
+  document.getElementById("sp-agent-" + settingsAgent)?.querySelectorAll(".approval-mode")
+    .forEach((line, i) => { line.outerHTML = settingsAsk(settingsAgent, i > 0); });
 }
 
 function renderSettingsPage() {
@@ -2460,7 +2468,7 @@ function renderSettingsPage() {
           cfgRows += `<div class="sp-subrow"><b class="no-i18n">${esc(cur.name)}</b>${hermesHostButton()}</div>`;
         }
         cfgRows += settingsAsk(a);
-        if (dual) cfgRows += approvalNotice(st.approval?.route ? st.approval : st.host_approval, {agent: a, name: HN});
+        if (dual) cfgRows += settingsAsk(a, true);
         const mod = st.model || st.local?.model || "由 Hermes 決定";
         if (dual && st.local.state !== "ok") {
           cfgRows += `<div class="sp-subrow">` +
@@ -2892,6 +2900,10 @@ function showAgentStatus(j) {
     hermesProfile = j.hermes_profile || "";
   }
   HOST_SSH = j.host || "";
+  if (cur && j.policy && (j.policy.ssh || chatPolicy?.ssh) && j.policy.revision !== chatPolicy?.revision) {
+    chatPolicy = j.policy;
+    policyManager.sync(cur.id, chatPolicy);
+  }
   if (j.names) { HN = j.names.host || HN; LN = j.names.laptop || LN; applyNames(); }
   selectAgentStatuses();
   renderAgentStatus();
@@ -3759,6 +3771,7 @@ function connect(id) {
       refreshAgentPopover();
       refreshSettingsAsk();
     } else if (ev.type === "policy_changed") {
+      agentStatusRevision++;
       chatPolicy = ev.policy;
       policyManager.sync(id, ev.policy);
       renderComposer();
@@ -4070,6 +4083,8 @@ async function send(reviewed = null) {
         if (!changedRecipient(current)) {
           saved.approval.mode = current.mode;
           saved.approval.remoteRevision = current.remoteRevision;
+          // A new pairing changes both revisions. The retry already asks for a second look.
+          if (e.recheck && onHost() && chatPolicy?.mode === "manual") saved.approval.revision = chatPolicy.revision;
         }
       }
     }

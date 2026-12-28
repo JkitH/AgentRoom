@@ -235,6 +235,9 @@ class ProjectPolicyBrowser(ProjectService):
         expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
         expect(ask).to_have_text("自動", timeout=20_000)
         expect(look()).to_contain_text("自動")
+        mode.locator(".ask").click()
+        page.locator('#askMenu [data-ask="manual"]').click()
+        expect(ask).to_have_text("一律詢問")
 
     def test_settings_card_shows_the_setting_in_force(self):
         page = self.view()
@@ -260,6 +263,11 @@ class ProjectPolicyBrowser(ProjectService):
         policy = self.api(self.route)
         self.api(self.route, dict(mode="auto", expected_revision=policy["revision"], confirmed=True))
         expect(line).to_contain_text("自動", timeout=15_000)
+        expect(page.locator("#spExtraHosts")).to_have_value("still typing")
+        line.locator(".ask").click()
+        page.locator('#askMenu [data-ask="allow"]').click()
+        page.locator("#policyConfirm [value=enable]").click()
+        expect(line.locator(".ask")).to_have_text("一律同意")
         expect(page.locator("#spExtraHosts")).to_have_value("still typing")
         # Changed in settings itself, then back to the companion.
         page.locator('[data-sp-jump="sp-policy"]').click()

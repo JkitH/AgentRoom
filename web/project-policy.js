@@ -21,13 +21,13 @@ const policyManager = (() => {
   const path = (id) => `/projects/${id}/approval-policy`;
 
   /* Not asking needs one more yes. Returns nothing when the person changed their mind. */
-  async function change(project, now, mode) {
-    if (mode !== "manual" && !await confirmed(project, mode)) return;
-    const result = await api(path(project.id), {method: "POST", body: {mode, expected_revision: now.revision, confirmed: mode !== "manual"}});
+  async function change(project, now, mode, remote) {
+    if (mode !== "manual" && !await confirmed(project, mode, remote ? now.ssh : null)) return;
+    const result = await api(path(project.id), {method: "POST", body: {mode, remote, expected_revision: now.revision, confirmed: mode !== "manual"}});
     if (project.id === cur?.id) {
       // They chose this themselves, so a half-written message needs no second look.
       if (draftApproval?.revision === now.revision) draftApproval.revision = result.revision;
-      if (chatPolicy.revision === now.revision) chatPolicy = result;
+      if (chatPolicy?.revision === now.revision) chatPolicy = result;
       renderComposer();
       refreshAgentPopover();
       refreshSettingsAsk();
@@ -35,52 +35,67 @@ const policyManager = (() => {
     toast(DONE[mode]);
     return result;
   }
-  function confirmed(project, mode) {
+  function confirmed(project, mode, ssh) {
     const [title, risk, agree] = CONFIRM[mode];
     dialog.querySelector("h2").textContent = title;
     dialog.querySelector("#policyRisk").textContent = risk;
     dialog.querySelector("[value=enable]").textContent = agree;
-    dialog.querySelector("strong").textContent = project.name;
-    dialog.querySelector("code").textContent = project.path;
+    dialog.querySelector("strong").textContent = ssh ? [project.name, hostLabel(ssh.target), ssh.target].join(" · ") : project.name;
+    dialog.querySelector("code").textContent = ssh ? ssh.cwd : project.path;
     dialog.returnValue = "";
     dialog.showModal();
     return new Promise((done) => (dialog.onclose = () => done(dialog.returnValue === "enable")));
   }
 
-  /* ---- the switch beside the message box */
-  const opener = () => $("#approvalHint .ask");
+  /* One menu for the composer, companion cards and settings. */
+  let opener, menuProject, menuPolicy;
   function closeMenu(refocus) {
     if (menu.hidden) return;
     menu.hidden = true;
-    opener()?.setAttribute("aria-expanded", "false");
-    if (refocus) opener()?.focus();
+    opener.setAttribute("aria-expanded", "false");
+    if (refocus) opener.focus();
+    opener = menuProject = menuPolicy = null;
   }
-  function toggleMenu() {
-    if (!menu.hidden) return closeMenu();
-    menu.innerHTML = CHOICES.map(([mode, name, about]) => `<button type="button" role="menuitemradio" data-ask="${mode}" aria-checked="${mode === chatPolicy.mode}">` +
+  function toggleMenu(button) {
+    if (opener === button) return closeMenu();
+    closeMenu();
+    const scope = button.dataset.remote === "true" ? chatPolicy?.ssh : chatPolicy;
+    if (!cur || !scope) return;
+    opener = button;
+    menuProject = cur;
+    menuPolicy = chatPolicy;
+    menu.innerHTML = CHOICES.map(([mode, name, about]) => `<button type="button" role="menuitemradio" data-ask="${mode}" aria-checked="${mode === scope.mode}">` +
       `${CHK_SVG}<b>${name}</b><small>${about}</small></button>`).join("");
     menu.hidden = false;
-    opener().setAttribute("aria-expanded", "true");
-    floatBy(menu, opener(), true);
+    opener.setAttribute("aria-expanded", "true");
+    floatBy(menu, opener, !!opener.closest("#approvalHint"));
     menu.querySelector("[aria-checked=true]").focus({focusVisible: false});
   }
   menu.onclick = async (e) => {
-    const mode = e.target.closest("[data-ask]")?.dataset.ask, project = cur;
-    if (!mode) return;
+    const mode = e.target.closest("[data-ask]")?.dataset.ask;
+    if (!mode || !opener) return;
+    const remote = opener.dataset.remote === "true", project = menuProject, policy = menuPolicy;
     closeMenu(true);
-    if (mode === chatPolicy.mode) return;
-    try { await change(project, chatPolicy, mode); } catch (err) { toast(err.message); }
+    if (project.id !== cur?.id || policy.revision !== chatPolicy?.revision) return;
+    if (mode === (remote ? policy.ssh.mode : policy.mode)) return;
+    try { await change(project, policy, mode, remote); } catch (err) { toast(err.message); }
   };
   menu.onkeydown = (e) => {
     const items = [...menu.querySelectorAll("button")], i = items.indexOf(document.activeElement);
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus(); }
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
+    if (e.key === "Tab") closeMenu(true);
   };
-  document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#askMenu, #approvalHint .ask")) closeMenu(); });
+  document.addEventListener("click", e => {
+    const button = e.target.closest(".approval-mode .ask");
+    if (button) toggleMenu(button);
+  });
+  document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#askMenu, .approval-mode .ask")) closeMenu(); });
   window.addEventListener("resize", () => closeMenu());
 
   /* ---- the settings page */
   function close() {
+    closeMenu();
     policyStream?.close();
     policyStream = null;
     generation++;
@@ -129,12 +144,12 @@ const policyManager = (() => {
     if (id === pid && policy && !saving && data?.revision !== policy.revision) refresh();
   }
 
-  async function choose(mode) {
-    if (!data?.editable || saving || mode === data.mode) return;
+  async function choose(mode, remote) {
+    if (!data?.editable || saving || mode === (remote ? data.ssh.mode : data.mode)) return;
     const request = ++generation, project = projects.find((p) => p.id === pid);
     saving = true;
     try {
-      const result = await change(project, data, mode);
+      const result = await change(project, data, mode, remote);
       if (request !== generation) return;
       if (result) data = result;
     } catch (e) {
@@ -150,6 +165,16 @@ const policyManager = (() => {
   const STILL_ASKS = {claude: "使用外部工具，或把工作交給別的幫手", codex: "連上網路，或想多要權限", gemini: "看不出要做什麼的動作", hermes: "比較危險的指令"};
   const NEVER_ASKS = ["custom_cli", "legacy_hermes", "ssh"];
 
+  function choices(remote) {
+    const scope = remote ? data.ssh : data;
+    const label = remote ? hostLabel(scope.target) + " · " + scope.cwd : LN;
+    const heading = data.local && data.ssh ? `<b class="no-i18n policy-place">${esc(label)}</b>` : "";
+    return heading + `<div class="policy-options" role="radiogroup" aria-label="${heading ? esc(label) : "要不要先問你"}">` +
+      CHOICES.map(([mode, name, about]) => `<label class="policy-option">
+        <input type="radio" name="${remote ? "sshPolicyMode" : "policyMode"}" value="${mode}"${scope.mode === mode ? " checked" : ""}${saving ? " disabled" : ""}>
+        <span><b>${name}</b><span class="sp-desc">${about}</span></span></label>`).join("") + "</div>";
+  }
+
   function render() {
     const section = $("#sp-policy");
     if (!section || $("#settingsPage").hidden) return;
@@ -159,17 +184,16 @@ const policyManager = (() => {
       return;
     }
     const twins = (p) => projects.some((x) => x !== p && x.name === p.name);
-    const options = projects.map(p => `<option class="no-i18n" value="${esc(p.id)}"${pid === p.id ? " selected" : ""}>${esc(p.name)}${twins(p) ? ` · ${esc(tilde(p.path))}` : ""}</option>`).join("");
+    const options = projects.map(p => `<option class="no-i18n" value="${esc(p.id)}"${pid === p.id ? " selected" : ""}>${esc(p.name)}${p.host === "host" ? " · " + esc(hostLabel(p.ssh_target)) : ""}${twins(p) ? ` · ${esc(tilde(p.path))}` : ""}</option>`).join("");
     let body = "";
     if (!data) body = error ? "" : '<p role="status" class="sp-desc">讀取設定中…</p>';
-    else if (!data.editable) body = `<p class="sp-desc">${data.local ? "這個設定要在打開 AgentRoom 的那台 Mac 上改。" : "這個資料夾在另一台電腦上，不能改成不用問。"}</p>`;
+    else if (!data.editable) body = `<p class="sp-desc">${data.local || data.ssh ? "這個設定要在打開 AgentRoom 的那台 Mac 上改。" : "請先重新連線這個資料夾所在的電腦。"}</p>`;
     else {
-      body = `<div class="policy-options" role="radiogroup" aria-label="要不要先問你">` + CHOICES.map(([mode, name, about]) => `<label class="policy-option">
-        <input type="radio" name="policyMode" value="${mode}"${data.mode === mode ? " checked" : ""}${saving ? " disabled" : ""}>
-        <span><b>${name}</b><span class="sp-desc">${about}</span></span></label>`).join("") + "</div>";
+      if (data.local) body += choices(false);
+      if (data.ssh) body += choices(true);
       // Only "auto" leaves some of a companion's own requests to you. Group work always asks before anyone edits.
-      const still = data.mode === "auto" ? data.agents.filter((row) => row.operations.length) : [];
-      if (data.mode !== "manual") body += `<details class="policy-more"><summary>哪些事還是會先問我</summary><ul>
+      const still = data.agents.filter(row => row.operations.length && (row.mode === "ssh_interactive" ? data.ssh?.mode : data.mode) === "auto");
+      if (data.mode !== "manual" || (data.ssh && data.ssh.mode !== "manual")) body += `<details class="policy-more"><summary>哪些事還是會先問我</summary><ul>
         <li>大家各做一版的時候</li>
         <li>團隊協作時，成員提出的每一項請求</li>${still.map((row) => `<li><span class="no-i18n">${esc(row.name)}</span>：${STILL_ASKS[row.agent] || "少見的動作"}</li>`).join("")}</ul></details>`;
     }
@@ -184,8 +208,11 @@ const policyManager = (() => {
     $("#policyProject").onchange = e => open(e.target.value);
     if (error) $("#policyRetry").onclick = refresh;
     for (const radio of section.querySelectorAll("input")) {
-      radio.onchange = async () => { await choose(radio.value); $(`#sp-policy input[value="${data?.mode}"]`)?.focus({focusVisible: false}); };
+      radio.onchange = async () => {
+        await choose(radio.value, radio.name === "sshPolicyMode");
+        $(`#sp-policy input[name="${radio.name}"]:checked`)?.focus({focusVisible: false});
+      };
     }
   }
-  return {open, close, refresh, sync, render, toggleMenu, closeMenu};
+  return {open, close, refresh, sync, render};
 })();

@@ -100,7 +100,9 @@ The DMG uses its own Git for local reviews. For source installations or SSH proj
 
 Each folder starts with **Always ask**. The current setting is shown beside the send button. In a single-agent chat, a card appears when the CLI asks for permission. Its own rules may already allow an operation. Review the command or proposed changes, then choose **Allow once** or **Deny**. Where offered, **Allow this run** expires when that run ends. Handoffs and reviews start with fresh permissions.
 
-For a trusted local folder, click **Always ask** beside the send button, or open **Settings → Chat & permissions → Ask you first?**, then choose **Auto** or **Always allow** and confirm. It applies from the next message, and the chat records what was done. With **Auto**, less common actions such as extra permissions and Claude MCP tools still ask. **Always allow** lets every request go ahead. Both still ask before agents make separate copies, and **Divide work** continues to show each permission request. Folders on another computer can’t use this setting.
+Click **Always ask** beside the send button or on a companion’s card, or open **Settings → Chat & permissions → Ask you first?** Choose **Auto** or **Always allow** and check the computer and path before confirming. The setting applies to companions that support permission cards in that folder on that computer. Folders on a paired computer also start with **Always ask**. If only Hermes runs over SSH for a local folder, change its remote row independently of the local companions.
+
+The change applies from the next message. The chat records each approval. With **Auto**, less common actions such as extra permissions and Claude MCP tools still ask. **Always allow** approves requests one at a time. Both still ask before agents make separate copies, and **Divide work** continues to show each permission request.
 
 **Commands can modify or delete files outside the project.** The setting survives restarts. Switch back to **Always ask** at any time. Stop the current run if necessary. A decision already delivered cannot be recalled.
 

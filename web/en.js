@@ -495,7 +495,7 @@ const englishUI = (() => {
     "少見的動作": "unusual actions",
     "不會先問你，可能直接改檔案。": "won’t ask first and may change files directly.",
     "這個設定要在打開 AgentRoom 的那台 Mac 上改。": "Change this on the Mac running AgentRoom.",
-    "這個資料夾在另一台電腦上，不能改成不用問。": "This folder is on another computer, so asking can’t be turned off.",
+    "請先重新連線這個資料夾所在的電腦。": "Reconnect to the computer with this folder first.",
     "這個設定剛剛在別的地方改過，請再選一次。": "This was just changed somewhere else. Choose again.",
     "沒辦法存下這個設定，請看一下磁碟還有沒有空間。": "Couldn’t save this setting. Check that the disk has free space.",
     "請再選一次要不要先問你。": "Choose again whether it should ask you first.",

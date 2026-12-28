@@ -783,6 +783,7 @@ def agents_payload(project=None, *, include_operations=True) -> dict:
         elif key in SSH_APPROVAL_AGENTS and remote and project:
             item["approval"] = ssh_capability(key, project, hermes_remote(cfg, project), item.get("enabled", True))
     return {"order": list(out), "agents": out, "custom_agent_errors": errors + invalid,
+            "policy": project_policy(project, cfg) if project else None,
             "hermes_ssh_target": (project or {}).get("hermes_ssh_target", ""),
             "hermes_profile": hermes_profile(project, cfg),
             "group_revision": ssh_group_info(project, cfg)["remote_revision"] if is_host(project or {}) else None,
@@ -1530,24 +1531,60 @@ def fold_thought(text, thought, said, whole=None):
 
 
 def policy_local(project):
-    # Older laptop projects have no host field. Their remote Hermes route
-    # is excluded independently when resolving a turn.
+    # Older laptop projects have no host field. Remote Hermes has its own setting.
     return project.get("host", "local") == "local" and not project.get("ssh_target")
 
 
-def project_policy(project):
+def remote_policy_scope(project, cfg):
+    """Only a verified SSH destination can restore a saved remote choice."""
+    host = hermes_remote(cfg, project)
+    if not host:
+        return None
+    if is_host(project):
+        caps = [s["ssh_approval"] for a in SSH_APPROVAL_AGENTS
+                if (s := STATUS.get(a, {}).get("host")) and s.get("state") == "ok" and s.get("ssh_approval")]
+        if not caps or any(c != caps[0] for c in caps):
+            return None
+        info, cwd = caps[0], project["path"]
+    elif policy_local(project):
+        cap = hermes_ssh_capability(project, cfg, hermes_profile(project, cfg))
+        info, cwd = cap["capability"], cap["route"]["cwd"]
+        if not cap["enabled"] or not cap["remote_revision"]:
+            return None
+    else:
+        return None
+    if ssh_approvals.supported(info):
+        return dict(target=host["remote"], account=info["account"], binding=info["binding"], cwd=cwd)
+
+
+def stored_policy(project):
     raw = project.get("approval_policy")
     if (isinstance(raw, dict) and raw.get("mode") in POLICY_MODES
             and isinstance(raw.get("revision"), str) and re.fullmatch("[0-9a-f]{32}", raw["revision"])):
-        return {"mode": raw["mode"] if policy_local(project) else "manual", "revision": raw["revision"]}
-    # Old entries need no write on read. Newly added folders always get a
-    # random revision, even when they reuse a former path-derived project ID.
+        return raw
     return {"mode": "manual", "revision": "default-" + project["id"]}
+
+
+def project_policy(project, cfg=None):
+    raw = stored_policy(project)
+    policy = dict(mode=raw["mode"] if policy_local(project) else "manual", revision=raw["revision"])
+    if not native_hermes_project(project):
+        scope = remote_policy_scope(project, cfg or load_config())
+        if scope:
+            # A stale confirmation or draft must not authorize a different account, pairing or mapped folder.
+            key = json.dumps([raw["revision"], scope], sort_keys=True)
+            policy["revision"] = hashlib.sha256(key.encode()).hexdigest()
+            remote = raw.get("ssh_mode") if raw.get("scope") == scope else None
+            policy["ssh"] = dict(scope, mode=remote if remote in POLICY_MODES else "manual")
+            if is_host(project):
+                policy["mode"] = policy["ssh"]["mode"]
+    return policy
 
 
 def policy_details(project, can_edit):
     # Don't probe worktree isolation (including Docker) to inspect chat policies.
     catalog = agents_payload(project, include_operations=False)
+    policy = catalog["policy"]
     local = policy_local(project)
     rows = []
 
@@ -1558,7 +1595,8 @@ def policy_details(project, can_edit):
             state = "off"
         elif is_host(project) and agent != "hermes":
             state = (item.get("host") or {}).get("state", "unknown")
-        eligible = local and state == "ok" and info["mode"] == "interactive" and info["enabled"]
+        eligible = (state == "ok" and info["enabled"] and
+                    ((local and info["mode"] == "interactive") or ("ssh" in policy and info["mode"] == "ssh_interactive")))
         rows.append(dict(id=key, agent=agent, name=name, kind=item.get("kind"), mode=info["mode"],
                          protocol=info["protocol"], state=state,
                          operations=AUTO_OPERATIONS.get(agent, ()) if eligible else ()))
@@ -1584,8 +1622,8 @@ def policy_details(project, can_edit):
             available = custom_agents.executable(item["command"], child_env()["PATH"])["available"]
             add(key, key, item["name"], dict(approval=approval_capabilities(key),
                                            enabled=item.get("enabled", True), state="ok" if available else "cli_missing"))
-    return dict(project_id=project["id"], local=local, editable=local and can_edit,
-                **project_policy(project), agents=rows)
+    return dict(project_id=project["id"], local=local, editable=can_edit and (local or "ssh" in policy),
+                **policy, agents=rows)
 
 
 def room(pid: str) -> Path:
@@ -1964,26 +2002,39 @@ class Turn:
                                      hermes_gateway=bool(self.gateway), handoff=bool(self.phase),
                                      writer="worktree" if self.worktree else "direct" if self.direct_write else None)
 
+    def capture_policy(self, policy):
+        mode = policy.get("ssh", {}).get("mode", "manual") if self.controlled else policy["mode"]
+        if mode != "manual" and not self.parallel:
+            self.auto_revision = policy["revision"]
+
     def active_policy(self):
         # Called under LOCK, immediately before settling each request.
         # Re-read the persisted revision so turning auto off then back on cannot
         # re-enable an old run, even when it hands off to a different agent.
-        if not self.auto_revision or self.host or self.remote or self.parallel or self.stopped or self.custom:
+        if not self.auto_revision or self.parallel or self.team_item or self.stopped or self.custom:
             return None
         try:
             current = find_project(self.pid)
+            if not current or current.get("path") != self.project["path"]:
+                return None
+            policy = project_policy(current)
+            if policy["revision"] != self.auto_revision:
+                return None
+            if self.controlled:
+                if not policy.get("ssh") or not self.ssh_current():
+                    return None
+                policy["mode"] = policy["ssh"]["mode"]
+            elif not policy_local(current):
+                return None
+            if policy["mode"] != "manual":
+                return policy
         except ConfigError:
             return None
-        if current and current.get("path") == self.project["path"] and policy_local(current):
-            policy = project_policy(current)
-            if policy["mode"] != "manual" and policy["revision"] == self.auto_revision:
-                return policy
-        return None
 
     def new_inbox(self, capability):
         inbox = RunApprovals(self.pid, self.run_id, self.agent, self.key, self.cwd,
                              capability["decisions"], self.approval_event, LOCK,
-                             policy=self.active_policy if capability["interactive"] and not self.remote else None)
+                             policy=self.active_policy if capability["interactive"] else None)
         inbox.context["request_id"] = self.user_msg["id"]
         if self.controlled:
             info = capability["capability"]
@@ -2824,7 +2875,8 @@ class Turn:
                     following.hops, following.limit = self.hops + 1, self.limit
                     following.allow_handoff = self.allow_handoff
                     following.english_replies = self.english_replies
-                    following.auto_revision = None if self.controlled or following.controlled else self.auto_revision
+                    if self.controlled == following.controlled:
+                        following.auto_revision = self.auto_revision
                     following.handoff_from = self.identity.get("instance_name") or AGENTS[self.agent]["name"]
             if self.steps:
                 msg["step"] = self.step_info()
@@ -3164,8 +3216,7 @@ def resolve_order(pid, order, previous=None):
         turn.steps = []
         turn.text = step["text"]
     turn.english_replies = order["english"]
-    if not turn.remote and policy["mode"] != "manual" and not turn.parallel:
-        turn.auto_revision = policy["revision"]
+    turn.capture_policy(policy)
     order["message"].update(turn.identity, agent=turn.agent, recipient=turn.nickname_key or turn.agent)
     turn.live_message = order["message"]
     if turn.profile:
@@ -3724,7 +3775,8 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         if not project:
             return None, "專案已移除，請重新選擇。"
         policy = project_policy(project)
-        if (not source and (expected_policy_revision is not None or policy["mode"] != "manual")
+        automatic = policy["mode"] != "manual" or policy.get("ssh", {}).get("mode", "manual") != "manual"
+        if (not source and (expected_policy_revision is not None or automatic)
                 and expected_policy_revision != policy["revision"]):
             return None, POLICY_CHANGED
         cfg = load_config()
@@ -3836,8 +3888,8 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         append_message(pid, user_msg)
         history = messages(pid) if analysis or first.parallel else None
         for turn in turns:
-            if policy["mode"] != "manual" and not analysis and not turn.remote:
-                turn.auto_revision = policy["revision"]
+            if not analysis:
+                turn.capture_policy(policy)
             turn.direct_write = turn.agent == direct_writer
             turn.worktree = worktree
             turn.shared_history = history
@@ -4616,7 +4668,8 @@ class Handler(BaseHTTPRequestHandler):
                 existing = next((x for x in ps if x["id"] == pid), None)
                 if not existing:
                     existing = {"id": pid, "name": (str(b.get("name") or "")[:80] or os.path.basename(path)).strip(),
-                                "path": path, "host": "host", "ssh_target": target, "created": now_ms(), "updated": now_ms()}
+                                "path": path, "host": "host", "ssh_target": target, "created": now_ms(), "updated": now_ms(),
+                                "approval_policy": {"mode": "manual", "revision": uuid.uuid4().hex}}
                     ps.append(existing)
                     save_projects(ps)
             log(f"project {pid} on {HN()}: {path}")
@@ -4956,7 +5009,8 @@ class Handler(BaseHTTPRequestHandler):
             if not can_edit:
                 return self.send_json({"error": "這個設定要在打開 AgentRoom 的那台 Mac 上改。"}, 403)
             mode = body.get("mode")
-            if (set(body) - {"mode", "expected_revision", "confirmed"} or mode not in POLICY_MODES
+            if (set(body) - {"mode", "expected_revision", "confirmed", "remote"} or mode not in POLICY_MODES
+                    or type(body.get("remote", False)) is not bool
                     or not isinstance(body.get("expected_revision"), str)
                     or (mode != "manual" and body.get("confirmed") is not True)):
                 return self.send_json({"error": "請再選一次要不要先問你。"}, 400)
@@ -4966,19 +5020,26 @@ class Handler(BaseHTTPRequestHandler):
             if not project:
                 return self.send_json({"error": "沒有這個專案"}, 404)
             if method == "POST":
-                if not policy_local(project):
-                    return self.send_json({"error": "這個資料夾在另一台電腦上，不能改成不用問。"}, 403)
                 old = project_policy(project)
+                remote = body.get("remote", is_host(project))
+                if (remote and "ssh" not in old) or (not remote and not policy_local(project)):
+                    return self.send_json({"error": ssh_approvals.CHANGED}, 403)
                 if body["expected_revision"] != old["revision"]:
                     return self.send_json({"error": "這個設定剛剛在別的地方改過，請再選一次。"}, 409)
-                if mode != old["mode"]:
-                    policy = {"mode": mode, "revision": uuid.uuid4().hex}
-                    project["approval_policy"] = policy
+                if mode != (old["ssh"] if remote else old)["mode"]:
+                    # A local change must not erase the SSH choice while the paired computer is offline.
+                    saved = dict(stored_policy(project), revision=uuid.uuid4().hex)
+                    if remote:
+                        scope = {k: v for k, v in old["ssh"].items() if k != "mode"}
+                        saved.update(ssh_mode=mode, scope=scope)
+                    else:
+                        saved["mode"] = mode
+                    project["approval_policy"] = saved
                     try:
                         save_projects(rows)
                     except OSError:
                         return self.send_json({"error": "沒辦法存下這個設定，請看一下磁碟還有沒有空間。"}, 500)
-                    publish(pid, {"type": "policy_changed", "policy": policy})
+                    publish(pid, {"type": "policy_changed", "policy": project_policy(project)})
         return self.send_json(policy_details(project, can_edit))
 
     def custom_api(self, method, p, qs):
