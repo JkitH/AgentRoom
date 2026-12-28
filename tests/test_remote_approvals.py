@@ -619,6 +619,17 @@ class RemoteAntigravity(RemoteService):
         self.assertEqual([p["modeId"] for m, p in calls if m == "session/set_mode"], ["default"] * 2)
         self.assertIn("session/resume", dict(calls))
 
+    def test_multi_edit_survives_remote_preview_validation(self):
+        self.start_acp("multi-edit")
+        card, = self.cards()
+        self.assertEqual(card["operation_type"], "edit")
+        self.assertEqual(card["tool_input"]["file_path"], str(self.mini / "sample.txt"))
+        self.assertEqual(card["tool_input"]["edits"], [
+            dict(old_string="demo", new_string="done"), dict(old_string="<remove>", new_string="")])
+        self.assertIn("allow_run", card["supported_decisions"])
+        self.decide(card, "allow_once")
+        self.assertEqual(self.wait_done(self.pid)["text"], "done")
+
     def test_concurrent_edit_and_command_then_withdraw(self):
         self.start_acp("concurrent")
         edit, cmd = self.cards(2)

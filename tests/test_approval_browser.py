@@ -250,6 +250,23 @@ class ApprovalBrowser(ProjectService):
             self.assertEqual(errors, [])
             browser.close()
 
+    def test_antigravity_batch_previews_every_edit_on_one_card(self):
+        pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
+        (self.project / "d4-mode").write_text("multi-edit")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True)
+            page.goto(self.url + "/?lang=zh-TW")
+            expect(page.locator("#pname")).to_have_text("demo", timeout=30_000)
+            self.api(f"projects/{pid}/send", {"agent": "gemini", "text": "check"})
+            card = page.locator(".approval")
+            expect(card.locator("h3")).to_contain_text("sample.txt", timeout=20_000)
+            expect(card.locator(".was-now pre")).to_have_text(["demo", "done", "<remove>"])
+            expect(card.locator(".was-now small")).to_have_text(["原本", "改成", "會刪掉"])
+            card.locator('[data-decision="allow_once"]').click()
+            self.assertEqual(self.wait_done(pid)["text"], "done")
+            browser.close()
+
     def test_antigravity_command_on_mobile_after_reload(self):
         pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
         (self.project / "d4-mode").write_text("deny")

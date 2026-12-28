@@ -1,9 +1,23 @@
 """Exercise real project turns against a disposable Antigravity ACP peer."""
 import json
 import time
+import unittest
 from urllib.error import HTTPError
 
 from test_project_locations import ProjectService
+import antigravity_acp
+
+
+class EditPreview(unittest.TestCase):
+    def test_invalid_or_ambiguous_batch_cannot_inherit_a_grant(self):
+        pair = dict(Target="a", Replacement="b")
+        for fields in (dict(Edits=[]), dict(Edits=None), dict(Edits=pair), dict(Edits=[pair, None]),
+                       dict(Edits=[pair, dict(Target="missing")]), dict(Edits=[dict(pair, Replacement=False)]),
+                       dict(Edits=[dict(pair, Path="/other")]), dict(Edits=[pair], **pair),
+                       dict(Edits=[pair], Target="a"), dict(edits=[pair], **pair)):
+            tool = dict(name="edit_file", kind="edit", rawInput=dict(Path="/sample.txt", **fields))
+            with self.subTest(fields=fields), self.assertRaises(antigravity_acp.ProtocolError):
+                antigravity_acp.approval(tool, True)
 
 
 class AntigravityApprovals(ProjectService):
@@ -119,6 +133,19 @@ class AntigravityApprovals(ProjectService):
             msg = self.wait_done(self.pid)
             self.assertFalse(msg.get("error"))
             self.assertEqual(msg["approvals"][0]["status"], "cancelled")
+
+    def test_multi_edit_has_one_decision_and_one_receipt(self):
+        self.start("multi-edit")
+        card = self.pending("edit")
+        self.assertEqual(card["tool_input"]["edits"], [
+            dict(old_string="demo", new_string="done"), dict(old_string="<remove>", new_string="")])
+        self.decide(card, "allow_once")
+        msg = self.wait_done(self.pid)
+        self.assertFalse(msg.get("error"), msg)
+        receipt, = msg["approvals"]
+        self.assertEqual(receipt["target"], str(self.project / "sample.txt"))
+        self.assertEqual(receipt["tool_outcome"], "completed")
+        self.assertNotIn("<remove>", (self.data / "rooms" / self.pid / "chat.jsonl").read_text())
 
     def test_concurrent_permissions_resolve_in_reverse_order(self):
         self.start("concurrent")
