@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Run ON THE HOST. Installs the AgentRoom gate and authorizes the laptop's dedicated key,
+# Run ON THE HOST. Installs the CoMons gate and authorizes the laptop's dedicated key,
 # restricted to the laptop's observed SSH address and to the gate script only.
 #   ./setup_host.sh "<contents of the laptop's ~/.ssh/agentroom_host.pub>"
 set -euo pipefail
@@ -89,7 +89,7 @@ with (ssh_dir / "agentroom-setup.lock").open("a") as lock:
             new_lines.append(line)
             continue
         if not managed.match(line):
-            sys.exit("這把 SSH 金鑰已有其他用途，請為 AgentRoom 設定專用金鑰")
+            sys.exit("這把 SSH 金鑰已有其他用途，請為 CoMons 設定專用金鑰")
         if not seen:
             new_lines.append(entry.encode() + b"\n")
             seen = True

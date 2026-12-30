@@ -179,7 +179,7 @@ const policyManager = (() => {
     const options = projects.map(p => `<option class="no-i18n" value="${esc(p.id)}"${pid === p.id ? " selected" : ""}>${esc(p.name)}${twins(p) ? ` · ${esc(tilde(p.path))}` : ""}</option>`).join("");
     let body = "";
     if (!data) body = error ? "" : '<p role="status" class="sp-desc">讀取設定中…</p>';
-    else if (!data.editable) body = `<p class="sp-desc">${data.local ? "這個設定要在打開 AgentRoom 的那台 Mac 上改。" : "先重新連上另一台電腦，才能改這個設定。"}</p>`;
+    else if (!data.editable) body = `<p class="sp-desc">${data.local ? "這個設定要在打開 CoMons 的那台 Mac 上改。" : "先重新連上另一台電腦，才能改這個設定。"}</p>`;
     else {
       body = `<div class="policy-options" role="radiogroup" aria-label="要不要先問你">` + CHOICES.map(([mode, name, about]) => `<label class="policy-option">
         <input type="radio" name="policyMode" value="${mode}"${data.mode === mode ? " checked" : ""}${saving ? " disabled" : ""}>

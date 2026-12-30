@@ -1,7 +1,7 @@
 #!/bin/zsh
-# Run ON HOST_SSH over a normal ssh login (your own password), started by AgentRoom's 「登入」 button on the host's line:
+# Run ON HOST_SSH over a normal ssh login (your own password), started by CoMons's 「登入」 button on the host's line:
 #   ssh -t you@host '~/.agentroom-remote/login.sh antigravity'
-# AgentRoom reaches the host's agents through SSH, where macOS keeps the login keychain locked, so the
+# CoMons reaches the host's agents through SSH, where macOS keeps the login keychain locked, so the
 # logins must be ones an SSH session can read: Claude gets a long-lived subscription token
 # (`claude setup-token`) that the gate hands to it; Antigravity (agy) falls back to its own token file.
 set -u
@@ -29,7 +29,7 @@ case "${1:-}" in
     chmod 600 $BASE/claude-token
     echo "存好了，試跑一次確認…"
     if (cd /tmp && CLAUDE_CODE_OAUTH_TOKEN="$tok" claude -p --model haiku "只回覆 OK 兩個字母" 2>&1) | grep -q "OK"; then
-      echo "好了。回 AgentRoom 按「重新檢查」，主機上的專案就能用 Claude。這個視窗可以關掉。"
+      echo "好了。回 CoMons 按「重新檢查」，主機上的專案就能用 Claude。這個視窗可以關掉。"
     else
       echo "試跑沒成功，token 可能貼錯了；可以再按一次「登入」重來。"
     fi
@@ -39,7 +39,7 @@ case "${1:-}" in
     ;;
   antigravity|gemini)
     echo "在主機上登入 Antigravity：照畫面用你的 Google 帳號登入。"
-    echo "登入完成、看到輸入框後，輸入 /quit 離開，再回 AgentRoom 按「重新檢查」。"
+    echo "登入完成、看到輸入框後，輸入 /quit 離開，再回 CoMons 按「重新檢查」。"
     echo
     cd ~ && agy
     ;;

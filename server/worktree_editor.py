@@ -1,4 +1,4 @@
-"""Claude's scoped editing tool for an AgentRoom worktree."""
+"""Claude's scoped editing tool for a CoMons worktree."""
 import json
 from pathlib import Path
 import stat

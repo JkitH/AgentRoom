@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Build the standalone Git commands used by AgentRoom's local worktree reviews.
+# Build the standalone Git commands used by CoMons's local worktree reviews.
 set -euo pipefail
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 work=$1

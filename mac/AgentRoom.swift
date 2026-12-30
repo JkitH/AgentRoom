@@ -1,4 +1,4 @@
-// AgentRoom for Mac — runs the AgentRoom service (127.0.0.1:8790 unless taken) as its own child process
+// CoMons for Mac — runs the CoMons service (127.0.0.1:8790 unless taken) as its own child process
 // and shows its page. Running the service under the app (not launchd) is what lets macOS
 // grant it, and the agents it starts, access to ~/Documents (projects live in
 // ~/Documents/GitHub). The app also adds what a web page can't: a folder picker, Finder
@@ -65,7 +65,7 @@ func ensureFreePort() {
     }
 }
 let servicePath = "\(home.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-let rootPath = Bundle.main.resourceURL!.appendingPathComponent("AgentRoom").path
+let rootPath = Bundle.main.resourceURL!.appendingPathComponent("CoMons").path
 // DMG builds always use the interpreter in the copied app, including Terminal logins.
 #if BUNDLED_PYTHON
 let servicePython = Bundle.main.resourceURL!.appendingPathComponent("Python/bin/python3").path
@@ -98,12 +98,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     var token = ""
     var lastBoot = ""
     var lastSeq = 0
-    var unseen = 0              // replies that came in while AgentRoom wasn't the front app
+    var unseen = 0              // replies that came in while CoMons wasn't the front app
     var viewingPid: String?     // the project the page shows (the page tells us)
     var projectsSnapshot: [[String: Any]] = []
     var waitingSnapshot: [[String: Any]] = []  // questions only the person can answer
     var waitingTold: [String: Int] = [:]       // question id -> the last step told: 0 the question, 1 and 2 the reminders
-    var waitingUnseen: Set<String> = []        // told while AgentRoom wasn't the front app, and still open
+    var waitingUnseen: Set<String> = []        // told while CoMons wasn't the front app, and still open
     var agentNames: [String: String] = ["claude": "Claude", "hermes": "Hermes", "gemini": "Antigravity", "codex": "Codex"]
     var statusItem: NSStatusItem?
     var pulse = false
@@ -131,7 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func applicationDidFinishLaunching(_ notification: Notification) {
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep],
-            reason: "AgentRoom runs agents in the background")
+            reason: "CoMons runs agents in the background")
         buildMenu()
         let config = WKWebViewConfiguration()
         let uc = WKUserContentController()
@@ -151,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                           backing: .buffered, defer: false)
         // Dock and menu actions reopen this same window and its existing web view.
         window.isReleasedWhenClosed = false
-        window.title = "AgentRoom"
+        window.title = "CoMons"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.minSize = roomMinSize
@@ -171,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let nc = UNUserNotificationCenter.current()
         nc.delegate = self
         nc.requestAuthorization(options: [.alert, .sound, .badge]) { ok, err in
-            NSLog("AgentRoom: notifications allowed=\(ok) \(err.map { "\($0)" } ?? "")")
+            NSLog("CoMons: notifications allowed=\(ok) \(err.map { "\($0)" } ?? "")")
         }
         setupStatusItem()
         startPoller()
@@ -300,7 +300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     /// and closing the lid still sleeps. With no work left, or only a question waiting, the Mac sleeps as usual.
     func stayAwake(_ busy: Bool) {
         if busy, working == nil {
-            working = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "AgentRoom: an agent is working")
+            working = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "CoMons: an agent is working")
         } else if !busy, let held = working {
             ProcessInfo.processInfo.endActivity(held)
             working = nil
@@ -347,7 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         c.userInfo = ["pid": pid]
         // The same id: a reminder replaces the question it repeats.
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "agentroom-waiting-" + id, content: c, trigger: nil)) { err in
-            if let err = err { NSLog("AgentRoom: notification failed: \(err)") }
+            if let err = err { NSLog("CoMons: notification failed: \(err)") }
         }
         if !NSApp.isActive && w["kind"] as? String != "stuck" {
             waitingUnseen.insert(id)
@@ -386,7 +386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         c.userInfo = ["pid": pid]
         let id = "agentroom-\(lastBoot)-\((e["seq"] as? NSNumber)?.intValue ?? 0)"
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: c, trigger: nil)) { err in
-            if let err = err { NSLog("AgentRoom: notification failed: \(err)") }
+            if let err = err { NSLog("CoMons: notification failed: \(err)") }
         }
         if !NSApp.isActive {
             unseen += 1
@@ -456,21 +456,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         statusItem?.button?.image = img
         let who = agentOrder.filter { running.contains($0) }.map { agentNames[$0] ?? $0 }
         let asking = waitingSnapshot.compactMap { $0["name"] as? String }
-        statusItem?.button?.toolTip = !asking.isEmpty ? "AgentRoom · \(asking.joined(separator: ui("、", ", "))) \(ui("在等你", "waiting for you"))"
-            : who.isEmpty ? "AgentRoom" : "AgentRoom · \(who.joined(separator: ui("、", ", "))) \(ui("工作中", "working"))"
+        statusItem?.button?.toolTip = !asking.isEmpty ? "CoMons · \(asking.joined(separator: ui("、", ", "))) \(ui("在等你", "waiting for you"))"
+            : who.isEmpty ? "CoMons" : "CoMons · \(who.joined(separator: ui("、", ", "))) \(ui("工作中", "working"))"
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         fillProjectItems(menu)
         menu.addItem(.separator())
-        let open = menu.addItem(withTitle: ui("打開 AgentRoom", "Open AgentRoom"), action: #selector(openMain), keyEquivalent: "")
+        let open = menu.addItem(withTitle: ui("打開 CoMons", "Open CoMons"), action: #selector(openMain), keyEquivalent: "")
         open.target = self
         let login = menu.addItem(withTitle: ui("登入時自動開啟", "Open at Login"), action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
-        menu.addItem(withTitle: ui("結束 AgentRoom", "Quit AgentRoom"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: ui("結束 CoMons", "Quit CoMons"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
     }
 
     func fillProjectItems(_ menu: NSMenu) {
@@ -522,8 +522,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         } catch {
             let a = NSAlert()
             a.messageText = ui("沒辦法設定「登入時自動開啟」", "Couldn’t change Open at Login")
-            a.informativeText = error.localizedDescription + "\n" + ui("也可以到「系統設定 → 一般 → 登入項目」手動加入 AgentRoom。",
-                "You can add AgentRoom in System Settings → General → Login Items.")
+            a.informativeText = error.localizedDescription + "\n" + ui("也可以到「系統設定 → 一般 → 登入項目」手動加入 CoMons。",
+                "You can add CoMons in System Settings → General → Login Items.")
             a.runModal()
         }
     }
@@ -558,12 +558,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 }
                 if attempt == 0 { self.startServer() }
                 if attempt == 6 {
-                    self.showMessage(self.ui("正在啟動…<br>如果 macOS 問「AgentRoom 想取用文件檔案夾」，請按「允許」。", "Starting…<br>If macOS asks for access to Documents, click Allow."))
+                    self.showMessage(self.ui("正在啟動…<br>如果 macOS 問「CoMons 想取用文件檔案夾」，請按「允許」。", "Starting…<br>If macOS asks for access to Documents, click Allow."))
                 }
                 if attempt < 120 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.connect(attempt: attempt + 1) }
                 } else {
-                    self.showMessage(self.ui("AgentRoom 服務沒有啟動。<br>看紀錄：<code>~/Library/Logs/AgentRoom/service.log</code><br>按 ⌘R 重試", "AgentRoom couldn’t start.<br>See <code>~/Library/Logs/AgentRoom/service.log</code><br>Press ⌘R to try again."))
+                    self.showMessage(self.ui("CoMons 服務沒有啟動。<br>看紀錄：<code>~/Library/Logs/AgentRoom/service.log</code><br>按 ⌘R 重試", "CoMons couldn’t start.<br>See <code>~/Library/Logs/AgentRoom/service.log</code><br>Press ⌘R to try again."))
                 }
             }
         }.resume()
@@ -627,7 +627,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 DispatchQueue.main.async { self?.startServer() }
             }
         }
-        do { try p.run(); server = p } catch { NSLog("AgentRoom: cannot start service: \(error)") }
+        do { try p.run(); server = p } catch { NSLog("CoMons: cannot start service: \(error)") }
     }
 
     func showMessage(_ html: String) {
@@ -694,7 +694,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "openTerminal":
             let allowed = ["claude", "agy", "hermes", "codex"]
             guard let cmd = body["cmd"] as? String, allowed.contains(cmd) else { return }
-            // log in on the host instead: ssh there with the user's own password (the AgentRoom key can't open a shell)
+            // log in on the host instead: ssh there with the user's own password (the CoMons key can't open a shell)
             let host = (body["host"] as? String) ?? ""
             let onHost = host.range(of: "^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.:-]*$", options: .regularExpression) != nil
             guard host.isEmpty || onHost else { return }
@@ -702,8 +702,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 .appendingPathComponent("agentroom-login-\(onHost ? "host-" : "")\(cmd).command")
             let hint: String
             switch cmd {
-            case "codex": hint = ui("請依 Codex 提示登入，完成後回到 AgentRoom 按「重新檢查」。", "Follow the Codex sign-in steps. Then return to AgentRoom and check agents again.")
-            case "claude": hint = ui("請依 Claude 提示登入，完成後切回 AgentRoom。", "Follow the Claude sign-in steps, then return to AgentRoom.")
+            case "codex": hint = ui("請依 Codex 提示登入，完成後回到 CoMons 按「重新檢查」。", "Follow the Codex sign-in steps. Then return to CoMons and check agents again.")
+            case "claude": hint = ui("請依 Claude 提示登入，完成後切回 CoMons。", "Follow the Claude sign-in steps, then return to CoMons.")
             default: hint = ui("照畫面提示登入，完成後可以關掉這個視窗。", "Follow the sign-in steps. You can close this window when done.")
             }
             // on the host, remote/host_login.sh walks through a login that the host's SSH sessions can read
@@ -725,7 +725,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 localLogin = python + quoted(rootPath + "/server/codex_cli.py")
             default: localLogin = cmd
             }
-            let hostHint = ui("這是在主機上登入：先輸入主機的登入密碼（不是 AgentRoom 的）。",
+            let hostHint = ui("這是在主機上登入：先輸入主機的登入密碼（不是 CoMons 的）。",
                               "To sign in on the host, enter the password for your account on that computer.")
             let script = onHost
                 ? "#!/bin/zsh -l\necho \(quoted(hostHint))\necho\nssh -t -- \(host) '~/.agentroom-remote/login.sh \(which)'\n"
@@ -816,10 +816,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: ui("關於 AgentRoom", "About AgentRoom"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: ui("關於 CoMons", "About CoMons"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: ui("隱藏 AgentRoom", "Hide AgentRoom"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        appMenu.addItem(withTitle: ui("結束 AgentRoom", "Quit AgentRoom"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: ui("隱藏 CoMons", "Hide CoMons"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: ui("結束 CoMons", "Quit CoMons"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
 

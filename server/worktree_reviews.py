@@ -34,8 +34,8 @@ class ReviewError(ValueError):
 def git(cwd, *args, check=True, index=None, data=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_TERMINAL_PROMPT="0", GIT_LITERAL_PATHSPECS="1",
-               GIT_AUTHOR_NAME="AgentRoom", GIT_AUTHOR_EMAIL="agentroom@localhost",
-               GIT_COMMITTER_NAME="AgentRoom", GIT_COMMITTER_EMAIL="agentroom@localhost")
+               GIT_AUTHOR_NAME="CoMons", GIT_AUTHOR_EMAIL="comons@localhost",
+               GIT_COMMITTER_NAME="CoMons", GIT_COMMITTER_EMAIL="comons@localhost")
     if index:
         env["GIT_INDEX_FILE"] = str(index)
     stdin = {"stdin": subprocess.DEVNULL} if data is None else {"input": data}

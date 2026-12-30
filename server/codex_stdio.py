@@ -246,7 +246,7 @@ class Channel(rpc_stdio.Channel):
             if method == "mcpServer/elicitation/request":
                 self.enqueue({"id": rid, "result": {"action": "decline", "content": None}})
             else:
-                self.enqueue({"id": rid, "error": {"code": -32601, "message": "AgentRoom does not support this interaction"}})
+                self.enqueue({"id": rid, "error": {"code": -32601, "message": "CoMons does not support this interaction"}})
             return
         self.open_approval(rid, method, p)
 

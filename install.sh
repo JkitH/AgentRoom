@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Build on the laptop. Finder users enter through 安裝 AgentRoom.command and pair in the app.
+# Build on the laptop. Finder users enter through 安裝 CoMons.command and pair in the app.
 # HOST_SSH keeps the legacy noninteractive configuration path for existing CLI callers.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"

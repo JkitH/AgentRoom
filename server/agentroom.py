@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""AgentRoom service: one shared conversation per project folder; Claude, Hermes or
+"""CoMons service: one shared conversation per project folder; Claude, Hermes or
 Antigravity can take any turn. When the user switches agents, the new agent is handed what
 was said since it last spoke, so nobody starts from zero.
 
-Runs on the laptop inside AgentRoom.app, 127.0.0.1:8790 only.
+Runs on the laptop inside CoMons.app, 127.0.0.1:8790 only.
 Claude and Antigravity run on the laptop; Hermes runs on the host over SSH with a dedicated
 key (see remote/). Projects inside ~/Documents/GitHub are Resilio-synced between the two
 machines, so Hermes works on the host's copy; each Hermes turn waits for the sync both ways.
@@ -77,7 +77,7 @@ PORT = int(os.environ.get("AGENTROOM_PORT", "8790"))
 DEFAULT_CONFIG = {
     "agents": {
         "claude": {"enabled": True, "bin": "claude", "model": ""},
-        # remote = "user@host": run Hermes on that machine through its AgentRoom gate
+        # remote = "user@host": run Hermes on that machine through its CoMons gate
         "hermes": {"enabled": True, "bin": "hermes", "profile": "", "model": "",
                    "remote": "", "ssh_key": "~/.ssh/agentroom_host"},
         "gemini": {"enabled": True, "bin": "agy", "model": ""},
@@ -506,7 +506,7 @@ def set_hermes_binding(key, bound):
         cfg = load_config()
         removed = dict(unbound_hermes(cfg))
         if key in removed and removed[key] is None:
-            raise ValueError("這個 Hermes 已從 AgentRoom 永久刪除。")
+            raise ValueError("這個 Hermes 已從 CoMons 永久刪除。")
         if bound:
             removed.pop(key, None)
         else:
@@ -877,7 +877,7 @@ GATE_ERRORS = {
 
 
 def gate_call(cmd: str, req=None, data: bytes | None = None, timeout: int = 30, *, project=None) -> bytes:
-    """One request to the host's AgentRoom gate (remote/host_gate.py) over the dedicated key."""
+    """One request to the host's CoMons gate (remote/host_gate.py) over the dedicated key."""
     h = hermes_remote(load_config(), project)
     if not h:
         raise GateError("請先在「加入專案資料夾」配對這個專案的遠端主機。")
@@ -919,7 +919,7 @@ def setup_public_key() -> str:
                                   text=True, stdin=subprocess.DEVNULL, timeout=15).stdout.strip()
     fields = line.split()
     if len(fields) < 2 or fields[0] != "ssh-ed25519" or not re.fullmatch(r"[A-Za-z0-9+/]+=*", fields[1]):
-        raise GateError("AgentRoom 的公鑰格式有誤，請確認 SSH 金鑰設定")
+        raise GateError("CoMons 的公鑰格式有誤，請確認 SSH 金鑰設定")
     return " ".join(fields[:2])
 
 
@@ -1092,11 +1092,11 @@ def host_local(pr: dict, cfg: dict) -> str:
 
 
 HOST_LOGIN = {  # "{host}" = the host's name, filled in when shown
-    "codex": "請在 {host} 上執行 codex login 完成登入，回到 AgentRoom 按「重新檢查」。",
+    "codex": "請在 {host} 上執行 codex login 完成登入，回到 CoMons 按「重新檢查」。",
     "claude": "{host} 上的 Claude 還沒登入。點左下角 Claude 那一行的「{host} 登入」：在打開的網頁用訂閱帳號登入，"
-              "把網頁顯示的授權碼貼回 AgentRoom 的登入視窗。好了再送一次。",
+              "把網頁顯示的授權碼貼回 CoMons 的登入視窗。好了再送一次。",
     "gemini": "{host} 上的 Antigravity 還沒登入。點左下角 Antigravity 那一行的「{host} 登入」：在打開的網頁用 Google 帳號登入，"
-              "把網頁顯示的授權碼貼回 AgentRoom 的登入視窗。好了再送一次。",
+              "把網頁顯示的授權碼貼回 CoMons 的登入視窗。好了再送一次。",
 }
 
 
@@ -1196,7 +1196,7 @@ GATE_OLD = "{host} 需要更新才能安裝技能，請按「重新連線」。"
 
 
 def http_get(url: str, limit: int = sp.MAX_TOTAL) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "AgentRoom-skills"})
+    req = urllib.request.Request(url, headers={"User-Agent": "CoMons-skills"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             data = r.read(limit + 1)
@@ -1387,7 +1387,7 @@ SLASH_SKILL = re.compile(r"^/([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?=\s|$)")
 
 def skill_directive(agent: str, pr: dict, text: str) -> str:
     """A message that starts with /<skill> tells the agent plainly to load that skill. (The agents' own
-    slash commands can't be relied on: the message usually sits inside AgentRoom's hand-over prompt.)"""
+    slash commands can't be relied on: the message usually sits inside CoMons's hand-over prompt.)"""
     m = SLASH_SKILL.match(text or "")
     if not m:
         return text
@@ -1420,7 +1420,7 @@ def skills_install(b: dict) -> dict:
     for i in picks:
         sk = st["skills"][i]
         files = sp.subset(st["files"], sk["root"])
-        cat = category or sk.get("category") or "agentroom"
+        cat = category or sk.get("category") or sp.CATEGORY
         for t in targets:
             p = places[t]
             row = {"skill": sk["name"], "target": t, "label": p["label"]}
@@ -1720,7 +1720,7 @@ def unsubscribe(pid: str, q):
 
 # ------------------------------------------------------------------ hand-over prompt
 
-ENGLISH_REPLIES = ("[AgentRoom] The interface is in English. Use English for progress updates and the final reply "
+ENGLISH_REPLIES = ("[CoMons] The interface is in English. Use English for progress updates and the final reply "
                    "on this turn, even if the message, history or handoff uses another language. "
                    "Honor explicit requests from the user for another language or a translation.")
 
@@ -1808,11 +1808,11 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
             f"專案資料夾：{project['path']}（你的工作目錄）。可以讀寫這個資料夾裡的檔案；"
             "刪除檔案、安裝套件、對外發送或付費之前，先問使用者。\n")
         parts.append(
-            "【AgentRoom 協作說明】\n"
-            f"你正在 AgentRoom 裡工作。使用者在同一段對話中可以隨時改叫 Claude、Hermes、Antigravity 或 Codex 接手，這一輪輪到你（{name}）。\n"
+            "【CoMons 協作說明】\n"
+            f"你正在 CoMons 裡工作。使用者在同一段對話中可以隨時改叫 Claude、Hermes、Antigravity 或 Codex 接手，這一輪輪到你（{name}）。\n"
             + folder +
             f"對話紀錄裡 {others} 說的話與做的事是他們的，不是你的；需要時可直接看專案資料夾裡的實際檔案確認。\n"
-            "要給使用者看圖片時，把圖存在專案資料夾裡，用 Markdown 圖片語法 ![說明](圖片完整路徑)，AgentRoom 會直接顯示。\n"
+            "要給使用者看圖片時，把圖存在專案資料夾裡，用 Markdown 圖片語法 ![說明](圖片完整路徑)，CoMons 會直接顯示。\n"
             + WORK_STANDARD)
     if remember:
         parts.append(remember)
@@ -1827,7 +1827,7 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
         parts.append(title + "\n" + render_history(history, cfg["context_chars"], cfg["per_message_chars"],
                                                     project["path"]))
     if parts:
-        parts.append(("【AgentRoom 自動交接】\n" if automatic else "【使用者現在對你說】\n") + user_text)
+        parts.append(("【CoMons 自動交接】\n" if automatic else "【使用者現在對你說】\n") + user_text)
         return "\n\n".join(parts)
     return user_text
 
@@ -2362,7 +2362,7 @@ class Turn:
         if self.remote and not self.host and t.get("detail"):
             t = {**t, "detail": to_local(t["detail"], self.cfg)}
         with LOCK:
-            if self.live_text.strip() and t["name"] != "同步":  # a sync notice is AgentRoom's own, not a step of the agent
+            if self.live_text.strip() and t["name"] != "同步":  # a sync notice is CoMons's own, not a step of the agent
                 self.live_thought_end = len(self.live_text)  # what it said before this step was on the way
             self.tools.append(t)
             publish(self.pid, {"type": "tool", "run_id": self.run_id, "tool": t, "thought_end": self.live_thought_end})
@@ -2514,9 +2514,9 @@ class Turn:
             handles = ["@" + AGENTS[a]["name"] for a in ORDER if a != self.agent and cfg["agents"][a].get("enabled", True)]
             handles += ["@" + name for name, (key, _, _) in self.calls.items() if key != self.nickname_key]
             if handles:
-                user_text += ("\n\n【AgentRoom 點名】這個專案可以呼叫：" + "、".join(handles) +
+                user_text += ("\n\n【CoMons 點名】這個專案可以呼叫：" + "、".join(handles) +
                               "。若本次使用者請你協作，可以在最終答覆第一行單獨寫 @對象，下一行寫明要交辦的工作。"
-                              "AgentRoom 會交給對方，再將結果交回你。普通提及、引文和工具輸出不會派工。")
+                              "CoMons 會交給對方，再將結果交回你。普通提及、引文和工具輸出不會派工。")
         if self.host or self.remote:
             acc = self.new_acc()
             if self.agent in HOST_LOGIN:
@@ -3140,7 +3140,7 @@ CLI_TESTS = {}  # test ID -> private output buffer, outside rooms and activity
 
 
 def test_dir_prefix():
-    return str(Path(tempfile.gettempdir()).resolve() / "AgentRoom-test-")
+    return str(Path(tempfile.gettempdir()).resolve() / "CoMons-test-")
 
 
 class CliTest(Turn):
@@ -4327,7 +4327,7 @@ def team_state(pid):
                 broken.append(dict(item, lost=[rid, not writing]) if remote else item)
             task["active"] = {}
             if not task.get("ended"):
-                team_room.Team(task).hold(broken, "AgentRoom 中途關閉過，請先看看檔案，再決定要不要繼續。")
+                team_room.Team(task).hold(broken, "CoMons 中途關閉過，請先看看檔案，再決定要不要繼續。")
             save_team(pid, book)
     return book
 
@@ -4434,7 +4434,7 @@ def finish_team(turn, msg, acc):
         failure = "本輪未正常完成。"
     stopped = turn.stopped
     if stopped and QUITTING.is_set():
-        stopped, failure = False, "AgentRoom 關閉時還沒做完。請先看看檔案，再決定要不要繼續。"
+        stopped, failure = False, "CoMons 關閉時還沒做完。請先看看檔案，再決定要不要繼續。"
     team = team_room.Team(task)
     if turn.controlled and turn.proc and turn.proc.returncode:
         item = dict(item, lost=[turn.run_id, turn.parallel])
@@ -4571,7 +4571,7 @@ def run_chain(turn):
                 acc = Acc(turn.emit_text, turn.emit_tool)
                 acc.error = str(e)
                 msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": turn.agent,
-                       "text": turn.live_text.strip(), "tools": turn.tools, "error": f"AgentRoom 內部錯誤：{e}"}
+                       "text": turn.live_text.strip(), "tools": turn.tools, "error": f"CoMons 內部錯誤：{e}"}
             if turn.worktree:
                 # The SSH client starts before the gate asks permission. Only
                 # a confirmed grant can release the task to the remote writer.
@@ -4768,7 +4768,7 @@ TOKEN = token()
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "AgentRoom/1"
+    server_version = "CoMons/1"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
@@ -4876,7 +4876,7 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, method, p, qs):
         if p[:1] == ["custom-agents"]:
             if not self.local_cli_authorized():
-                return self.send_json({"error": "請從這台 Mac 的 AgentRoom 視窗或本機網址管理自訂 Agent。"}, 403)
+                return self.send_json({"error": "請從這台 Mac 的 CoMons 視窗或本機網址管理自訂 Agent。"}, 403)
             try:
                 return self.custom_api(method, p[1:], qs)
             except custom_agents.Conflict as exc:
@@ -4898,7 +4898,7 @@ class Handler(BaseHTTPRequestHandler):
             agents = body.get("agents")
             if not can_edit_cli and isinstance(agents, dict) and any(
                     isinstance(fields, dict) and "bin" in fields for fields in agents.values()):
-                return self.send_json({"error": "請在這台 Mac 的 AgentRoom 視窗或本機網址變更 CLI 執行檔。"}, 403)
+                return self.send_json({"error": "請在這台 Mac 的 CoMons 視窗或本機網址變更 CLI 執行檔。"}, 403)
             try:
                 return self.send_json(save_settings(body, project, can_edit_cli=can_edit_cli))
             except ValueError as e:
@@ -4996,7 +4996,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(agents_payload(project))
                 if p[2:] == ["pair"]:
                     if self.client_address[0] not in ("127.0.0.1", "::1"):
-                        return self.send_json({"error": "請在筆電上開啟 AgentRoom 進行配對"}, 403)
+                        return self.send_json({"error": "請在筆電上開啟 CoMons 進行配對"}, 403)
                     return self.send_json(begin_pairing(str(b.get("target") or "").strip()))
                 if p[2:] == ["key"]:
                     return self.send_json({"public_key": setup_public_key()})
@@ -5199,7 +5199,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     body = self.body_json()
                     if (body.get("action") == "ask" or "ask" in body) and not self.local_cli_authorized():
-                        return self.send_json({"error": "這個設定要在打開 AgentRoom 的那台 Mac 上改。"}, 403)
+                        return self.send_json({"error": "這個設定要在打開 CoMons 的那台 Mac 上改。"}, 403)
                     return self.send_json(team_request(pr, body))
                 except team_room.Invalid as exc:
                     return self.send_json({"error": str(exc)}, 409)
@@ -5452,7 +5452,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST":
             body = self.body_json()
             if not can_edit:
-                return self.send_json({"error": "這個設定要在打開 AgentRoom 的那台 Mac 上改。"}, 403)
+                return self.send_json({"error": "這個設定要在打開 CoMons 的那台 Mac 上改。"}, 403)
             mode = body.get("mode")
             remote = body.get("remote", "")
             if (set(body) - {"mode", "expected_revision", "confirmed", "remote"} or mode not in POLICY_MODES
@@ -5600,7 +5600,7 @@ class QuietServer(ThreadingHTTPServer):
 
 # ------------------------------------------------------------------ preview
 # Project files are served for the in-app browser preview on their own port, so a previewed page
-# is a different origin from the AgentRoom page: it can't read the token or call /api.
+# is a different origin from the CoMons page: it can't read the token or call /api.
 
 PREVIEW_PORT = int(os.environ.get("AGENTROOM_PREVIEW_PORT", PORT + 1))
 PREVIEW_OK = False  # the preview port is listening
@@ -5633,7 +5633,7 @@ def preview_pages(root: str, limit: int = 60) -> list:
 
 
 class PreviewHandler(BaseHTTPRequestHandler):
-    server_version = "AgentRoomPreview/1"
+    server_version = "CoMonsPreview/1"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
@@ -5818,7 +5818,7 @@ def recover_interrupted_approvals():
                                 a["status"] = "unknown" if a.get("remote_target") and a["status"] == "responding" else "expired"
                         receipt.pop("owner", None)  # legacy PID-only receipt
                         ending = ({"interrupted": True, "closed": True} if rid == kept else
-                                  {"error": "AgentRoom 中途關掉了，這次沒有做完。請再送一次。"})
+                                  {"error": "CoMons 中途關掉了，這次沒有做完。請再送一次。"})
                         append_message(pid, {**receipt, "id": "m_" + rid, "ts": now_ms(),
                                              "role": "agent", "text": "", **ending})
                     path.unlink()
@@ -5849,7 +5849,7 @@ def main():
         restore_unfinished()
         threading.Thread(target=resume_loop, daemon=True).start()
     srv.daemon_threads = True
-    log(f"AgentRoom listening on http://{HOST}:{PORT}  data={DATA}")
+    log(f"CoMons listening on http://{HOST}:{PORT}  data={DATA}")
     srv.serve_forever()
 
 

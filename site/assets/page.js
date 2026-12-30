@@ -1,5 +1,5 @@
 "use strict";
-/* AgentRoom site. The monsters are the app's own rigs (web/cast.js, web/characters.js). */
+/* CoMons site. The monsters are the app's own rigs (web/cast.js, web/characters.js). */
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -94,7 +94,7 @@ document.addEventListener("pointermove", (e) => {
 /* ------------------------------------------------------------ language */
 const WORDS = {
   zh: {
-    title: "AgentRoom — 四位 AI 夥伴，同一間房", lang: "EN", langLabel: "Switch to English", readme: "README.zh-TW.md",
+    title: "CoMons — 四位 AI 夥伴，同一間房", lang: "EN", langLabel: "Switch to English", readme: "README.zh-TW.md",
     ask: { claude: "請 Codex 修好壞掉的測試，修完幫我看 diff。", hermes: "整理這週的 issue，挑出最急的三個。",
       gemini: "看一下首頁在手機上哪裡跑版。", codex: "跑一次測試，把失敗的那個修好。" },
     working: "回覆中…", done: "回覆好了", picked: "換成",
@@ -105,7 +105,7 @@ const WORDS = {
     verdict: { once: "已允許一次，Claude 繼續工作。", deny: "已拒絕，Claude 帶著拒絕繼續。", run: "這次都允許，下一則訊息會重新問你。" },
   },
   en: {
-    title: "AgentRoom — Four AI agents, one room", lang: "中文", langLabel: "切換成中文", readme: "README.md",
+    title: "CoMons — Four AI agents, one room", lang: "中文", langLabel: "切換成中文", readme: "README.md",
     ask: { claude: "Ask Codex to fix the failing test, then review the diff.", hermes: "Sort this week's issues and pick the three most urgent.",
       gemini: "Find where the home page breaks on mobile.", codex: "Run the tests and fix the one that fails." },
     working: "Replying…", done: "Reply ready", picked: "Now talking to",

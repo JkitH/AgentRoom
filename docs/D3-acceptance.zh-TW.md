@@ -18,8 +18,8 @@
 ## 核准範圍與相容性
 
 - Hermes 沿用各實例的規則，只有送到 gateway 的核准請求才會顯示。不同建置即使版本號相同，提供的選項也可能不同。
-- 本次驗證的原生版沒有列出 `choices`，這時只提供單次允許與拒絕。Docker 版有列出 `session` 的一般請求可選「這次都允許」。AgentRoom 對符合條件的每一筆傳回 `once`，拒絕則傳回 `deny`，不儲存長期授權。
-- 此版本的 Hermes 內建 `approval.respond` 依佇列先後順序處理。為避免逾時後誤核准另一筆，AgentRoom 只在本輪 Python 子程序內載入 `hermes_approval_scope.py`，以獨立識別碼對應等待中的物件，並在 Hermes 的鎖內核對及回覆。安裝目錄及使用者設定保持原狀。
+- 本次驗證的原生版沒有列出 `choices`，這時只提供單次允許與拒絕。Docker 版有列出 `session` 的一般請求可選「這次都允許」。CoMons 對符合條件的每一筆傳回 `once`，拒絕則傳回 `deny`，不儲存長期授權。
+- 此版本的 Hermes 內建 `approval.respond` 依佇列先後順序處理。為避免逾時後誤核准另一筆，CoMons 只在本輪 Python 子程序內載入 `hermes_approval_scope.py`，以獨立識別碼對應等待中的物件，並在 Hermes 的鎖內核對及回覆。安裝目錄及使用者設定保持原狀。
 - 這個做法依賴 Hermes 的內部佇列介面。升級後應重跑下方測試。未能逐筆識別的核准請求會停止該輪，畫面不會假設已核准。
 
 ## 重跑測試

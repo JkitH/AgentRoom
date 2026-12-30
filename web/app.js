@@ -2790,14 +2790,14 @@ function renderSettingsPage() {
       <div class="sp-inline"><button type="button" class="sp-btn" id="spAddPathMap">＋ 加一組</button><button type="button" class="sp-btn primary-soft" id="spSavePathMap">儲存對照</button></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>允許連進來的網址</b>${explain("從手機或別台電腦打開 AgentRoom 時會用到，例如 Tailscale 給你的名稱。有好幾個就用逗號隔開。")}</div>
+      <div class="sp-info"><b>允許連進來的網址</b>${explain("從手機或別台電腦打開 CoMons 時會用到，例如 Tailscale 給你的名稱。有好幾個就用逗號隔開。")}</div>
       <div class="sp-ctrl sp-inline">
         <input class="sp-in mono" id="spExtraHosts" value="${esc((gen.extra_hosts || []).join(", "))}" placeholder="例如 my-mac.tailnet.ts.net">
         <button type="button" class="sp-btn" id="spSaveExtraHosts">儲存</button>
       </div>
     </div>
     <div class="sp-subrow col">
-      <div class="sp-info"><b>夥伴的程式放在哪裡</b>${explain(settingsData.can_edit_cli ? "想換成其他版本時才需要改。" : "只能在打開 AgentRoom 的那台 Mac 上改。")}</div>
+      <div class="sp-info"><b>夥伴的程式放在哪裡</b>${explain(settingsData.can_edit_cli ? "想換成其他版本時才需要改。" : "只能在打開 CoMons 的那台 Mac 上改。")}</div>
       ${programs}
     </div>
   </div>`;
@@ -3519,7 +3519,7 @@ function skRenderFound() {
   skEl("#skCats").innerHTML = cats.map((c) => `<option value="${esc(c)}">`).join("");
   const suggested = st.skills.map((x) => x.category).find(Boolean);
   const catIn = skEl(".sk-cat input");
-  catIn.placeholder = suggested || "agentroom";
+  catIn.placeholder = suggested || "comons";
   skEl(".sk-to").hidden = false;
   skUpdateGo();
 }
@@ -3565,7 +3565,7 @@ async function skLoadList() {
     const rows = p.error ? `<div class="sk-row err">${esc(p.error)}</div>`
       : p.skills.length ? p.skills.map((x) =>
         `<div class="sk-inst" title="${esc(x.source ? "來源：" + x.source : "")}"><div class="sk-body"><b class="no-i18n">${esc(x.category ? x.category + " / " : "")}${esc(x.name)}</b>` +
-        (x.link ? `<small>連結</small>` : "") + (x.source ? `<small>AgentRoom 裝的</small>` : "") +
+        (x.link ? `<small>連結</small>` : "") + (x.source ? `<small>CoMons 裝的</small>` : "") +
         (x.synced ? `<small>Claude App 從 claude.ai 同步（到 claude.ai 管理）</small>` : "") +
         `<span class="sk-desc">${esc(x.description || "")}</span></div>` +
         (x.synced ? "" : `<button class="sk-rm" data-t="${esc(p.id)}" data-n="${esc(x.name)}" data-c="${esc(x.category || "")}">移除</button>`) + `</div>`).join("")
@@ -3613,7 +3613,7 @@ function slashSkills() {
   if (c && Date.now() - c.t < 60000) return c.p;
   const p = api(`/skills/menu?agent=${encodeURIComponent(selected)}&pid=${encodeURIComponent(cur ? cur.id : "")}`)
     .catch((e) => ({ skills: [], error: e.message === "not found"
-      ? "AgentRoom 的服務還是舊版：⌘Q 結束 AgentRoom 再打開，就會有 skill 清單" : e.message }));
+      ? "CoMons 的服務還是舊版：⌘Q 結束 CoMons 再打開，就會有 skill 清單" : e.message }));
   sl.cache[key] = { t: Date.now(), p };
   p.then((d) => { if (d.error && sl.cache[key] && sl.cache[key].p === p) delete sl.cache[key]; });  // retry next time
   return p;
@@ -4279,7 +4279,7 @@ function autosize() {
 
 /* ------------------------------------------------------------ browser preview
    Project pages come from the service's preview port (a separate origin: the page can't reach the
-   AgentRoom token or API); dev servers and other sites load by their own URL. */
+   CoMons token or API); dev servers and other sites load by their own URL. */
 const pv = { info: null, url: "" };
 const pvEl = (s) => $("#preview").querySelector(s);
 const isDevURL = (u) => {
@@ -4634,7 +4634,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { re
     }, stateOf("codex") === "checking" ? 1500 : 60000);
   }
   pollAgents();
-  try { await loadProjects(); } catch (e) { toast("連不到 AgentRoom，請重新打開 App"); }
+  try { await loadProjects(); } catch (e) { toast("連不到 CoMons，請重新打開 App"); }
   const last = store.get("project", null);
   if (last && projects.find((p) => p.id === last)) openProject(last);
   else if (projects.length) openProject(projects[0].id);

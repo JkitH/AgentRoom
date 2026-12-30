@@ -1,10 +1,10 @@
-# AgentRoom
+# CoMons
 
-**[Download for Mac (.dmg)](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg)** · macOS 13+ · Apple Silicon & Intel · [Release notes](https://github.com/JkitH/AgentRoom/releases/latest) · [SHA-256](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg.sha256)
+**[Download for Mac (.dmg)](https://github.com/JkitH/AgentRoom/releases/latest/download/CoMons-universal.dmg)** · macOS 13+ · Apple Silicon & Intel · [Release notes](https://github.com/JkitH/AgentRoom/releases/latest) · [SHA-256](https://github.com/JkitH/AgentRoom/releases/latest/download/CoMons-universal.dmg.sha256)
 
 **English** · [繁體中文](README.zh-TW.md) · [Quick start](#start-on-one-mac) · [SSH setup](#work-on-a-mac-mini-over-ssh) · [Roadmap](ROADMAP.md)
 
-AgentRoom is a Mac app for working with **Claude Code, Codex, Antigravity and Hermes** in one chat per project. Ask one agent to review another’s work, compare answers side by side, or let several agents try the same change in separate Git worktrees.
+CoMons is a Mac app for working with **Claude Code, Codex, Antigravity and Hermes** in one chat per project. Ask one agent to review another’s work, compare answers side by side, or let several agents try the same change in separate Git worktrees.
 
 Projects can live on this Mac or on another Mac over SSH. You can start with one local folder and one agent.
 
@@ -14,21 +14,21 @@ Projects can live on this Mac or on another Mac over SSH. You can start with one
 
 The DMG includes Python and Git. You can use **Separate copies** on this Mac without installing Git, Python or Xcode Command Line Tools. This build uses an ad hoc signature and has not been notarized by Apple.
 
-1. Open [AgentRoom-universal.dmg](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg), drag AgentRoom to **Applications** and eject the disk image.
-2. Install the agent CLIs on the Mac that holds the project. Start with one for a chat or two for **Separate copies**. Open AgentRoom from Applications.
-3. AgentRoom checks your agents automatically. When one is ready, choose a local or remote folder to open the chat. Expand the agent list for installation and sign-in options. If you skip setup, use **Add folder → This Mac** in the sidebar. Use **Settings → Replay setup** to try a guided first message.
+1. Open [CoMons-universal.dmg](https://github.com/JkitH/AgentRoom/releases/latest/download/CoMons-universal.dmg), drag CoMons to **Applications** and eject the disk image.
+2. Install the agent CLIs on the Mac that holds the project. Start with one for a chat or two for **Separate copies**. Open CoMons from Applications.
+3. CoMons checks your agents automatically. When one is ready, choose a local or remote folder to open the chat. Expand the agent list for installation and sign-in options. If you skip setup, use **Add folder → This Mac** in the sidebar. Use **Settings → Replay setup** to try a guided first message.
 4. Select an agent above the message box and ask “Run `pwd` and show me the result.” Check that the reply names the folder you selected.
 
-**App and browser.** Launch the installed app to start the service. You can also open [AgentRoom in Safari or Chrome](http://127.0.0.1:8790/) on the same Mac. If port 8790 is busy, check `~/Library/Application Support/AgentRoom/port` for the port in use. Closing the window leaves the service running. **⌘Q** stops it and any active work.
+**App and browser.** Launch the installed app to start the service. You can also open [CoMons in Safari or Chrome](http://127.0.0.1:8790/) on the same Mac. If port 8790 is busy, check `~/Library/Application Support/AgentRoom/port` for the port in use. Closing the window leaves the service running. **⌘Q** stops it and any active work.
 
-**Language.** AgentRoom follows the primary language of your Mac or browser. It supports Traditional Chinese, Simplified Chinese and English, with English as the fallback. The welcome window shows the two other languages in the top right. Choose **EN**, **繁** or **简** there or go to **Settings → Theme & language**. You can also [open the web app in English](http://127.0.0.1:8790/?lang=en). The app and each browser remember your choice separately. Switching keeps your draft and setup progress.
+**Language.** CoMons follows the primary language of your Mac or browser. It supports Traditional Chinese, Simplified Chinese and English, with English as the fallback. The welcome window shows the two other languages in the top right. Choose **EN**, **繁** or **简** there or go to **Settings → Theme & language**. You can also [open the web app in English](http://127.0.0.1:8790/?lang=en). The app and each browser remember your choice separately. Switching keeps your draft and setup progress.
 
-**Updating the app.** Finish active work and quit with **⌘Q**. Replace the existing app with the copy from the new DMG. The source installer uses `~/Applications` by default. You can also update the source and rerun the installer. Your projects, settings and conversations live separately in `~/Library/Application Support/AgentRoom/`.
+**Updating the app.** Finish active work and quit with **⌘Q**. Replace the existing app with the copy from the new DMG. CoMons was called AgentRoom before, so move any AgentRoom app to the Trash. The source installer uses `~/Applications` by default. You can also update the source and rerun the installer. Your projects, settings and conversations live separately in `~/Library/Application Support/AgentRoom/`.
 
 <details>
 <summary>Install from source or build a DMG</summary>
 
-[Download the source ZIP](https://github.com/JkitH/AgentRoom/archive/refs/heads/main.zip) and unzip it, or open your checkout. Double-click [安裝 AgentRoom.command](安裝%20AgentRoom.command). Allow macOS to install Command Line Tools if prompted. Leave Terminal open until AgentRoom launches.
+[Download the source ZIP](https://github.com/JkitH/AgentRoom/archive/refs/heads/main.zip) and unzip it, or open your checkout. Double-click [安裝 CoMons.command](安裝%20CoMons.command). Allow macOS to install Command Line Tools if prompted. Leave Terminal open until CoMons launches.
 
 To build a universal DMG on a development Mac, run `./mac/build.sh --dmg` at the repository root. It verifies both [CPython builds](https://github.com/astral-sh/python-build-standalone) and the [Git source](https://www.kernel.org/pub/software/scm/git/), builds Git and writes the DMG and its SHA-256 checksum to `dist/`. Run `./tests/check_mac_bundle.sh` to test a temporary copy. Neither command replaces your installed app.
 
@@ -85,7 +85,7 @@ Select **Divide work**, pick members and choose who assigns the work. Select **I
 
 - Without a PM, only agents with assignments work. Leave every job blank to send the goal to all workers. Members can ask questions and suggest changes. Only PMs can propose assignments.
 - PMs preserve your assignments. They may volunteer or assign authorized workers. Multiple PMs propose and vote in parallel. Conflicting assignments become alternative plans. By default you review the first plan and resolve deadlocks. Jobs run in sequence.
-- “Wait for” shows prerequisites. Plans with missing or circular dependencies are excluded. If a PM sends an invalid reply, only that PM retries once. If a job fails, isn’t approved or is cut off by closing AgentRoom, the team waits. Choose **Try again**, skip it or reassign it. Nothing is repeated unless you ask.
+- “Wait for” shows prerequisites. Plans with missing or circular dependencies are excluded. If a PM sends an invalid reply, only that PM retries once. If a job fails, isn’t approved or is cut off by closing CoMons, the team waits. Choose **Try again**, skip it or reassign it. Nothing is repeated unless you ask.
 - When an agent flags an edit conflict or a later local writer changes previously edited lines, the queue waits for your decision. Check the meeting log, then keep the current version or reassign. For edits already on disk the log shows the available pre-handoff copy. Files are never automatically rolled back.
 - This check tracks regular project files reported by local editors, up to 1 MiB each and 128 files or 8 MiB per turn. Remote edits, symlinks and commands without reported paths may escape detection. Multiple edits to one file are checked as a single range and can trigger an extra review.
 - Open the meeting card to comment, pause, decide, or call another meeting during work. Revoking a PM stops the task and clears saved roles. Completed work stays in place.
@@ -100,7 +100,7 @@ The DMG uses its own Git for local reviews. For source installations or SSH proj
 - Each card shows up to three changes from the agent’s reply, the file count and the verification status. If the reply has no clear results for this version, the card groups changed files instead. Expand **Read full reply** to see the original message. **Preview** shows saved HTML, Markdown, images or text from that version. HTML previews include up to eight linked stylesheets and images from the saved project, including unchanged files. Scripts and network requests stay disabled. You can still inspect changed sections. Expand **View code changes** or **View activity** for details.
 - A test status requires a recognized test command with an exit code for this version. Counts come from test runner summaries. For multiple commands, open **View activity** to see individual results. After further edits, earlier results stay in **View activity** until you retest. **Not verified** means no result is available. A successful exit does not establish test coverage.
 - Choose **Use this version** to put a change in your folder or **Keep backup only** to set it aside. The card includes a recovery command.
-- When you select **Use this version**, AgentRoom checks for uncommitted changes, including new files created while you waited. If it finds any, it applies the edits without staging or committing anything. If both changed the same lines, the folder stays as it was.
+- When you select **Use this version**, CoMons checks for uncommitted changes, including new files created while you waited. If it finds any, it applies the edits without staging or committing anything. If both changed the same lines, the folder stays as it was.
 - If a merge conflicts, ask an agent to prepare a fix in a fresh worktree. Approve the new run and review the result before merging.
 - If the folder has no commits, choose **Save and start**, or let only Claude or Codex edit while the others read. **A single editor changes your original files immediately.**
 
@@ -110,21 +110,21 @@ Each folder starts with **Always ask**. The current setting is shown beside the 
 
 For a trusted folder, click **Always ask** beside the send button, or open **Settings → Chat & permissions → Ask you first?**, then choose **Auto** or **Always allow** and confirm. It applies from the next message, and the chat records what was done. **Dangerous actions always ask first, whatever the setting.** Examples are deleting a whole folder, emptying a database, overwriting the online version or sending out a password. The card says what could go wrong. With **Auto**, less common actions such as extra permissions and Claude MCP tools still ask. **Always allow** lets every other request go ahead. Whenever work has stopped, you can switch inside the same conversation, and what follows uses the new setting. Both still ask before agents make separate copies.
 
-You can also switch for a folder on another computer, or when Hermes works on one. The confirmation names that computer, and pairing with a different one goes back to **Always ask**. **Divide work** has its own setting: every task starts with **Always ask**, and a change only affects that task. These settings can only be changed on the Mac that runs AgentRoom.
+You can also switch for a folder on another computer, or when Hermes works on one. The confirmation names that computer, and pairing with a different one goes back to **Always ask**. **Divide work** has its own setting: every task starts with **Always ask**, and a change only affects that task. These settings can only be changed on the Mac that runs CoMons.
 
-**Commands can modify or delete files outside the project.** AgentRoom only sees what an agent asks permission for. Anything the CLI already allows by itself runs without a card, so this check is a seat belt, not a wall. The setting survives restarts. Switch back to **Always ask** at any time. Stop the current run if necessary. A decision already delivered cannot be recalled.
+**Commands can modify or delete files outside the project.** CoMons only sees what an agent asks permission for. Anything the CLI already allows by itself runs without a card, so this check is a seat belt, not a wall. The setting survives restarts. Switch back to **Always ask** at any time. Stop the current run if necessary. A decision already delivered cannot be recalled.
 
 <details>
 <summary>Agent settings and which local operations qualify for auto-approval</summary>
 
-A request must offer both **Allow once** and **Allow for this run** to qualify. AgentRoom approves each eligible request once.
+A request must offer both **Allow once** and **Allow for this run** to qualify. CoMons approves each eligible request once.
 
 | Agent | Setup and behavior | Eligible operations |
 | --- | --- | --- |
 | [Claude Code](docs/D1-acceptance.zh-TW.md) | Hover over Claude to choose a model and reasoning effort. Approval cards use bidirectional stream JSON and the stdio callback. Tested with 2.1.153. | `Read`, `Write`, `Edit` and `Bash`. |
 | [Codex](docs/D2-acceptance.zh-TW.md) | Choose a model and reasoning effort. Codex App Server uses a `workspace-write` sandbox. Review network destinations and additional permissions separately. Tested with 0.177.4. | Ordinary commands and file changes. |
 | [Antigravity](docs/D4-acceptance.zh-TW.md) | Install Google’s `agy` CLI even if you have the desktop app. Select a Gemini model. Single-agent turns use `agy acp --stdio` in default mode. Tested with 1.5.31. | Recognized `run_command`, `write_file` and `edit_file` requests. |
-| [Hermes](docs/D3-acceptance.zh-TW.md) | Native and Docker TUI gateways use each instance’s rules. Check the profile and working directory. Next to other agents, Hermes 1.0 and later can read, search and edit files but not run commands, and AgentRoom refuses edits outside its copy. The legacy local CLI skips per-command approvals. | Gateway commands that support approval for the run. |
+| [Hermes](docs/D3-acceptance.zh-TW.md) | Native and Docker TUI gateways use each instance’s rules. Check the profile and working directory. Next to other agents, Hermes 1.0 and later can read, search and edit files but not run commands, and CoMons refuses edits outside its copy. The legacy local CLI skips per-command approvals. | Gateway commands that support approval for the run. |
 
 Give Hermes instances nicknames in **Settings → Agents → Hermes profiles**. Mount the project directory in an existing Docker container. Change the model in Hermes, then click **Check agents again**. Unlinking an instance preserves its files and conversations.
 
@@ -134,13 +134,13 @@ Give Hermes instances nicknames in **Settings → Agents → Hermes profiles**. 
 
 ## Work on a Mac mini over SSH
 
-Install AgentRoom.app on the Mac you work from. The four built-in agents run on the remote Mac and support in-chat approvals for individual requests and handoffs.
+Install CoMons.app on the Mac you work from. The four built-in agents run on the remote Mac and support in-chat approvals for individual requests and handoffs.
 
 1. On the remote Mac, enable **System Settings → General → Sharing → Remote Login** for your account. Install Command Line Tools and the agent CLIs you need. Connect both Macs over your LAN or Tailscale.
-2. In AgentRoom, choose **Add folder → Another computer**. Enter the account and address, such as `alex@mac-mini.local`, and select **Connect and set up**.
-3. In the Terminal window that opens, verify the host fingerprint and enter your remote account password if prompted. AgentRoom sets up a dedicated SSH key and installs the host helper. Return to the picker and choose the remote folder.
+2. In CoMons, choose **Add folder → Another computer**. Enter the account and address, such as `alex@mac-mini.local`, and select **Connect and set up**.
+3. In the Terminal window that opens, verify the host fingerprint and enter your remote account password if prompted. CoMons sets up a dedicated SSH key and installs the host helper. Return to the picker and choose the remote folder.
 
-**Updating the remote Mac.** You never install AgentRoom there. After an app update, AgentRoom refreshes its remote helper over your SSH login. If SSH asks for a password, click **Reconnect** in the remote folder picker and sign in once. Check the host, account, project and working directory before approving. After a disconnect, inspect the remote files before retrying. Disconnecting the host preserves project history, SSH key authorization and CLI sign-ins.
+**Updating the remote Mac.** You never install CoMons there. After an app update, CoMons refreshes its remote helper over your SSH login. If SSH asks for a password, click **Reconnect** in the remote folder picker and sign in once. Check the host, account, project and working directory before approving. After a disconnect, inspect the remote files before retrying. Disconnecting the host preserves project history, SSH key authorization and CLI sign-ins.
 
 SSH lets the app work on remote files. The web interface still listens on the local Mac. See [SSH tests and remaining external checks](docs/D8-acceptance.zh-TW.md) for what has been verified on a single Mac using OpenSSH loopback.
 
@@ -167,6 +167,6 @@ Each turn sends the message to stdin as UTF-8. Write diagnostics to stderr. Defi
 
 [MIT License](LICENSE) © 2026 JkitH.
 
-The DMG includes Git as a separate local command-line tool. Its GPLv2 license, matching source archive and build scripts are in `AgentRoom.app/Contents/Resources/Git/`. Python and its third-party notices are in `Contents/Resources/Python/`.
+The DMG includes Git as a separate local command-line tool. Its GPLv2 license, matching source archive and build scripts are in `CoMons.app/Contents/Resources/Git/`. Python and its third-party notices are in `Contents/Resources/Python/`.
 
 Hermes Agent also uses MIT. If you distribute a fork or copy of Hermes Agent, its maintainers require your own Google Cloud OAuth client. See the [Hermes Agent license and credential notice](https://github.com/NousResearch/hermes-agent/blob/main/LICENSE).

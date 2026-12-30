@@ -717,7 +717,7 @@ class RemoteAntigravity(RemoteService):
         verb = "run " + base64.urlsafe_b64encode(json.dumps(legacy).encode()).decode()
         result = subprocess.run([self.ssh, verb], input="old client", text=True, capture_output=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("requires an updated AgentRoom client", result.stderr)
+        self.assertIn("requires an updated CoMons client", result.stderr)
         self.assertFalse(self.peer.with_name("agy.turn-args").exists())
         self.refused(self.base + "send", {"agent": "gemini", "text": "old"})
         self.refused(self.base + "send", dict(self.send, expected_remote_revision=self.info["remote_revision"]))
