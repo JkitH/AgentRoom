@@ -3,7 +3,11 @@ Persist plain data so a room can recover decisions without re-running a tool.
 """
 import json
 import time
+import uuid
 from collections import Counter
+
+
+ASK = {"manual": "一律詢問", "auto": "自動", "allow": "一律同意"}
 
 
 class Invalid(ValueError):
@@ -116,11 +120,27 @@ class Team:
         t["version"] += 1
         t["events"].append(entry(kind, actor, text, ts=clock(), meeting=t["meetings"], **fields))
 
+    def ask(self, mode, confirmed):
+        """Whether members ask before they act, for this task only. The folder's own setting never reaches a team."""
+        require(mode in ASK, "請再選一次要不要先問你。")
+        require(mode == "manual" or confirmed is True, "請再選一次要不要先問你。")
+        self.t["ask"] = {"mode": mode, "revision": uuid.uuid4().hex}
+        self.log("ask", "user", ASK[mode])
+
     def close(self, status, text):
         t = self.t
         t.update(status=status, ended=clock(), pending=[])
         t.pop("after", None)
+        t.pop("failed", None)
         self.log(status, "room", text)
+
+    def hold(self, items, reason):
+        """Unfinished items wait for the person. Nothing is repeated unless they ask for it."""
+        t = self.t
+        t.setdefault("failed", []).extend(items)
+        if any(i["kind"] in ("work", "answer", "return") for i in items):
+            t.update(choices=[], selected=None, fixed=[])
+        self.escalate(reason)
 
     def open_meeting(self, title, actor, topic, fixed):
         t = self.t
@@ -172,6 +192,7 @@ class Team:
             return (intro + "\n本次交接紀錄：" + "\n".join(history[-8:])
                     + "\n根據以下答覆補充上一個結論，不再追問或改檔。\n" + item["text"])
         return (intro + "\n只完成此項：" + item["text"] +
+                ("\n這項工作上次中途停了。先確認現有檔案與已完成的操作，不要重做。" if item.get("again") else "") +
                 "\n本次交接紀錄（依先後順序，實際成果優先於提案時的預估）：" + "\n".join(history[-8:]) +
                 ('\n改檔前讀取最新版本，保留已有成果。若需覆蓋他人的變更，先停止改檔，僅輸出'
                  '{"say":"目前進度","conflict":"檔案、衝突與解法"}，等待使用者裁決。'
@@ -294,6 +315,7 @@ class Team:
             self.escalate(f"建議採用方案 {choice}，等你確認。")
             return
         t.update(status="active", phase="work", decisions=t["decisions"] + 1)
+        t.pop("failed", None)
         self.log("decision", actor, f"採用方案 {choice}", jobs=jobs)
         t["pending"] = jobs[:] + t.pop("after", []) + t["pending"]
 
@@ -302,8 +324,10 @@ class Team:
         t["used"] += estimate(text)
         if stopped or error or not text.strip():
             self.log("stopped" if stopped else "error", actor, error or text or "沒有收到回覆", **info)
-            if t["status"] != "stopped":
-                self.close("stopped" if stopped else "error", "已中止後續工作。")
+            if stopped and t["status"] != "stopped":
+                self.close("stopped", "已中止後續工作。")
+            elif t["status"] not in ("stopped", "error"):
+                self.hold([item], "有一項沒做完，其他工作都還在。")
             return
         data = packet(text)
         say = data.get("say", text)
@@ -386,9 +410,12 @@ class Team:
         t = self.t
         op = body.get("action")
         require(t["status"] not in ("done", "error", "stopped"), "這次任務已結束。")
-        require(body.get("version") == t["version"], "會議已更新，請查看最新決議。")
+        # Stopping is right whatever has happened since the button was drawn.
+        require(op == "stop" or body.get("version") == t["version"], "會議已更新，請查看最新決議。")
         if op == "stop":
             self.close("stopped", "你已停止這次任務。")
+        elif op == "ask":
+            self.ask(body.get("mode"), body.get("confirmed"))
         elif op == "pause":
             require(t["status"] == "active")
             t.update(status="paused")
@@ -407,6 +434,16 @@ class Team:
             require(t["status"] == "decision" and t.get("conflict"))
             t.update(status="active", conflict=False)
             self.log("decision", "user", "已確認目前版本，繼續原定工作。")
+        elif op == "retry":
+            require(t["status"] == "decision" and t.get("failed"))
+            again = [dict({k: v for k, v in i.items() if k != "lost"}, again=True) for i in t.pop("failed")]
+            t.update(status="active", pending=again + t["pending"])
+            self.log("resume", "user", "再試一次")
+        elif op == "skip" and t.get("failed"):
+            require(t["status"] == "decision")
+            t.pop("failed")
+            t.update(status="active")
+            self.log("decision", "user", "略過沒做完的工作，繼續下一項。")
         elif op == "skip":
             require(t["status"] == "decision" and t["meetings"] > 1 and not t.get("conflict"))
             t.update(status="active", phase="work", pending=t.pop("after", []))

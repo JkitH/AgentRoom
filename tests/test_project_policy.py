@@ -130,7 +130,7 @@ class ProjectPolicies(ProjectService):
             self.assertEqual((snapshot["type"], snapshot["policy"]["mode"]), ("sync", "manual"))
             self.api(self.base + "reset", {})  # A chat event must not appear on this stream.
             rev = self.policy()
-            self.assertEqual(next(events), {"type": "policy_changed", "policy": {"mode": "auto", "revision": rev}})
+            self.assertEqual(next(events), {"type": "policy_changed", "policy": {"mode": "auto", "revision": rev, "remote": ""}})
 
     def test_confirmation_conflicts_and_readded_path(self):
         p = self.api(self.route)

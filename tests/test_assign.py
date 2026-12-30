@@ -1,12 +1,16 @@
 """One message, several jobs: parsing, order, access and the real room on both computers."""
 import json
+import os
 import shutil
+import subprocess
+import sys
 import time
 import unittest
 import urllib.error
 
 from test_custom_agents import cli
 from test_project_locations import ROOT, ProjectService
+import test_remote_approvals as remote
 from test_remote_approvals import RemoteService
 
 try:
@@ -183,6 +187,58 @@ class RemoteAssigned(RemoteService):
         self.assertFalse([m for m in replies if m.get("error")], replies)
         self.assertEqual(replies[1]["text"], str(self.mini))
 
+    break_link, tries = remote.Reconnect.break_link, property(lambda self: self.root / "tries")
+
+    def live(self, run, action, agent):
+        return self.api(self.base + "live", dict(
+            action=action, run_id=run["run_id"], request_id=run["request_id"], revision=run["live"]["revision"], agent=agent,
+            expected_policy_revision=self.api(self.base + "messages")["policy"]["revision"], expected_recipient=agent,
+            expected_approval="ssh_interactive", expected_remote_revision=self.catalog[agent]["approval"]["remote_revision"]))
+
+    def test_a_lost_connection_keeps_the_plan_and_ends_the_old_run_before_going_on(self):
+        self.break_link(255, "Broken pipe", times=1, after_start=True, verbs=("run-interactive",))
+        self.assign(self.step("claude", "SSH_APPROVAL_CHAIN"), self.step("codex", "ANALYSIS_TEST check", True))
+        self.wait_done(self.pid)
+        room = self.api(self.base + "messages")
+        self.assertIn("結果未知", room["messages"][-1]["error"])
+        paused = room["paused"]
+        self.assertEqual((paused["live"]["index"], paused["live"]["blocked"]), (0, "failed"))
+        # Something of that run is still working over there. Nobody may write next to it.
+        left = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(left.kill)
+        runs = self.gate / "runs"
+        runs.mkdir(exist_ok=True)
+        (runs / (paused["run_id"] + ".pid")).write_text(str(left.pid))
+        relay = self.ssh.read_text()
+        self.ssh.write_text(f"#!{sys.executable}\nraise SystemExit(255)\n")
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.live(paused, "resume", "claude")
+        self.assertIn("還連不上另一台電腦", json.load(err.exception)["error"])
+        self.assertIsNone(left.poll())
+        self.assertIsNotNone(self.api(self.base + "messages")["paused"])
+        self.ssh.write_text(relay)
+        (self.mini / "release").touch()
+        self.live(paused, "resume", "claude")
+        self.assertIsNotNone(left.wait(10))
+        card, = self.cards()
+        self.decide(card, "allow_once")
+        self.wait_done(self.pid)
+        room = self.api(self.base + "messages")
+        self.assertIsNone(room["paused"])
+        self.assertEqual([bool(m.get("error")) for m in room["messages"] if m.get("step")], [True, False, False])
+
+    def test_stop_ignores_a_number_from_before_the_computer_restarted(self):
+        other = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(other.kill)
+        old = self.gate / "runs" / ("a" * 16 + ".pid")
+        old.parent.mkdir(exist_ok=True)
+        old.write_text(str(other.pid))
+        os.utime(old, (1, 1))
+        subprocess.run([sys.executable, str(self.gate / "gate.py")], check=True,
+                       env={**os.environ, "HOME": str(self.mini.parent), "SSH_ORIGINAL_COMMAND": "stop " + "a" * 16})
+        self.assertIsNone(other.poll())
+        self.assertFalse(old.exists())
+
     def test_stale_pairing_is_refused_before_and_between_steps(self):
         reader, writer = self.step("codex", "ANALYSIS_TEST look", True), self.step("claude", "SSH_APPROVAL_CHAIN")
         for bad in (dict(writer, expected_remote_revision=None), dict(reader, expected_remote_revision="old")):
@@ -326,7 +382,7 @@ class AssignBrowser(ProjectService):
             expect(self.plan.locator("[data-review]")).to_have_count(0)
             expect(page.locator("#modeBtn")).to_have_text("一起討論")
             expect(page.locator("#switch [aria-pressed=true] .nm")).to_have_text(["Antigravity", "Codex"])
-            expect(page.locator("#approvalHint")).to_be_hidden()
+            expect(page.locator("#approvalHint")).to_contain_text("大家只看不改")
         page.once("dialog", lambda d: d.dismiss())
         self.go.click()
         expect(self.draft).to_have_value(text)

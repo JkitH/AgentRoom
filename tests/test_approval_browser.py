@@ -499,6 +499,7 @@ class ApprovalBrowser(ProjectService):
                 card = page.locator(".approval").filter(has_text=name)
                 expect(card.locator(".approval-preview")).to_have_text(f"{name} file_path: shared.txt label: A & B")
                 card.get_by_role("button", name="拒絕").click()
+                expect(card).to_have_count(0)  # The other cards hold for a second once this one is answered.
             self.assertEqual([a["status"] for a in self.wait_done(pid)["approvals"]], ["denied"] * 3)
             browser.close()
 

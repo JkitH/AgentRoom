@@ -409,6 +409,53 @@ class LivePlan(ProjectService):
                          ["gemini", "codex", "claude", "codex"])
         self.assertIn("finish", self.codex_prompt())
 
+    def test_a_failed_step_keeps_the_rest_of_the_plan(self):
+        self.start(step("claude", "look"), step("gemini", "build"), step("codex", "check"), mode="broken")
+        room = self.finish()
+        paused = room["paused"]
+        self.assertEqual((paused["live"]["index"], paused["live"]["blocked"]), (1, "failed"))
+        failed = room["messages"][-1]
+        self.assertIn("失敗", failed["error"])
+        self.assertNotIn("help", failed)
+        self.assertEqual([m["agent"] for m in room["messages"] if m.get("step")], ["claude", "gemini"])  # The next one waits.
+        self.edit(paused, "resume", **target("gemini"))  # It may fail again without losing anything.
+        paused = self.finish()["paused"]
+        self.assertEqual((paused["live"]["index"], paused["live"]["blocked"]), (1, "failed"))
+        (self.project / "d4-mode").write_text("")
+        self.edit(paused, "resume", **target("gemini"))
+        room = self.finish()
+        self.assertIsNone(room["paused"])
+        self.assertEqual([m["agent"] for m in room["messages"] if m.get("step")], ["claude", "gemini", "gemini", "gemini", "codex"])
+        self.assertIn("【Antigravity 的結果】", self.codex_prompt())
+
+    def test_someone_else_can_finish_a_failed_step(self):
+        self.start(step("gemini", "build"), step("claude", "check"), mode="broken")
+        self.edit(self.finish()["paused"], "reassign", **target("codex"), index=0)
+        room = self.finish()
+        self.assertIsNone(room["paused"])
+        self.assertEqual([m["agent"] for m in room["messages"] if m.get("step")], ["gemini", "codex", "claude"])
+
+    def test_a_broken_reply_offers_to_carry_on_and_asks_nobody_to_wait(self):
+        self.start(mode="broken")
+        room = self.finish()
+        self.assertIsNone(room["paused"])
+        self.assertEqual(room["messages"][-1]["help"], "continue")
+
+    def test_only_real_work_keeps_the_mac_awake(self):
+        busy = lambda: self.api("activity")["projects"][0]["busy"]
+        self.assertFalse(busy())
+        self.start()
+        self.wait_active()
+        self.assertFalse(busy())  # It waits for an answer.
+        self.edit(self.room()["running"], "pause")
+        self.edit(self.finish()["paused"], "dismiss")
+        self.start(step("codex", "ANALYSIS_TEST look", True), step("claude", "check"), mode="")
+        self.wait_active()
+        self.assertTrue(busy())
+        (self.project / "release").touch()
+        self.finish()
+        self.assertFalse(busy())
+
     def test_setting_backup_never_starts_a_manually_paused_task(self):
         self.start()
         self.edit(self.wait_active(), "pause")

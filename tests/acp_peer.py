@@ -108,6 +108,9 @@ def run():
         text("partial work before interruption")
         error = exhausted if mode == "quota" else "Rate limit exceeded, please retry in 10 seconds."
         return send(id=req, error={"code": -32603, "message": error})
+    if mode == "broken":
+        text("partial work before interruption")
+        return send(id=req, error={"code": -32603, "message": "Internal error"})
     if "RELAY_TEST" in prompt and not mode:
         text("@Codex\nRELAY_TEST check this")
     elif mode in ("", "load", "gone", "setup-mode", "setup-config"):

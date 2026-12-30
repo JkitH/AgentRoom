@@ -961,6 +961,10 @@ def main():
                         pass
             open(os.path.join(RUNS, run_id + ".cancel"), "a").close()
         try:
+            booted = time.time() - time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+            if os.path.getmtime(pidfile) < booted - 60:  # that run died with the restart, its number may be reused
+                os.unlink(pidfile)
+                return
             pgid = int(open(pidfile).read().strip())
             if cmd == "stop-analysis":
                 os.killpg(pgid, signal.SIGKILL)

@@ -263,7 +263,12 @@ function md(src) {
 /* ------------------------------------------------------------ rendering */
 const color = (a) => (AG[a] || {}).color || FACES[faceOf(a)]?.color || "#8E97A8";
 const aname = (a) => (AG[a] || {}).name || a;
-const speaker = (m) => m.instance_name?.replace(/ · 原生$/, "") || aname(m.agent);  // older messages carry the longer name
+// Older messages carry the longer name. A Hermes without a nickname goes by its own identity, never by the one picked now.
+const speaker = (m) => m.instance_name?.replace(/ · 原生$/, "") || (m.agent === "hermes" ? "Hermes" + (m.profile ? " · " + profileName(m.profile) : "") : aname(m.agent));
+const alias = (m) => (m.profile && m.instance_name ? profileName(m.profile) : "");
+// Everyone works where the folder is. Only someone who works on another computer carries that computer's name.
+const awayTag = (target) => (target && !onHost() ? `<em class="away" title="${esc(at(hostLabel(target)))}">${esc(hostLabel(target))}</em>` : "");
+const awayOf = (a) => awayTag(AG[a]?.approval?.target);
 // a local Hermes instance is its own participant, with its own character
 const speakerId = (m) => (m.instance && faceOf("hermes:" + m.instance) ? "hermes:" + m.instance : m.agent);
 const anyName = (a, name) => (AG[a]?.custom || AG[a]?.nickname || AG[a]?.instance ? `<span class="no-i18n">${esc(name)}</span>` : esc(name));
@@ -608,15 +613,42 @@ function skippedHTML(m, done) {
   return `<div class="skipped"><span>沒有執行：</span>${left.map((s) => `<span class="no-i18n">${esc(s.name)}（${esc(s.text)}）</span>`).join("")}</div>`;
 }
 
-function agentMsgHTML(m, version) {
+/* When one request brings several replies, the long ones fold to who, what they did and what they found.
+   The newest result of work done in turn stays open. Errors, questions and short replies always show. */
+const openedReplies = new Map();  // what the person opened or closed by hand
+const replyKey = (m) => m.run_id || m.id;
+const longReply = (text) => text.length > 220 || text.split("\n").length > 6;
+function gist(text) {
+  let code = false;
+  const lines = text.split("\n").filter((l) => {
+    if (/^\s*(```|~~~)/.test(l)) { code = !code; return false; }
+    return !code && /[^\s|:*_=-]/.test(l);
+  });
+  return plainLine(lines.find((l) => !/^\s*(#|\||!\[)/.test(l)) || lines[0] || "");
+}
+const foldLabel = (open) => open ? "收起" : "看全部";
+function foldReply(card) {
+  const live = card.classList.contains("live"), shut = live ? "tail" : "folded";
+  const open = card.classList.contains(shut), button = card.querySelector("[data-fold]");
+  openedReplies.set(card.dataset.reply, open);
+  card.classList.toggle(shut, !open);
+  button.textContent = foldLabel(open);
+  button.setAttribute("aria-expanded", open);
+  if (live && !open) keepTail(card);
+}
+const keepTail = (card) => { const body = card.querySelector(".said > .body"); body.scrollTop = body.scrollHeight; };
+
+function agentMsgHTML(m, version, fold) {
   // What it said on the way: the start of its text, or kept apart when only its last words are the reply (Claude).
   const end = m.thought_end > 0 ? charsEnd(m.text, m.thought_end) : 0, said = end ? m.text.slice(0, end) : typeof m.thought === "string" ? m.thought : "";
   const reply = m.text.slice(end).trimStart();
-  const meta = [m.profile ? profileName(m.profile) : "", prettyModel(m.model), hhmm(m.ts), m.ms ? dur(m.ms) : ""].filter(Boolean).join(" · ");
-  return `<div class="m agent" style="--c:${color(speakerId(m))}">
+  const meta = [alias(m), prettyModel(m.model), hhmm(m.ts), m.ms ? dur(m.ms) : ""].filter(Boolean).join(" · ");
+  const folds = !!fold && longReply(reply), open = !folds || (openedReplies.get(replyKey(m)) ?? fold.open);
+  return `<div class="m agent${open ? "" : " folded"}"${folds ? ` data-reply="${esc(replyKey(m))}"` : ""} style="--c:${color(speakerId(m))}">
     <div class="av">${portrait(speakerId(m))}</div>
     <div class="said">
-    ${version ? "" : `<div class="who"><b class="no-i18n">${esc(speaker(m))}</b>${m.phase && !m.step && handoffPhase[m.phase] ? `<span class="phase">${handoffPhase[m.phase]}</span>` : ""}<span class="meta">${esc(meta)}</span></div>`}
+    ${version ? "" : `<div class="who"><b class="no-i18n">${esc(speaker(m))}</b>${awayTag(m.remote_target)}${folds && m.step ? `<span class="job no-i18n">${esc(m.step.text)}</span>` : ""}${m.phase && !m.step && handoffPhase[m.phase] ? `<span class="phase">${handoffPhase[m.phase]}</span>` : ""}<span class="meta">${esc(meta)}</span>${folds ? `<button type="button" class="fold" data-fold aria-expanded="${open}">${foldLabel(open)}</button>` : ""}</div>`}
+    ${folds ? `<p class="gist no-i18n">${esc(gist(reply))}</p>` : ""}
     ${stepHTML(m.step)}
     ${m.assignment ? `<details class="assignment"><summary>看它收到的交代</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
     ${version ? "" : processHTML(said, m.tools || [], (m.approvals || []).filter(settled)) + `<div class="body">${md(reply)}</div>`}
@@ -625,17 +657,17 @@ function agentMsgHTML(m, version) {
       m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
     ${m.limit_reached ? `<div class="stopped">接力到上限了（${esc(m.limit)} 次），先停下來等你。</div>` : ""}
     ${m.unsent ? `<button type="button" class="btn soft sm" data-unsent="${esc(m.id)}">還原未送出的草稿</button>` : ""}
-    ${m.quota || m.rate_limited ? "" : m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
+    ${m.quota || m.rate_limited || m.error ? "" : m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
     </div>
   </div>` + (version ? reviewHTML(version, m.agent, m, said, reply, meta) : "");
 }
 
 // Every way out is a button beside the problem, so nobody has to look for a setting.
-const HELP = { retry: "再試一次", check: "再檢查一次", pair: "重新連線", folder: "換一個資料夾" };
+const HELP = { retry: "再試一次", continue: "繼續", check: "再檢查一次", pair: "重新連線", folder: "換一個資料夾" };
 const helpButtons = (ways, id = "") => `<div class="err-help">${ways.map((w) =>
   `<button type="button" class="btn soft sm" data-help="${w}" data-message="${esc(id)}">${HELP[w]}</button>`).join("")}</div>`;
 function helpHTML(m) {
-  const ways = { retry: ["retry"], check: ["check", "pair"], pair: ["pair", "retry"], folder: ["folder"] }[m.help];
+  const ways = { retry: ["retry"], continue: ["continue"], check: ["check", "pair"], pair: ["pair", "retry"], folder: ["folder"] }[m.help];
   return ways ? helpButtons(ways, m.id) : "";
 }
 function helpWith(button) {
@@ -645,16 +677,20 @@ function helpWith(button) {
   if (way === "check") return checkHost(button);
   // Put it back for a look. Sending again is the person's decision, to the agent they can see.
   const at = msgs.findIndex((m) => m.id === button.dataset.message);
+  if (LiveTask.waitsAt(msgs[at])) return LiveTask.control("retry");
+  const job = msgs[at]?.team_result && Teams.current()?.id === msgs[at].request_id && $("#teamBar [data-quick=retry]");
+  if (job) return job.click();
   const asked = msgs.slice(0, at).reverse().find((m) => m.role === "user");
   const input = $("#input");
   if (!asked) return;
-  if (input.value.trim() && input.value !== asked.text) return toast("輸入框裡還有沒送出的字，先送出或清掉再試。");
+  const text = way === "continue" ? window.I18N.t("接著做完剛才中斷的工作。先看哪些已經做好，不要重做。") : asked.text;
+  if (input.value.trim() && input.value !== text) return toast("輸入框裡還有沒送出的字，先送出或清掉再試。");
   const key = speakerId(msgs[at]);
-  if (!/^\s*@/.test(asked.text) && ORDER.includes(key)) pick(key);
-  input.value = asked.text;
+  if (!/^\s*@/.test(text) && ORDER.includes(key)) pick(key);
+  input.value = text;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.focus();
-  toast("訊息放回輸入框了，按送出就會再試一次。");
+  toast(way === "continue" ? "按送出就會接著做。" : "訊息放回輸入框了，按送出就會再試一次。");
 }
 async function checkHost(button) {
   button.disabled = true;
@@ -909,6 +945,15 @@ function render() {
   // Solo handoffs have an audit entry but no numbered step results to count.
   for (const m of msgs) if (m.plan_id && m.plan?.length > 1) assigned.set(m.plan_id, {m:{id:m.plan_id, steps:m.plan}, done:0});
   for (const m of msgs) if (assigned.has(m.request_id) && m.step && !m.interrupted) assigned.get(m.request_id).done = m.step.index + 1;
+  // Who answered the same request, in order. Whoever comes last is what the person is waiting for.
+  const turns = new Map();
+  const answered = (id, key) => { if (id) turns.set(id, [...turns.get(id) || [], key]); };
+  for (const m of msgs) if (m.role !== "user") answered(m.request_id, replyKey(m));
+  for (const r of runs) if (!r.assisting) answered(r.user_id, r.run_id);
+  const foldOf = (m, open) => {
+    const all = turns.get(m.request_id) || [];
+    return all.length > 1 ? {open: open ?? all.at(-1) === replyKey(m)} : null;
+  };
   for (const m of msgs) {
     if (m.role === "user") {
       if (m.team) {
@@ -917,7 +962,7 @@ function render() {
         continue;
       }
       // one relay marker per hand-over: the message that brings in another agent (or another Hermes agent) says so
-      const who = m.name || speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
+      const who = m.name || [speaker(m), alias(m)].filter(Boolean).join(" · ");
       const route = m.previous_name ? esc(m.previous_name) + " → " : "";
       const indices = m.indices || (Number.isInteger(m.index) ? [m.index] : []);
       const position = indices.length ? ` · <span>第 ${indices.map(i => i + 1).join("、")} 步</span>` : "";
@@ -938,13 +983,13 @@ function render() {
           const done = pairedReplies.get(m.id + a);
           const live = runs.find(r => r.user_id === m.id && r.agent === a);
           const version = !live && !done?.prepare_failed && !done?.cancelled_checkout && m.worktrees?.[a];
-          h += `<div class="one">` + (done ? agentMsgHTML(done, version) : live ? liveHTML(live) : version ? reviewHTML(version, a) : "");
+          h += `<div class="one">` + (done ? agentMsgHTML(done, version, m.worktrees ? null : foldOf(done, m.direct_writer === a)) : live ? liveHTML(live) : version ? reviewHTML(version, a) : "");
           h += `</div>`;
         }
         h += `</div>`;
       }
     } else if (!pairs.has(m.request_id)) {
-      h += agentMsgHTML(m);
+      h += agentMsgHTML(m, undefined, foldOf(m));
       const task = assigned.get(m.request_id);
       if (task && !m.interrupted && m.step?.index + 1 === task.done) h += skippedHTML(task.m, task.done);
     }
@@ -1006,11 +1051,11 @@ function bubbleText(t) {
 }
 
 function liveHTML(r) {
-  return `<div class="m agent live" id="live-${esc(r.run_id)}" style="--c:${color(speakerId(r))}">
+  return `<div class="m agent live" id="live-${esc(r.run_id)}" data-reply="${esc(r.run_id)}" style="--c:${color(speakerId(r))}">
     <div class="av" data-st="${liveState(r)}">${portrait(speakerId(r), liveState(r))}</div>
     <div class="said">
-    <div class="who"><b class="no-i18n">${esc(speaker(r))}</b><span class="elapsed"></span>
-    ${r.analysis ? `<button type="button" class="stop-reply" data-stop="${esc(r.run_id)}" aria-label="停止 ${esc(speaker(r))}">停止 <span class="no-i18n">${esc(speaker(r))}</span></button>` : ""}</div>
+    <div class="who"><b class="no-i18n">${esc(speaker(r))}</b>${awayTag(r.remote_target)}<span class="elapsed"></span>
+    ${r.analysis ? `<button type="button" class="fold" data-fold aria-expanded="false" hidden>${foldLabel(false)}</button><button type="button" class="stop-reply" data-stop="${esc(r.run_id)}" aria-label="停止 ${esc(speaker(r))}">停止 <span class="no-i18n">${esc(speaker(r))}</span></button>` : ""}</div>
     ${stepHTML(r.step)}
     <div class="live-process"></div><div class="body"></div><div class="live-approvals">${waitingHTML(r.approvals || [], r)}</div>
     </div>
@@ -1056,7 +1101,7 @@ function renderLive() {
     const el = document.getElementById("live-" + r.run_id);
     if (!el) continue;
     const secs = Math.max(0, Math.round((Date.now() - r.started) / 1000));
-    el.querySelector(".elapsed").textContent = [r.profile && profileName(r.profile), awaitingApproval(r) ? "在等你決定" : (!r.step && handoffPhase[r.phase]) || "正在忙", dur(secs * 1000)].filter(Boolean).join(" · ");
+    el.querySelector(".elapsed").textContent = [alias(r), awaitingApproval(r) ? "在等你決定" : (!r.step && handoffPhase[r.phase]) || "正在忙", dur(secs * 1000)].filter(Boolean).join(" · ");
     const av = el.querySelector(".av");
     if (av.dataset.st !== liveState(r)) { av.dataset.st = liveState(r); av.innerHTML = portrait(speakerId(r), liveState(r)); }
     // What it did on the way is one line showing the newest. Someone who opened it keeps it open while it grows.
@@ -1076,8 +1121,18 @@ function renderLive() {
     // The box below shows only its newest words.
     const key = r.text.length + ":" + end;
     if (el.liveKey !== key) {
-      el.querySelector(".said > .body").innerHTML = md(r.text.slice(end).trimStart()) + '<span class="cursor"></span>';
+      const text = r.text.slice(end).trimStart(), fold = el.querySelector("[data-fold]");
+      el.querySelector(".said > .body").innerHTML = md(text) + '<span class="cursor"></span>';
       el.liveKey = key;
+      if (fold) {
+        // Several people talk at once. Each keeps to its newest lines, so nobody pushes the others away.
+        const long = longReply(text), open = !!openedReplies.get(r.run_id);
+        fold.hidden = !long;
+        fold.textContent = foldLabel(open);
+        fold.setAttribute("aria-expanded", open);
+        el.classList.toggle("tail", long && !open);
+        if (long && !open) keepTail(el);
+      }
     }
   }
   if (nearBottom) box.scrollTop = box.scrollHeight;
@@ -1143,12 +1198,12 @@ function renderSwitch() {
     return;
   }
   // Rebuild only when the line-up changes, so the characters keep moving while you type.
-  const key = JSON.stringify(ORDER.map((a) => [a, aname(a), faceOf(a)]));
+  const key = JSON.stringify(ORDER.map((a) => [a, aname(a), faceOf(a), awayOf(a)]));
   if (sw.dataset.key !== key) {
     sw.dataset.key = key;
     bench.classList.toggle("many", ORDER.length > 5);
     bench.classList.toggle("wide", ORDER.length > 4);
-    sw.innerHTML = ORDER.map((a) => `<button type="button" class="pill" data-a="${esc(a)}"><span class="hold"></span><span class="nm">${anyName(a, aname(a))}</span></button>`).join("");
+    sw.innerHTML = ORDER.map((a) => `<button type="button" class="pill${awayOf(a) ? " far" : ""}" data-a="${esc(a)}"><span class="hold"></span><span class="nm">${anyName(a, aname(a))}${awayOf(a)}</span></button>`).join("");
     sw.querySelectorAll("[data-a]").forEach((b) => {
       hoverCard(b, b.dataset.a);
       b.onclick = () => pickFromBench(b.dataset.a, b);
@@ -1162,7 +1217,7 @@ function renderSwitch() {
     b.classList.toggle("on", on);
     b.classList.toggle("warn", !!issue);
     b.setAttribute("aria-pressed", on);
-    b.setAttribute("aria-label", [aname(a), {busy: "正在忙", ask: "在等你決定"}[pose] || issue || "準備好了"].join("，"));
+    b.setAttribute("aria-label", [aname(a), awayOf(a) && at(hostLabel(AG[a].approval.target)), {busy: "正在忙", ask: "在等你決定"}[pose] || issue || "準備好了"].filter(Boolean).join("，"));
     b.disabled = !!groupDraft && !team && !eligible(groupDraft.mode === "analysis" ? "analysis" : "worktree").includes(a);
     b.style.setProperty("--c", color(a));
     if (b.dataset.pose !== pose) { b.dataset.pose = pose; b.querySelector(".hold").innerHTML = portrait(a, pose); }
@@ -1299,11 +1354,11 @@ function renderMemberPicker() {
   const picker = $("#memberPicker");
   const choices = $("#modeBtn").hidden ? [] : memberChoices();
   picker.hidden = !choices.length;
-  const key = JSON.stringify(choices.map(a => [a, aname(a)]));
+  const key = JSON.stringify(choices.map(a => [a, aname(a), awayOf(a)]));
   if (picker.dataset.key !== key) {
     picker.dataset.key = key;
     picker.innerHTML = '<div class="member-count"><span role="status"></span><span>點角色回到單人</span></div>' + choices.map(a =>
-      `<button type="button" data-participant="${esc(a)}">${CHK_SVG}<span class="no-i18n">${esc(aname(a))}</span></button>`).join("");
+      `<button type="button" data-participant="${esc(a)}">${CHK_SVG}<span class="no-i18n">${esc(aname(a))}</span>${awayOf(a)}</button>`).join("");
   }
   if (picker.hidden) return;
   const count = choices.filter(a => participants.includes(a)).length;
@@ -1436,16 +1491,23 @@ const hostLabel = (target) => (target && target !== HOST_SSH ? target : HN);
 const onPlace = (target) => `<span>${esc(at(hostLabel(target)))}</span>`;
 const TICK_ICON = '<path d="M5 8l2 2 4-4"/><circle cx="8" cy="8" r="6"/>';
 const WARN_ICON = '<path d="M7 2.7a1.15 1.15 0 0 1 2 0l5.3 9.2a1.15 1.15 0 0 1-1 1.7H2.7a1.15 1.15 0 0 1-1-1.7zM8 6v3m0 2v.2"/>';
+/* On another computer the folder's setting only counts once the person agreed to that computer. */
+const askNow = (target) => (!target || chatPolicy?.remote === target ? chatPolicy?.mode : "") || "manual";
+/* The other computer that anyone in this folder works on, if any. */
+const askTarget = (who = ORDER) => (onHost() ? HOST_SSH : who.includes("hermes") && AG.hermes?.approval?.mode === "ssh_interactive" ? AG.hermes.approval.target : "");
 /* How this companion asks before it acts. In the message box (short) only the label shows, and the reason waits behind ?
    Away from the chat (apart), the reason also says the setting belongs to the open folder. */
-function approvalNotice(info, {agent, name, detail, policy, short, apart} = {}) {
+function approvalNotice(info, {agent, name, detail, policy, short, apart, aside} = {}) {
   if (!info || info.mode === "parallel") return "";
   const {mode, group} = info, warn = ["legacy_hermes", "custom_cli", "ssh", "ssh_unavailable"].includes(mode);
   // The top of the chat already says so when the folder itself is on the other computer.
-  if (info.target && !(short && onHost())) name = [...new Set([name, hostLabel(info.target)])].filter(Boolean).join(" · ");
-  if (info.route?.profile && info.route.profile !== "default") name = [name, info.route.profile].filter(Boolean).join(" · ");
+  const place = info.target && !(short && onHost()) ? hostLabel(info.target) : "";
+  const profile = info.route?.profile !== "default" && info.route?.profile;
+  const who = [name, place, profile].filter(Boolean).map((part) => `<span${part === place ? "" : ' class="no-i18n"'}>${esc(part)}</span> · `).join("");
   // This folder's own setting decides for a companion whose cards show in this chat. Beside the message box it can be switched.
-  const ruled = policy && mode === "interactive" && !onHost() ? (POLICY_NAMES[policy] ? policy : "manual") : "";
+  const team = mode === "team" && Teams.hasWriter();
+  const own = team ? Teams.ask() : policy && ["interactive", "ssh_interactive"].includes(mode) ? (askNow(info.target) === "manual" ? "manual" : policy) : "";
+  const ruled = own && (POLICY_NAMES[own] ? own : "manual");
   const switchable = short && ruled;
   let label = "會先問你", why = "", note = "";
   if (mode === "interactive" || mode === "ssh_interactive") {
@@ -1453,7 +1515,8 @@ function approvalNotice(info, {agent, name, detail, policy, short, apart} = {}) 
     else why = short ? "有些小動作它會直接做，不會每次都問。" : "對話裡會出現卡片，按了同意才會繼續。";
     if (info.route?.scratch_id) note = "這個資料夾沒有同步過去，會在那台電腦的暫存資料夾做。";
   } else if (mode === "team") {
-    label = Teams.hasWriter() ? "有改檔權限的成員會直接改原檔" : "大家只看不改";
+    label = !ruled ? "大家只看不改" : switchable ? POLICY_NAMES[ruled] : "有改檔權限的成員會直接改原檔";
+    if (switchable) note = "有改檔權限的成員會直接改原檔";
   } else if (group === "analysis") label = "大家只看不改";
   else if (mode === "worktree" || group === "worktree") label = "每位動手前都會先問你";
   else if (mode === "direct" || group === "direct") label = "動手的那位會先問你";
@@ -1472,11 +1535,12 @@ function approvalNotice(info, {agent, name, detail, policy, short, apart} = {}) 
   // Beside the message box, a warning keeps its reason one tap away. In settings it is always in sight.
   if (warn && !short) { note ||= why; why = ""; }
   const text = switchable
-    ? `<button type="button" class="ask" aria-haspopup="menu" aria-expanded="false" title="要不要先問你">${label}${DOWN_SVG}</button>` : `<strong>${label}</strong>${why ? explain(why) : ""}`;
+    ? `<button type="button" class="ask" data-target="${esc(info.target || "")}"${team ? " data-team" : ""} aria-haspopup="menu" aria-expanded="false" title="要不要先問你">${label}${DOWN_SVG}</button>` : `<strong>${label}</strong>${why ? explain(why) : ""}`;
   const loose = ruled && ruled !== "manual" ? " " + ruled : "";  // auto or allow: it may act without asking
-  return `<div class="approval-mode${mode === "team" || note || (name && info.target) ? " own-line" : ""}${loose}" data-mode="${esc(mode)}">
+  if (aside) note = aside;  // short enough to stay on the same line as the switch
+  return `<div class="approval-mode${!aside && (mode === "team" || note || (who && info.target)) ? " own-line" : ""}${aside ? " with-aside" : ""}${loose}" data-mode="${esc(mode)}">
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">${warn || mode === "legacy_handoff" || loose === " allow" ? WARN_ICON : TICK_ICON}</svg>
-    <div>${name ? `<span class="no-i18n">${esc(name)}</span> · ` : ""}${text}${note ? ` <span class="why">${note}</span>` : ""}</div></div>`;
+    <div>${who}${text}${note ? ` <span class="why">${note}</span>` : ""}</div></div>`;
 }
 
 // Resolve @Hermes exactly as send() does, including a selected local instance.
@@ -1572,9 +1636,11 @@ function renderApprovalHint(draft, running) {
   if (!hostOffline(cur)) {
     if (draft.mode === "team" && (Teams.current() || !onHost() || groupRevision)) {
       // Team members have task-specific grants. The solo shortcut does not apply.
-      html = approvalNotice({mode: "team"});
-    } else if (!running && draft.steps) {
-      // renderPlan() says how each of them asks.
+      html = approvalNotice({mode: "team"}, {short: true});
+    } else if (!running && (draft.steps || (draft.mode === "analysis" && (!onHost() || groupRevision)))) {
+      // renderPlan() says how each of them asks. The folder's setting stays in reach here too.
+      html = approvalNotice(onHost() ? {mode: "ssh_interactive", target: HOST_SSH} : {mode: "interactive"},
+        {policy: policyFor(), short: true, aside: draft.mode && "大家只看不改"});
     } else if (!running && draft.mode) {
       if (onHost()) {
         html = approvalNotice({mode: groupRevision ? "ssh_group" : "ssh_unavailable", group: groupRevision && target.group, target: HOST_SSH}, {short: true});
@@ -1624,12 +1690,12 @@ function reviewPlan() {
   if (!reviewing) return;
   let remote = false;
   const rows = plan.steps.map((s, i) => {
-    const own = s.mode === "interactive" && !remote ? policyAsks[chatPolicy?.mode] : "";
-    remote ||= s.mode === "ssh_interactive";
+    remote ||= s.mode === "ssh_interactive" && !chatPolicy?.remote;
+    const own = ["interactive", "ssh_interactive"].includes(s.mode) && !remote ? policyAsks[chatPolicy?.mode] : "";
     const how = s.error ? `<small class="bad">${esc(s.error)}</small>` : s.access === "read" ? ""
       : `<small${askText[s.mode] && !own ? "" : ' class="bad"'}>${own || askText[s.mode] || DIRECT}</small>`;
     return `<li style="--c:${color(s.agent)}"><span class="tiny">${portrait(s.agent)}</span>
-      <div class="job"><b class="no-i18n" id="stepName${i}">${i+1}. ${esc(s.name)}</b>
+      <div class="job"><b class="no-i18n" id="stepName${i}">${i+1}. ${esc(s.name)}</b>${awayOf(s.agent)}
       <span class="no-i18n">${esc(s.text)}</span>${how}</div>
       <select class="access" aria-labelledby="stepName${i}" data-step="${i}">
         <option value="read">只看</option><option value="write"${s.access === "write" ? " selected" : ""}>可改原檔</option>
@@ -1845,6 +1911,11 @@ function renderRunStatus() {
 }
 
 $("#approvalQueue").onclick = e => showApproval(e.target.closest("button")?.dataset.run);
+// Sending always comes back to the newest message, wherever the reader was.
+function toLatest() {
+  const box = $("#msgs");
+  box.scrollTop = box.scrollHeight;
+}
 function showApproval(rid) {
   const card = rid && document.getElementById("live-" + rid)?.querySelector(".approval");
   if (card) {
@@ -1899,8 +1970,8 @@ function renderComposer() {
   renderPlan(draft);
   if (Teams.current() || (paired === "team" && !running)) {
     btn.classList.remove("stop");
-    btn.disabled = !Teams.current() && (!written || hostOffline(cur));
-    btn.title = btn.textContent = Teams.current() ? "查看會議日誌" : "送出團隊任務";
+    btn.disabled = !written && !(Teams.current() && pending.length) || hostOffline(cur);
+    btn.title = btn.textContent = "送出團隊任務";
   } else if (running?.analysis) {
     btn.classList.remove("stop"); btn.disabled = true;
   } else if (running) { btn.textContent = running.step ? "停止這次分派" : running.hops ? "停止整條交接" : "停止 " + speaker(running); btn.title = btn.textContent; btn.classList.add("stop"); btn.disabled = false; }
@@ -1990,14 +2061,19 @@ function pick(a) {
 function renderProjects() {
   const nav = $("#projects");
   const html = projects.map((p) => {
-    const state = p.running ? `，${aname(p.running)} 正在忙` : "";
+    const elsewhere = cur?.id !== p.id, asks = elsewhere && p.waiting;
+    const state = asks ? `，${aname(asks)} 在等你決定` : p.running ? `，${aname(p.running)} 正在忙` : "";
     const away = p.host === "host" ? `<em class="host">${esc(HN)}</em>` : "";
     return `<div class="proj${cur && cur.id === p.id ? " on" : ""}${p.exists === false ? " missing" : ""}" data-id="${p.id}" role="button" tabindex="0"` +
       ` aria-current="${!!(cur && cur.id === p.id)}" title="${esc(tilde(p.path) + (p.exists === false ? "（找不到這個資料夾）" : "") + state)}">` +
-      `<div class="n"><b>${esc(p.name)}</b></div>${away}` +
-      (p.running && cur?.id !== p.id ? `<span class="mini">${portrait(p.running, "busy")}</span>` : "") +
+      `<div class="n"><b>${esc(p.name)}</b>${asks ? "<small>等你決定</small>" : ""}</div>${away}` +
+      (elsewhere && (asks || p.running) ? `<span class="mini">${portrait(asks || p.running, asks ? "ask" : "busy")}</span>` : "") +
       `<button class="x" title="從清單移除（不會刪資料夾）" aria-label="移除">×</button></div>`;
   }).join("");
+  // On a phone the list is behind this button.
+  const menu = $("#menuBtn"), waiting = projects.some(p => p.waiting && cur?.id !== p.id);
+  menu.classList.toggle("asks", waiting);
+  menu.setAttribute("aria-label", waiting ? "打開專案列表，有資料夾在等你決定" : "打開專案列表");
   if (nav._html === html) return;
   nav._html = html;
   nav.innerHTML = html;
@@ -2074,13 +2150,17 @@ function profileOpts() {
 
 function profileName(id) { return agentName(id, ((AG.hermes && AG.hermes.profiles) || []).find((p) => p.id === id)?.label); }
 
-async function chooseProfile(id, lab) {
+async function chooseProfile(id) {
   if (!cur) { toast("先選一個資料夾，每個資料夾可以用不同的身分"); return; }
   if (id === hermesProfile) return;
   try {
     const j = await api(`/projects/${cur.id}/hermes-profile`, { method: "POST", body: { profile: id } });
     if (cur?.id !== j.project_id) return;
     showAgentStatus(j);
+    // The user chose who answers, so a message already in the box goes to them.
+    if (paired) { draftApproval = null; renderComposer(); }
+    else pick("hermes");
+    const lab = profileOpts().find(([key]) => key === hermesProfile)?.[1] || profileName(hermesProfile);
     toast(`下一則訊息開始由 ${lab} 接手，前面的對話會一起交給它`);
   } catch (e) { toast(e.message); renderAgentStatus(); }
 }
@@ -2166,6 +2246,8 @@ function hoverCard(el, a) {
     popClosing();
     timer = setTimeout(() => el.isConnected && openAgentPopover(a, el), 320);
   });
+  // Redrawing the character under the pointer can swallow pointerleave, so arriving starts over too.
+  el.addEventListener("pointerenter", () => { over = false; });
   el.addEventListener("pointerleave", () => { over = false; clearTimeout(timer); schedulePopoverClose(); });
   el.addEventListener("click", () => { over = true; clearTimeout(timer); });
 }
@@ -2229,7 +2311,7 @@ function renderAgentPopoverContent(a) {
   on("[data-pop-model]", (b) => { b.blur(); setAgentModel(a, b.value, picked(b)); }, "change");
   on("[data-pop-effort]", (b) => { b.blur(); setAgentReasoning(a, "effort", b.value); }, "change");
   on("[data-pop-ultra]", (b) => { b.blur(); setAgentReasoning(a, "ultracode", b.value); }, "change");
-  on("[data-pop-profile]", (b) => { b.blur(); chooseProfile(b.value, picked(b)); }, "change");
+  on("[data-pop-profile]", (b) => { b.blur(); chooseProfile(b.value); }, "change");
   on("[data-pop-rename]", () => renameHermesPrompt(a));
   on("[data-pop-settings]", () => { closeAgentPopover(); openSettings(a); });
 }
@@ -3504,7 +3586,7 @@ function renderMentions(el) {
   el.setAttribute("aria-label", "點名");
   el.innerHTML = `<div class="sl-head">要交給誰？<span>↑↓ 選擇 · Enter 插入 · Esc 關閉</span></div><div class="sl-list">` + sl.items.map((x, i) =>
     `<div class="sl-opt who-opt${i === sl.idx ? " on" : ""}" role="option" aria-selected="${i === sl.idx}" data-i="${i}" style="--c:${color(x.agent)}">` +
-    `<span class="tiny">${portrait(x.agent)}</span><b class="no-i18n">@${esc(x.insert)}</b><span class="d">${esc(x.about)}</span></div>`).join("") + `</div>`;
+    `<span class="tiny">${portrait(x.agent)}</span><b class="no-i18n">@${esc(x.insert)}</b>${awayOf(x.agent)}<span class="d">${esc(x.about)}</span></div>`).join("") + `</div>`;
 }
 function chooseMention(x) {
   const inp = $("#input"), {at} = sl.mention;
@@ -3736,7 +3818,13 @@ async function openProject(id) {
   }
   fitInput();
   $("#input").focus();
+  loadProjects().catch(() => {});  // the folder just left may be busy, or waiting
 }
+
+// Events only cover the folder on screen. Look in on the others while someone works or waits there.
+setInterval(() => {
+  if (!document.hidden && projects.some(p => p.id !== cur?.id && (p.running || p.waiting))) loadProjects().catch(() => {});
+}, 3000);
 
 function connect(id) {
   es = new EventSource(`/api/projects/${id}/events?t=${encodeURIComponent(TOKEN)}`);
@@ -3834,6 +3922,8 @@ $("#msgs").addEventListener("click", e => {
   }
   const help = e.target.closest("[data-help]");
   if (help) return helpWith(help);
+  const card = e.target.closest("[data-fold], .folded .said")?.closest("[data-reply]");
+  if (card && (e.target.closest("[data-fold]") || (!e.target.closest("a, button, summary, .err-box") && !String(getSelection())))) return foldReply(card);
   const button = e.target.closest("[data-stop]");
   if (button) stopRun(button.dataset.stop);
 });
@@ -3962,7 +4052,7 @@ async function send(reviewed = null) {
   if (reviewed && reviewed !== reviewKey(approvedDraft)) {
     return toast("分工已變更，請確認新的步驟再送出。");
   }
-  if (Teams.current()) return Teams.show(Teams.current().id);
+  if (Teams.current()) return runs.length ? notYet() : Teams.show(Teams.current().id);
   if (runs.length) {
     if (!runs[0].analysis) {
       try { await api(`/projects/${cur.id}/stop`, {method: "POST", body: {request_id: runs[0].request_id}}); }
@@ -4035,6 +4125,7 @@ async function send(reviewed = null) {
       expected_remote_revision: destination.remoteRevision };
   }
   if (!text.trim() && !files.length) return;
+  toLatest();
   const submission = ++lastSubmission;
   const project = projectRequest;
   const saved = {pid: cur.id, raw: input.value, approval: draftApproval, assign, liveFallback: LivePlan.backup(),
@@ -4074,6 +4165,14 @@ async function send(reviewed = null) {
       }
     }
   }
+}
+
+// Parallel work can't take in a message halfway. It stays in the box, and this says what to do.
+function notYet() {
+  if (composerEmpty()) return;
+  const waiting = runs.filter(awaitingApproval);
+  toast(waiting.length ? `還沒送出。${waiting.map(speaker).join("、")} 在等你決定，請先按卡片上的按鈕。`
+    : `還沒送出。${runs.map(speaker).join("、")} 做完後再按一次 Enter，或先按停止。`, 5000);
 }
 
 async function resetChat() {
@@ -4367,12 +4466,7 @@ $("#input").addEventListener("keydown", (e) => {
     if (e.repeat) return;
     if (LiveTask.lead()) return LiveTask.submit();
     // Parallel copies and teams have their own controls.
-    if (runs.length) {
-      if (!$("#input").value.trim() && !pending.length) return;
-      const waiting = runs.filter(awaitingApproval);
-      return toast(waiting.length ? `還沒送出。${waiting.map(speaker).join("、")} 在等你決定，請先按卡片上的按鈕。`
-        : `還沒送出。${runs.map(speaker).join("、")} 做完後再按一次 Enter，或先按停止。`, 5000);
-    }
+    if (runs.length) return notYet();
     send();
   }
 });

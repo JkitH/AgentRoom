@@ -216,6 +216,7 @@ body.native .brand { padding: 46px 10px 16px; } /* below the window buttons */
 .proj .n { flex: 1; min-width: 0; }
 .proj .n b { display: block; font-weight: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .proj.on .n b { font-weight: 600; }
+.proj .n small { display: block; font-size: 12px; line-height: 15px; font-weight: 600; color: var(--ink); }
 .proj .host { font-style: normal; font-size: 12.5px; color: var(--ink-3); flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .proj .mini { width: 32px; flex: none; }
 .proj .x { opacity: 0; width: 0; color: var(--ink-3); font-size: 17px; line-height: 26px; border-radius: 7px; flex: none; overflow: hidden; }
@@ -258,6 +259,7 @@ body.native #top { -webkit-user-select: none; }
 .who { display: flex; align-items: baseline; gap: 10px; min-height: 26px; }
 .who b { font-weight: 650; flex: 0 0 auto; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .who .elapsed { white-space: nowrap; }
+.away { flex: 0 1 auto; min-width: 0; padding: 0 6px; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-style: normal; font-weight: 500; line-height: 18px; color: var(--ink-2); }
 .who .elapsed, .who .phase { color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .who .meta { min-width: 0; font-size: 13px; color: var(--ink-3); opacity: 0; transition: opacity .15s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .m.agent:hover .meta, .m.agent:focus-within .meta { opacity: 1; }
@@ -322,8 +324,24 @@ summary::-webkit-details-marker { display: none; }
 .cursor { display: inline-block; width: 7px; height: 16px; background: var(--c); vertical-align: -2px; margin-left: 2px; animation: caret 1s infinite; border-radius: 2px; }
 .live:has(.approval) .cursor { display: none; }
 
+/* one of several replies, folded to what it found */
+.fold { margin-left: auto; flex: none; color: var(--ink-2); font-size: 13.5px; padding: 3px 10px; border-radius: 9px; }
+.fold:hover, .folded .said:hover .fold { background: var(--hover); color: var(--ink); }
+.fold + .stop-reply { margin-left: 0; }
+.fold[hidden] + .stop-reply { margin-left: auto; }
+.gist, .who .job { display: none; }
+.folded .who .job { display: block; flex: 0 1 auto; min-width: 0; color: var(--ink-2); font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.folded .who .job ~ .meta { display: none; }
+.folded .gist { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.6; }
+.folded .said { cursor: pointer; }
+.folded .said > :is(.part, .assignment, .thought, .body) { display: none; }
+.m.agent.folded { margin-bottom: 16px; }
+.tail .said > .body { max-height: calc(4 * 1.75em); overflow: hidden; mask-image: linear-gradient(transparent, #000 1.75em); }
+
 /* several answers to one question, and several versions side by side */
 .group.says { display: grid; gap: 6px; }
+.says:has(.folded) .m.agent { grid-template-columns: 50px minmax(0, 1fr); gap: 14px; }
+.says:has(.folded) .m.agent .av { width: 50px; }
 .says .m.agent { grid-template-columns: 88px minmax(0, 1fr); gap: 22px; }
 .says .m.agent .av { width: 84px; }
 .group.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 20px; padding-top: 76px; margin-bottom: 24px; }
@@ -438,7 +456,7 @@ summary::-webkit-details-marker { display: none; }
 #empty p { color: var(--ink-2); margin: 8px 0 22px; }
 
 /* ---------------------------------------------------------------- the desk: companions behind it, name plates on it, the message box below */
-#composer { flex: none; position: relative; padding: 6px max(24px, calc((100% - var(--col)) / 2)) max(26px, env(safe-area-inset-bottom)); }
+#composer { container: composer / inline-size; flex: none; position: relative; padding: 6px max(24px, calc((100% - var(--col)) / 2)) max(26px, env(safe-area-inset-bottom)); }
 #restoreDraft { margin-bottom: 6px; }
 #restoreDraft:disabled { cursor: default; background: none; }
 #worktreeHint { color: var(--ink-2); font-size: 14px; padding: 4px 2px 12px; }
@@ -451,6 +469,9 @@ summary::-webkit-details-marker { display: none; }
 .pill .hold { display: block; width: 62px; clip-path: inset(-60px -24px 0); }
 .pill .ch { transform-origin: 50% 100%; transform: translateY(var(--sink)); transition: transform .46s var(--spring); }
 .pill .nm { height: 32px; line-height: 32px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; }
+.pill.far { width: auto; flex: 0 1 auto; }
+.pill.far .nm { display: flex; align-items: center; gap: 5px; }
+.pill .away { padding: 0 4px; font-size: 11px; line-height: 15px; }
 .many .pill .hold { width: 54px; }
 .pill:not(:disabled):hover .ch, .pill:focus-visible .ch { transform: translateY(8%); }
 .pill:not(:disabled):hover .nm { color: var(--ink); }
@@ -612,6 +633,11 @@ details.err-box[open] summary::after { content: "⌃"; }
 .box:has(#approvalHint .own-line) { flex-wrap: wrap; }
 #approvalHint:has(.own-line) { order: 1; flex: 1 0 100%; min-width: 0; padding-block: 4px; }
 #approvalHint .own-line { white-space: normal; }
+/* The switch with its note leaves too little to type in, on a phone or beside the preview. */
+@container composer (max-width: 560px) {
+  .box:has(#approvalHint .with-aside) { flex-wrap: wrap; }
+  #approvalHint:has(.with-aside) { order: 1; flex: 1 0 100%; min-width: 0; padding-block: 2px; }
+}
 #approvalHint .approval-mode.changed, #deskNote { position: absolute; left: 14px; right: 14px; top: calc(100% + 3px); font-size: 13px; line-height: 1.45; }
 #deskNote { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .box:has(.changed) #deskNote { display: none; }
@@ -1205,7 +1231,8 @@ code.pvlink:hover { color: var(--ink); }
   #side { position: fixed; z-index: 30; inset: 0 auto 0 0; width: 268px; visibility: hidden; transform: translateX(-102%); transition: transform .28s var(--ease), visibility .28s; padding-top: max(16px, env(safe-area-inset-top)); }
   body.drawer #side { transform: none; visibility: visible; }
   body.drawer #scrim { display: block; position: fixed; inset: 0; background: var(--veil); z-index: 20; }
-  #menuBtn { display: grid; margin-left: -6px; }
+  #menuBtn { display: grid; position: relative; margin-left: -6px; }
+  #menuBtn.asks::after { content: ""; position: absolute; top: 9px; right: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--wall); }
   #top { padding: env(safe-area-inset-top) 8px 0 12px; }
   body.native #top { padding-left: 82px; }
   .icon { width: 44px; height: 44px; }
@@ -1230,7 +1257,7 @@ code.pvlink:hover { color: var(--ink); }
   .approval-actions { gap: 6px; }
   .approval-actions .btn { padding-inline: 11px; }
   .approval-actions .explain { margin-left: 2px; }
-  .stop-reply, #approvalQueue button, .review footer button { min-height: 44px; }
+  .stop-reply, .fold, #approvalQueue button, .review footer button { min-height: 44px; }
   #composer { padding-left: 12px; padding-right: 12px; }
   .bench { padding: 0 4px; }
   #switch { gap: 0; }
@@ -1239,6 +1266,8 @@ code.pvlink:hover { color: var(--ink); }
   .pill .hold { width: 52px; }
   .many .pill .hold { width: 40px; }
   .many .pill:not(.on) .nm { visibility: hidden; }
+  /* No room for it here. The line under the box names the computer of the one you pick. */
+  .pill .away { display: none; }
   .many .pill.on .nm { overflow: visible; }
   .how { padding: 0 4px; font-size: 13px; }
   .fresh #switch { gap: 0; }

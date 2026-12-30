@@ -6,6 +6,7 @@ import shutil
 import time
 import unittest
 import urllib.error
+import urllib.request
 
 from test_project_locations import ProjectService
 from test_remote_approvals import RemoteService
@@ -82,6 +83,31 @@ class Rules(unittest.TestCase):
             t.change(dict(action=op, version=t.t["version"], actor="a", text="fix"))
             self.assertEqual([j["text"] for j in t.t["pending"]],
                              ["second"] if op == "keep" else ["fix", "second"])
+
+    def test_a_failed_job_waits_for_the_person_and_keeps_the_rest(self):
+        for op in ("retry", "skip", "assign"):
+            t = setup(member("a", job="first"), member("b", job="second"))
+            t.complete(dict(t.t["pending"].pop(0), lost=["run", True]), "", "connection lost")
+            t.advance()
+            self.assertEqual((t.t["status"], [j["text"] for j in t.t["pending"]]), ("decision", ["second"]))
+            t.change(dict(action=op, version=t.t["version"], actor="b", text="first"))
+            self.assertEqual([(j["actor"], j["text"]) for j in t.t["pending"]],
+                             dict(retry=[("a", "first"), ("b", "second")], skip=[("b", "second")],
+                                  assign=[("b", "first"), ("b", "second")])[op])
+            self.assertNotIn("failed", t.t)
+            self.assertNotIn("lost", t.t["pending"][0])
+            self.assertEqual("不要重做" in t.prompt(t.t["pending"][0]), op == "retry")
+            with self.assertRaises(tr.Invalid):
+                t.change(dict(action="retry", version=t.t["version"]))
+
+    def test_a_failed_proposal_can_be_asked_for_again(self):
+        t = self.managers()
+        t.complete(t.t["pending"].pop(0), "", "connection lost")
+        reply(t, jobs=[dict(to="gemini", task="one")])
+        self.assertEqual(t.t["status"], "decision")
+        t.change(dict(action="retry", version=t.t["version"]))
+        reply(t, jobs=[dict(to="gemini", task="one")])
+        self.assertEqual([j["text"] for j in t.t["choices"][0]], ["one"])
 
     def managers(self, **options):
         return setup(member("claude", pm=True), member("codex", pm=True),
@@ -363,17 +389,141 @@ class MeetingService(ProjectService):
             time.sleep(.05)
         self.assertEqual(len(cards), 1, state)
         self.api(self.base+"runs/{run_id}/approvals/{approval_id}".format(**cards[0]), dict(decision="deny"))
-        self.assertEqual(self.until_idle()["status"], "error")
+        task = self.until_idle()
+        self.assertEqual(task["status"], "decision")
         msgs = self.snapshot()["messages"]
         self.assertEqual(len(msgs), 2)
         self.assertIn("未取得核准", msgs[-1]["error"])
+        self.assertEqual(self.api("activity")["events"][-1]["pid"], self.pid)  # It waits, so the person is told.
+        self.api(self.base+"team", dict(action="skip", id=task["id"], version=task["version"]))
+        self.assertEqual(self.until_idle()["status"], "done")
+        self.assertEqual(self.snapshot()["messages"][-1]["agent"], "codex")
+
+    def test_a_restart_keeps_the_team_and_repeats_nothing_by_itself(self):
+        self.request["team"] = dict(members=[
+            member("claude", job="SSH_APPROVAL_CHAIN", write=True, approval="interactive"),
+            member("codex", job="review")])
+        self.api(self.base+"team", self.request)
+        first = self.card()
+        self.stop_service()
+        self.start_service()
+        task = self.until_idle()
+        self.assertEqual((task["status"], [i["actor"] for i in task.get("failed", [])]), ("decision", ["claude"]))
+        self.assertFalse([m for m in self.snapshot()["messages"] if m["role"] == "agent" and not m.get("error")])
+        self.api("agents/refresh?pid=" + self.pid, {})
+        self.api(self.base+"team", dict(action="retry", id=task["id"], version=task["version"]))
+        again = self.card()
+        self.assertNotEqual(first["approval_id"], again["approval_id"])
+        self.api(self.base+"runs/{run_id}/approvals/{approval_id}".format(**again), dict(decision="allow_once"))
+        task = self.until_idle()
+        self.assertEqual(task["status"], "done", task["events"])
+        self.assertEqual([e["actor"] for e in task["events"] if e["kind"] == "work"], ["claude", "codex"])
+
+    def card(self):
+        for _ in range(200):
+            cards = [a for r in self.snapshot()["runs"] for a in r["approvals"] if a["status"] == "pending"]
+            if cards:
+                return cards[0]
+            time.sleep(.05)
+        self.fail("no approval card")
+
+    def act(self, action, **fields):
+        task = self.snapshot()["teams"]["tasks"][-1]
+        self.api(self.base+"team", dict(action=action, id=task["id"], version=task["version"], **fields))
+
+    def writers(self):
+        self.request["team"] = dict(members=[
+            member("claude", job="SSH_APPROVAL_CHAIN", write=True, approval="interactive"),
+            member("codex", job="review")])
+
+    def test_a_stopped_team_can_switch_whether_it_asks(self):
+        self.writers()
+        self.api(self.base+"team", self.request)
+        self.api(self.base+"runs/{run_id}/approvals/{approval_id}".format(**self.card()), dict(decision="deny"))
+        self.assertEqual(self.until_idle()["status"], "decision")
+        # The folder's own setting may change meanwhile. It neither blocks the team nor answers for it.
+        policy = self.api(self.base+"approval-policy")
+        self.api(self.base+"approval-policy", dict(mode="allow", confirmed=True, expected_revision=policy["revision"]))
+        task = self.snapshot()["teams"]["tasks"][-1]
+        for bad in (dict(mode="auto"), dict(mode="other", confirmed=True)):
+            self.rejected(dict(bad, action="ask", id=task["id"], version=task["version"]))
+        self.act("retry")
+        self.api(self.base+"runs/{run_id}/approvals/{approval_id}".format(**self.card()), dict(decision="deny"))
+        self.assertEqual(self.until_idle()["status"], "decision")
+        self.act("ask", mode="auto", confirmed=True)
+        self.assertEqual(self.until_idle()["status"], "decision")  # The switch alone starts nothing.
+        self.act("retry")
+        task = self.until_idle()
+        self.assertEqual(task["status"], "done", task["events"])
+        done = [m for m in self.snapshot()["messages"] if m["agent"] == "claude" and m.get("approvals")][-1]
+        self.assertEqual([(a["status"], a["decision_source"]) for a in done["approvals"]], [("allowed", "project_policy")])
+        # The next team starts by asking again.
+        self.api(self.base+"team", dict(self.request, expected_policy_revision=self.snapshot()["policy"]["revision"]))
+        self.assertEqual(self.card()["agent"], "claude")
+
+    def test_asking_again_reaches_the_member_that_is_working(self):
+        self.cli.write_text(self.cli.read_text().replace(
+            'emit({"type":"control_request", "request_id":"step"',
+            '[time.sleep(.05) for _ in iter(lambda: Path("hold").exists(), False)]\n            '
+            'emit({"type":"control_request", "request_id":"step"'))
+        self.writers()
+        self.rejected(dict(self.request, ask="auto"))  # Not asking always needs one more yes.
+        hold = self.project / "hold"
+        hold.touch()
+        self.api(self.base+"team", dict(self.request, ask="auto", confirmed=True))
+        self.act("ask", mode="manual")
+        hold.unlink()
+        self.api(self.base+"runs/{run_id}/approvals/{approval_id}".format(**self.card()), dict(decision="allow_once"))
+        task = self.until_idle()
+        self.assertEqual(task["status"], "done", task["events"])
+        self.api(self.base+"team", dict(self.request, ask="auto", confirmed=True))
+        self.assertEqual(self.until_idle()["status"], "done")
+        sources = [a["decision_source"] for m in self.snapshot()["messages"] for a in m.get("approvals", [])]
+        self.assertEqual(sources, ["manual", "project_policy"])
 
     def test_reject_unknown_identity_or_writer(self):
+        # Only the Mac that runs AgentRoom can turn asking off.
+        req = urllib.request.Request(self.url+"/api/"+self.base+"team", headers={
+            "X-AgentRoom-Token": self.token, "X-Forwarded-For": "192.0.2.1"},
+            data=json.dumps(dict(self.request, ask="auto", confirmed=True)).encode())
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(err.exception.code, 403)
         for key, value in (("key", "other"), ("write", True), ("pm", "yes")):
             test = json.loads(json.dumps(self.request))
             test["team"]["members"][0][key] = value
             self.rejected(test)
         self.assertFalse(self.snapshot()["messages"])
+
+    @BROWSER
+    def test_a_waiting_team_switches_beside_the_message_box(self):
+        self.writers()
+        self.api(self.base+"team", self.request)
+        self.api(self.base+"runs/{run_id}/approvals/{approval_id}".format(**self.card()), dict(decision="deny"))
+        self.assertEqual(self.until_idle()["status"], "decision")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport=dict(width=390, height=844), is_mobile=True)
+            page.goto(self.url + "/?lang=zh-TW")
+            loc = page.locator
+            ask = loc("#approvalHint .ask")
+            expect(ask).to_have_text("一律詢問", timeout=30000)
+            ask.click()
+            loc('#askMenu [data-ask="auto"]').click()
+            expect(loc("#policyRisk")).to_contain_text("只限這次團隊任務")
+            expect(loc("#policyWhere")).to_be_hidden()
+            loc("#policyConfirm [value=enable]").click()
+            expect(ask).to_have_text("自動")
+            expect(loc(".tcard .tclip")).to_contain_text("有一項沒做完")  # Why it waits stays in sight.
+            self.assertEqual(self.api(self.base+"approval-policy")["mode"], "manual")
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            for width in (320, 390):  # Three buttons, and the state is still readable.
+                page.set_viewport_size(dict(width=width, height=844))
+                self.assertTrue(loc("#teamBar > span").evaluate("e => e.scrollWidth <= e.clientWidth"))
+            loc("#teamBar [data-quick=retry]").click()
+            expect(loc(".tcard [data-status=done]")).to_be_visible(timeout=20000)
+            expect(loc(".approval")).to_have_count(0)
+            browser.close()
 
     @BROWSER
     def test_folder_shortcut_does_not_grant_team_edit_access(self):
@@ -404,12 +554,13 @@ class MeetingService(ProjectService):
             claude.locator("[name=write]").check()
             loc("[data-action=save]").click()
             expect(loc("#approvalHint")).to_contain_text("直接改原檔")
+            expect(loc("#approvalHint .ask")).to_have_text("一律詢問")  # Not the folder's "自動".
             expect(loc("#modeBtn")).to_have_text("分工合作")
             loc("#input").fill("ANALYSIS_TEST")
             loc("#sendBtn").click()
             card = loc(".approval")
             expect(card).to_be_visible(timeout=20000)
-            expect(loc("#approvalHint .ask")).to_have_count(0)
+            expect(loc("#approvalHint .ask")).to_have_text("一律詢問")
             self.assertEqual(self.api(self.base+"approval-policy")["mode"], "auto")
             card.locator('[data-decision="allow_once"]').click()
             expect(loc(".tcard [data-status=done]")).to_be_visible(timeout=20000)
@@ -540,6 +691,7 @@ class MeetingService(ProjectService):
             expect(loc("[name=rule]")).to_be_visible()
             loc(".tm-detail[data-id=claude] [name=work]").uncheck()
             expect(loc(".tmember[data-id=claude] [name=write]")).to_be_disabled()
+            loc("[name=term]").select_option("task")
             loc("[data-action=save]").click()
             loc("#input").fill("ANALYSIS_TEST")
             loc("#sendBtn").click()
@@ -585,6 +737,23 @@ class MeetingService(ProjectService):
         self.assertEqual(self.until_idle()["status"], "stopped")
         self.api(self.base+"reset", {})
         self.assertFalse(self.snapshot()["messages"])
+
+    def test_stop_works_from_an_outdated_screen_and_the_list_says_who_waits(self):
+        waiting = lambda: self.api("projects")["projects"][0]["waiting"]
+        self.assertIsNone(waiting())
+        self.writers()
+        self.api(self.base+"team", self.request)
+        card = self.card()
+        self.assertEqual(waiting(), "claude")
+        self.api(self.base+"runs/{run_id}/approvals/{approval_id}".format(**card), dict(decision="deny"))
+        task = self.until_idle()
+        self.assertEqual(task["status"], "decision")
+        self.assertEqual(waiting(), "claude")  # Nobody works, and the team still can't go on alone.
+        old = dict(id=task["id"], version=task["version"] - 1)
+        self.rejected(dict(old, action="retry"))
+        self.api(self.base+"team", dict(old, action="stop"))
+        self.assertEqual(self.until_idle()["status"], "stopped")
+        self.assertIsNone(waiting())
 
     def test_budget_pause_and_revoke(self):
         self.request.update(text="ANALYSIS_TEST " * 500)

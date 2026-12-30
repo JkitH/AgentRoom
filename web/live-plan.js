@@ -145,7 +145,7 @@ const LivePlan = (() => {
     const grid = candidates.map(c => {
       const problem = unavailable(c, affectedSteps);
       return `<button type="button" data-pick="${esc(c.key)}" aria-pressed="${c === chosen}" ${problem ? "disabled" : ""}>
-        <span class="plan-face">${portrait(c.id)}</span>${person(c)}${problem ? `<small>${problem}</small>` : ""}</button>`;
+        <span class="plan-face">${portrait(c.id)}</span>${person(c)}${awayOf(c.id)}${problem ? `<small>${problem}</small>` : ""}</button>`;
     }).join("");
     body.innerHTML = intro + (grid ? `<div class="plan-people">${grid}</div>` : "<p>沒有其他夥伴可以接手。</p>") +
       (!quota && more.length ? `<label class="plan-more"><input type="checkbox" ${remaining ? "checked" : ""}><span>連同這位夥伴的第 ${more.join("、")} 步一起換</span></label>` : "") +
@@ -198,7 +198,12 @@ const LivePlan = (() => {
     }
   }
   function wire() {
-    $("#taskLead").onclick = () => open("summary");
+    $("#taskLead").onclick = () => {
+      const r = LiveTask.lead();
+      if (r && awaitingApproval(r)) showApproval(r.run_id);
+      else open("summary");
+    };
+    $("#taskSummary").onclick = () => open("summary");
     $("#taskChange").onclick = () => open("reassign");
     $("#taskQuota").onclick = $("#draftQuota").onclick = $("#quotaOption").onclick = () => open("fallback");
     box.onclose = () => { if (!box.open) editing = null; };

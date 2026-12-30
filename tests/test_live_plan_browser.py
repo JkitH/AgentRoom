@@ -8,8 +8,7 @@ if sync_playwright:
     from playwright.sync_api import expect
 
 
-@BROWSER
-class LivePlanBrowser(ProjectService):
+class RoomBrowser(ProjectService):
     @classmethod
     def setUpClass(cls):
         driver = sync_playwright().start()
@@ -43,6 +42,9 @@ class LivePlanBrowser(ProjectService):
         self.assertEqual(response.value.status, 200, response.value.text())
         return response.value.request.post_data_json
 
+
+@BROWSER
+class LivePlanBrowser(RoomBrowser):
     def test_switch_with_empty_composer_and_update_only_matching_steps(self):
         (self.project / "d4-mode").write_text("stop")
         self.api(self.base + "send", {"text":"build", "steps":[

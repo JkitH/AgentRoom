@@ -2,8 +2,21 @@
 #journalBtn { flex: none; }
 #teamBar { display:flex; gap:12px; align-items:center; justify-content:space-between; font-size:13px; color:var(--ink-2); padding:4px 10px; }
 #teamBar span, .tclip { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+#teamBar span { flex:1; }
+#teamBar .tquick { background:var(--btn); color:var(--btn-ink); }
+#teamBar .tquick:hover { opacity:.88; }
 #teamBar button { flex:none; font-weight:650; padding:4px 10px; border-radius:9px; background:var(--paper); }
 #teamBar button:hover { background:var(--press); }
+#teamBar .tstop { display:inline-flex; align-items:center; gap:7px; background:var(--hover); color:var(--ink-2); }
+#teamBar .tstop::before { content:""; width:9px; height:9px; border-radius:2.5px; background:currentColor; }
+#teamBar .tstop:hover { background:var(--press); color:var(--ink); }
+#teamBar .tstop:disabled { cursor:default; opacity:.5; }
+@media (max-width:560px) {
+  #teamBar { gap:6px; }
+  #teamBar button { min-height:40px; }
+  #teamBar:has(.tquick) { flex-wrap:wrap; }
+  #teamBar:has(.tquick) > span { flex:1 0 100%; }
+}
 /* In a new chat the mode menu moves above the agents on phones and wide lineups.
    Keep the space reserved by .fresh .bench there, even for long PM names. */
 body:not(.fresh) #teamBar:not([hidden]) + .bench { margin-top:16px; }

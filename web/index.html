@@ -294,9 +294,10 @@
   </div>
   <footer class="cli-foot"><button class="sp-btn" id="cliCancel">取消</button><button class="sp-btn primary-soft" id="cliSave">儲存</button></footer>
 </dialog>
-<dialog id="policyConfirm" aria-labelledby="policyConfirmTitle" aria-describedby="policyRisk">
+<dialog id="policyConfirm" aria-labelledby="policyConfirmTitle" aria-describedby="policyWhere policyRisk">
   <h2 id="policyConfirmTitle">一般的事都不用問你？</h2>
   <p>資料夾：<strong class="no-i18n"></strong><br><code></code></p>
+  <p id="policyWhere" hidden></p>
   <p id="policyRisk">夥伴可能會直接改到或刪掉檔案，連這個資料夾外面的也有可能。之後加進來的夥伴也一樣。</p>
   <form method="dialog" class="sp-inline">
     <button class="sp-btn" value="cancel" autofocus>取消</button>

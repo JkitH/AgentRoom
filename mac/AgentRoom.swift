@@ -94,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     // activity (polled from the service every 2 s)
     var poller: Timer?
     var pollInFlight = false
+    var working: NSObjectProtocol?  // held while an agent works, so the Mac doesn't fall asleep halfway
     var token = ""
     var lastBoot = ""
     var lastSeq = 0
@@ -258,7 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 if code == 401 { self.token = ""; return }  // token file changed: read it again next time
                 guard code == 200, let data = data,
-                      let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+                      let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { self.stayAwake(false); return }
                 self.apply(j)
             }
         }.resume()
@@ -284,6 +285,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
         }
         updateStatusIcon()
+        stayAwake(projectsSnapshot.contains { $0["busy"] as? Bool ?? false })
+    }
+
+    /// Sleep cuts the connection to another computer and freezes agents on this one. The screen may still turn off,
+    /// and closing the lid still sleeps. With no work left, or only a question waiting, the Mac sleeps as usual.
+    func stayAwake(_ busy: Bool) {
+        if busy, working == nil {
+            working = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "AgentRoom: an agent is working")
+        } else if !busy, let held = working {
+            ProcessInfo.processInfo.endActivity(held)
+            working = nil
+        }
     }
 
     func userIsWatching(_ pid: String) -> Bool {
