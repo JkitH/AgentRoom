@@ -69,7 +69,9 @@ class ResetTimes(unittest.TestCase):
         acc.text, acc.completed = "It said: " + CLAUDE, True
         self.assertIsNone(quota.resets_at("claude", acc, self.NOW))
         acc.text = CLAUDE
-        self.assertEqual(quota.resets_at("claude", acc, self.NOW), at(2026, 12, 30, 23, zone="Asia/Taipei"))
+        self.assertIsNone(quota.resets_at("claude", acc, self.NOW))
+        acc.resets_at = self.NOW + 60
+        self.assertIsNone(quota.resets_at("claude", acc, self.NOW))
 
     def test_what_the_services_report_by_themselves(self):
         later = int(self.NOW) + 3600
@@ -81,8 +83,10 @@ class ResetTimes(unittest.TestCase):
         for unknown in (None, {}, {"primary": spare, "secondary": None}, {"primary": {"usedPercent": 100}}):
             self.assertIsNone(quota.codex_reset(unknown))
         # A date no subscription can mean is not a date to wait for.
-        for wrong in (self.NOW - 3600, self.NOW + 90 * 86400):
-            acc = accumulator()
+        acc = accumulator()
+        acc.error = "failed"
+        acc.provider_failure("codex", acc.error, {"codexErrorInfo": "usageLimitExceeded"})
+        for wrong in (self.NOW - 3600, self.NOW - 120, self.NOW, self.NOW + 90 * 86400):
             acc.resets_at = wrong
             self.assertIsNone(quota.resets_at("codex", acc, self.NOW))
 

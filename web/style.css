@@ -680,7 +680,8 @@ details.err-box[open] summary::after { content: "⌃"; }
 #approvalHint strong { font-weight: 400; }
 .ask { display: inline-flex; align-items: center; gap: 4px; height: 30px; margin: 0 -5px; padding: 0 5px; border-radius: 9px; color: inherit; white-space: nowrap; }
 .ask:hover, .ask[aria-expanded=true] { background: var(--hover); color: var(--ink); }
-#approvalHint .ask svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#askMenu { z-index: 69; }
+:is(#approvalHint, .approval-mode) .ask svg { width: 11px; height: 11px; margin: 0; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .approval-mode[data-mode]:is(.auto, .allow) { color: var(--danger); }
 /* a name or a note needs a line of its own */
 .box:has(#approvalHint .own-line) { flex-wrap: wrap; }
@@ -1196,6 +1197,7 @@ code.pvlink:hover { color: var(--ink); }
 .sl-add { font-size: 13px; color: var(--c); padding: 4px 10px 10px; }
 #sp-policy .sp-card { display: grid; gap: 12px; margin-top: 16px; min-width: 0; }
 #policyProject { width: 100%; max-width: none; min-width: 0; }
+.policy-place { overflow-wrap: anywhere; }
 .policy-options { display: grid; gap: 8px; }
 .policy-option { display: flex; align-items: flex-start; gap: 10px; padding: 13px 14px; border: 1px solid var(--line); background: var(--paper); border-radius: 12px; cursor: pointer; }
 .policy-option:has(:checked) { border-color: var(--ink-2); background: var(--hover); }

@@ -39,8 +39,8 @@ class RoomBrowser(ProjectService):
         expect(self.page.locator("#pname")).to_have_text("demo", timeout=20000)
 
     def click(self, selector, endpoint="live"):
-        with self.page.expect_response(self.url + "/api/" + self.base + endpoint) as response:
-            self.page.locator(selector).click()
+        with self.page.expect_response(self.url + "/api/" + self.base + endpoint, timeout=20_000) as response:
+            self.page.locator(selector).click(timeout=20_000)
         self.assertEqual(response.value.status, 200, response.value.text())
         return response.value.request.post_data_json
 

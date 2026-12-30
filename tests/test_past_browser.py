@@ -1,4 +1,6 @@
 """Looking for an old conversation, carrying on with it, and writing down what to remember."""
+from urllib.parse import quote
+
 from test_assign import BROWSER, sync_playwright
 from test_live_plan_browser import RoomBrowser as Browser
 
@@ -28,9 +30,15 @@ class PastBrowser(Browser):
         expect(self.page.locator("#pastFind")).to_be_focused()
         expect(box.locator("li")).to_have_count(1)
         expect(box.locator("li")).to_contain_text("Codex")
-        self.page.locator("#pastFind").fill("付款")
+
+        def search(text):
+            with self.page.expect_response(self.url + "/api/" + self.base + "past?q=" + quote(text), timeout=20_000) as response:
+                self.page.locator("#pastFind").fill(text)
+            self.assertEqual(response.value.status, 200)
+
+        search("付款")
         expect(box.locator(".none")).to_have_text("找不到，換個字試試。")
-        self.page.locator("#pastFind").fill("標題")
+        search("標題")
         expect(box.locator("li mark")).to_have_text("標題")
         box.locator("li button").click()
         expect(box.locator(".bubble")).to_have_text("首頁的標題改大一點")

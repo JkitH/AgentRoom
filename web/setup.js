@@ -136,9 +136,9 @@ const Setup = (function setup() {
     if (leaving) return `<p>${esc(aname(who))} 收到了，馬上帶你過去。</p>`;
     if (!who) return `<p>還沒有夥伴準備好。登入其中一位就能開始。</p><div class="row">${button("login", "回去登入")}${button("enter", "先進去看看", "bare")}</div>`;
     const approval = AG[who]?.approval;
-    const auto = ["interactive", "ssh_interactive"].includes(approval?.mode) && askNow(approval.target) !== "manual";
+    const mode = policyFor(null, approval), auto = mode === "allow" || mode === "auto";
     const ssh = ["ssh_interactive", "ssh_unavailable"].includes(approval?.mode);
-    const asks = auto ? `<span>${chatPolicy.mode === "allow" ? "除了危險的事，都不會先問你，會直接做。" : "一般的事不會先問你，會直接做。"}</span>` : "";
+    const asks = auto ? `<span>${mode === "allow" ? "辨識出高風險時才會問你，其他請求會直接同意。" : "一般的事不會先問你，會直接做。"}</span>` : "";
     const notice = ssh ? [onPlace(approval.target), approval.mode === "ssh_unavailable" ? "<span>現在連不上</span>" : asks].filter(Boolean).join(" · ")
       : auto ? asks : esc(aname(who)) + " 會直接執行指令，不會先問你。";
     return `<form class="first"><input aria-label="第一句話" placeholder="跟 ${esc(aname(who))} 說…" maxlength="300" autocomplete="off"><button class="go" aria-label="送出並開始" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>` +
@@ -220,8 +220,8 @@ const Setup = (function setup() {
       renderComposer();
       // The guide can be replayed in an existing project. Keep the first
       // message in the composer if the policy changed while it was open.
-      if (revision !== chatPolicy?.revision) return toast(policyChanged);
       if (mode !== AG[who]?.approval?.mode || remote_revision !== AG[who]?.approval?.remote_revision) return toast(modeChanged);
+      if (revision !== chatPolicy?.revision) return toast(policyChanged);
       send();
     };
   }

@@ -40,6 +40,18 @@ class CheckedTests(unittest.TestCase):
             with self.subTest(line):
                 self.assertFalse(tested(line))
 
+    def test_no_tests_and_checks_are_not_passes(self):
+        for cmd, output in (("python3 -m unittest discover", "Ran 0 tests in 0.000s\nOK"),
+                            ("go test ./...", "? demo [no test files]"),
+                            ("go test -run Missing ./...", "ok demo 0.002s [no tests to run]"),
+                            ("mocha", "0 passing (1ms)"),
+                            ("npm test", "No tests found, exiting with code 0"),
+                            ("npm run check", "> tsc --noEmit"), ("make check", "lint ok"),
+                            ("pytest && rm old.py", "2 passed in 0.2s")):
+            with self.subTest(cmd):
+                self.assertIsNone(self.state("a.py", (cmd, 0, output)))
+        self.assertEqual(self.state("go.mod", ("go test ./...", 0, "? lib [no test files]\nok example/app 0.1s")), "passed")
+
     def test_the_last_change_decides(self):
         good, bad = ("npm test", 0, "Tests  12 passed (12)"), ("npm test", 1, "Tests  1 failed | 11 passed (12)")
         self.assertEqual(self.run_of("a.js", good).verdict(), {"state": "passed", "changed": True, "count": 12})

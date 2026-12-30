@@ -1,6 +1,6 @@
 # CoMons
 
-**[Download for Mac (.dmg)](https://github.com/JkitH/AgentRoom/releases/latest/download/CoMons-universal.dmg)** · macOS 13+ · Apple Silicon & Intel · [Release notes](https://github.com/JkitH/AgentRoom/releases/latest) · [SHA-256](https://github.com/JkitH/AgentRoom/releases/latest/download/CoMons-universal.dmg.sha256)
+**[Download for Mac](https://github.com/JkitH/AgentRoom/releases/latest)** · macOS 13+ · Apple Silicon & Intel · The release page includes the DMG and its SHA-256 checksum.
 
 **English** · [繁體中文](README.zh-TW.md) · [Quick start](#start-on-one-mac) · [SSH setup](#work-on-a-mac-mini-over-ssh) · [Roadmap](ROADMAP.md)
 
@@ -14,7 +14,7 @@ Projects can live on this Mac or on another Mac over SSH. You can start with one
 
 The DMG includes Python and Git. You can use **Separate copies** on this Mac without installing Git, Python or Xcode Command Line Tools. This build uses an ad hoc signature and has not been notarized by Apple.
 
-1. Open [CoMons-universal.dmg](https://github.com/JkitH/AgentRoom/releases/latest/download/CoMons-universal.dmg), drag CoMons to **Applications** and eject the disk image.
+1. Download the `.dmg` under **Assets** on the [latest release page](https://github.com/JkitH/AgentRoom/releases/latest). Open it, drag the app to **Applications**, then eject the disk image. Older releases use the name AgentRoom.
 2. Install the agent CLIs on the Mac that holds the project. Start with one for a chat or two for **Separate copies**. Open CoMons from Applications.
 3. CoMons checks your agents automatically. When one is ready, choose a local or remote folder to open the chat. Expand the agent list for installation and sign-in options. If you skip setup, use **Add folder → This Mac** in the sidebar. Use **Settings → Replay setup** to try a guided first message.
 4. Select an agent above the message box and ask “Run `pwd` and show me the result.” Check that the reply names the folder you selected.
@@ -67,7 +67,7 @@ While a built-in agent works, type to add instructions. Open **⋯** beside the 
 
 - **Switch agent** works even with an empty message box. Switch just this step or include the same agent’s later steps. To change a future step without interrupting the current one, click the step counter and choose **Reassign**.
 - Send instructions to the current agent for **This step only** or **This and later steps**. For a separate job, choose **New step**, pick an agent and permissions, then choose **Insert next** or **Add to end**.
-- **On quota limit** defaults to **Resume when it resets**. The task bar shows the time, and the same agent carries on by itself. Click **Wait for me** to stop that. If the reset time is unknown, the task waits for you. To hand over instead, before sending, open **+ → On quota limit**. During a task use **⋯ → On quota limit**. Choose a backup under **Switch automatically** for this task only. Only an explicit quota error from a local CLI triggers a switch. The backup takes over that agent’s unfinished steps with their original permissions. If it can’t take over, the task waits for you.
+- **On quota limit** defaults to **Resume when it resets**. The same agent can resume a step automatically once, when the CLI confirms that the quota ran out and gives a future reset time. If permissions change while it waits, review them before continuing. Click **Wait for me** to stop that. If the reset time is unknown, the task waits for you. To hand over instead, before sending, open **+ → On quota limit**. During a task use **⋯ → On quota limit**. Choose a backup under **Switch automatically** for this task only. Only an explicit quota error from a local CLI triggers a switch. The backup takes over that agent’s unfinished steps with their original permissions. If it can’t take over, the task waits for you.
 - If the app closes or crashes mid-task, your steps and progress are still there when you reopen it. Nothing starts until you click **Resume**.
 - When an agent waits for your decision, your Mac notifies you, then reminds you after 15 minutes and again after 4 hours.
 - If the same command or edit keeps failing in the same way, the chat says so and your Mac notifies you. Nothing stops by itself. Click **Switch agent**, or stop it.
@@ -108,11 +108,13 @@ The DMG uses its own Git for local reviews. For source installations or SSH proj
 
 Each folder starts with **Always ask**. The current setting is shown beside the send button. In a single-agent chat, a card appears when the CLI asks for permission. Its own rules may already allow an operation. Review the command or proposed changes, then choose **Allow once** or **Deny**. Where offered, **Allow this run** expires when that run ends. Handoffs and reviews start with fresh permissions.
 
-For a trusted folder, click **Always ask** beside the send button, or open **Settings → Chat & permissions → Ask you first?**, then choose **Auto** or **Always allow** and confirm. It applies from the next message, and the chat records what was done. **Dangerous actions always ask first, whatever the setting.** Examples are deleting a whole folder, emptying a database, overwriting the online version or sending out a password. The card says what could go wrong. With **Auto**, less common actions such as extra permissions and Claude MCP tools still ask. **Always allow** lets every other request go ahead. Whenever work has stopped, you can switch inside the same conversation, and what follows uses the new setting. Both still ask before agents make separate copies.
+Click **Always ask** beside the send button or on a companion’s card, or open **Settings → Chat & permissions → Ask you first?** Choose **Auto** or **Always allow** and check the computer and path before confirming. The setting applies to companions that support permission cards in that folder on that computer. Folders on a paired computer also start with **Always ask**. If only Hermes runs over SSH for a local folder, change its remote row independently of the local companions.
 
-You can also switch for a folder on another computer, or when Hermes works on one. The confirmation names that computer, and pairing with a different one goes back to **Always ask**. **Divide work** has its own setting: every task starts with **Always ask**, and a change only affects that task. These settings can only be changed on the Mac that runs CoMons.
+The change applies from the next message. The chat records each approval. **Auto** still asks about extra permissions and Claude MCP tools. **Always allow** approves individual requests automatically. Both ask about recognized high-risk actions, including recursive deletion of project folders such as `src` and `tests`. Common generated folders (`build`, `dist`, `node_modules`) are exempt from that check. Both ask before agents make separate copies.
 
-**Commands can modify or delete files outside the project.** CoMons only sees what an agent asks permission for. Anything the CLI already allows by itself runs without a card, so this check is a seat belt, not a wall. The setting survives restarts. Switch back to **Always ask** at any time. Stop the current run if necessary. A decision already delivered cannot be recalled.
+SSH approval is tied to the host, account, pairing and working directory. Changing any of these restores **Always ask** for the new destination. Each **Divide work** task has its own setting and starts with **Always ask**. Only the Mac running CoMons can change these settings.
+
+**Commands can modify or delete files outside the project.** CoMons checks only requests the CLI sends for approval. Some risks may go undetected. Switch back to **Always ask** at any time. Stop the current run if necessary. A decision already delivered cannot be recalled.
 
 <details>
 <summary>Agent settings and which local operations qualify for auto-approval</summary>

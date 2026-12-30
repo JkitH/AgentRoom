@@ -15,6 +15,8 @@ SHELLS = {"Bash", "terminal", "run_command", "run_shell_command", "command"}
 LOOKS = re.compile(r"(?:read|view|open|glob|grep|ls|list|search|find|notebookread|web|todo|task(?:get|list|output|create|update|stop)|bashoutput|killshell"
                    r"|exitplan|enterplan|askuser|think|skill|toolsearch|session|memory|vision)", re.I)
 CODE = re.compile(r"\.(?:py|jsx?|tsx?|mjs|cjs|vue|svelte|go|rs|swift|m|mm|java|kts?|rb|php|c|h|cc|cpp|hpp|cs|dart|exs?|scala|lua|sql|sh)$", re.I)
+EMPTY = re.compile(r"\b(?:ran|running|collected|executed) 0 (?:tests?|items?)\b|\bno tests? (?:files?|found|collected|to run)\b"
+                   r"|^\s*(?:tests?(?: run)?:?\s+0(?: total)?|# tests 0)\s*$|\b0 (?:passed|passing|examples?)\b", re.I | re.M)
 QUIET = {"--help", "-h", "--version", "--collect-only", "--co", "--list", "--list-tests", "--listTests", "--showConfig", "--dry-run", "--no-run"}
 FAILED = re.compile(r"\b[1-9]\d* (?:failed|failing|failures?|errors?)\b|^FAILED\b|^not ok \d|^--- FAIL|^\s*FAIL\b|(?:failures|errors)=[1-9]|test result: FAILED", re.M)
 # Everything a runner says when it is happy, with no room for a failure beside it.
@@ -22,7 +24,7 @@ PASSED = (re.compile(r"^\s*Tests?:?\s+(\d+) passed(?:,? \d+ total|\s*\(\d+\))?\s
           re.compile(r"^# pass (\d+)$", re.M), re.compile(r"^(\d+) examples?, 0 failures", re.M), re.compile(r"^\s*(\d+) passed(?: \([\d.]+m?s\))?\s*$", re.M),
           re.compile(r"^OK \((\d+) tests?", re.M))
 # Shell work that may leave other files behind than the ones that were tested.
-CHANGERS = {"python", "python3", "node", "ruby", "perl", "php", "osascript", "tee", "mv", "cp", "patch", "prettier", "black", "gofmt", "rustfmt", "swiftformat",
+CHANGERS = {"rm", "rmdir", "unlink", "trash", "python", "python3", "node", "ruby", "perl", "php", "osascript", "tee", "mv", "cp", "patch", "prettier", "black", "gofmt", "rustfmt", "swiftformat",
             "rsync", "unzip", "tar", "eval", "source", "."}
 # A script of its own, or anything named like a test, may well have been how it checked its work.
 MAYBE = re.compile(r"test|spec\b|check|verif|e2e|jest|mocha|驗證|測試|测试", re.I)
@@ -44,7 +46,7 @@ def is_test(words):
     if head in ("npm", "pnpm", "yarn", "bun"):
         if first in ("exec", "dlx", "x"):
             return is_test(names[1:])
-        return first in ("test", "t") or first.startswith("test:") or (first == "run" and re.match(r"(?:test|check)(?:$|:)", second) is not None)
+        return first in ("test", "t") or first.startswith("test:") or (first == "run" and re.match(r"test(?:$|:)", second) is not None)
     if head in ("npx", "bunx"):
         return is_test(names)
     if head in ("jest", "vitest", "mocha", "ava", "tap", "pytest", "py.test", "tox", "nox", "rspec", "phpunit", "pest", "bats", "ctest"):
@@ -60,7 +62,7 @@ def is_test(words):
     if head in ("go", "swift", "cargo", "deno", "flutter", "dart", "mix", "rails", "rake", "dotnet", "composer", "lein", "sbt", "bazel"):
         return first in ("test", "nextest") or first.startswith("test:")
     if head in ("make", "just", "task", "gradle", "gradlew", "mvn", "mvnw"):
-        return any(n in ("test", "tests", "check", "verify") for n in names)
+        return any(n in ("test", "tests") for n in names)
     if head == "xcodebuild":
         return "test" in names or "test-without-building" in names
     if head in ("bundle", "poetry", "uv", "pipenv", "hatch", "rye") and first in ("exec", "run"):
@@ -192,6 +194,10 @@ class Checked:
         if FAILED.search(output) if code != 0 or not plain else False:
             self.state, self.count = "failed", None
         elif code == 0 and (plain or (count and len(tests) == 1)):
+            if not count and EMPTY.search(output):
+                # Go lists packages without tests alongside packages that did run them.
+                if base(rows[at][0]) != "go" or not re.search(r"^ok\s+\S+\s+(?:[\d.]+s|\(cached\))\s*$", output, re.M):
+                    return self.elsewhere()
             self.state, self.count = "passed", count
         elif type(code) is int and code and plain and lead and len(row) == last + 1:
             self.state, self.count = "failed", None

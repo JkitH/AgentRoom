@@ -29,15 +29,22 @@ class DangerTests(unittest.TestCase):
                     'rm -rf "$BUILD/"*', "rm -rf $BUILD/", "r''m -rf /", "\\rm -rf /", "/bin/rm -rf /", "eval 'rm -rf ~'",
                     "bash <<'EOF'\nrm -rf ~\nEOF", "echo $(rm -rf ~)", "env A=1 rm -rf ~", "rm -rf node_modules /", "{ rm -rf ~; }")
 
+    def test_recursive_project_deletion(self):
+        self.expect("wipe", "rm -rf src", "rm -R ./tests", "rm --recursive -- docs", "cd web && rm -rf *",
+                    "rm -rf src/*", "find src -delete", "rm -rf dist src", "trash assets")
+        self.expect("unclear", 'rm -rf "$OUT"')
+        self.expect("wipe", 'rm -rf "${OUT:?}/"*')
+        self.assertEqual(danger.reasons("bash", {"command": "rm -rf src"}, "/tmp/project"), ["wipe"])
+
     def test_deleting_elsewhere(self):
         self.expect("outside", "rm -rf ~/Documents/old", "rm ~/notes.txt", "rm -rf ../other", "rm -rf /usr/local/lib/x",
                     "find ~/Downloads -name '*.zip' -delete", "ssh box 'rm -rf /srv/app'")
 
     def test_ordinary_tidying_is_quiet(self):
         for line in ("rm -rf node_modules", "rm -rf ./dist build/", "rm -f *.log", "rm -rf dist/*", "rm -rf /tmp/work", "rm -rf /private/tmp/a/*",
-                     'TMP=$(mktemp -d); cp a "$TMP"; rm -rf "$TMP"', 'T=$(mktemp -d) && rm -rf "$T"/*', "rm -rf \"$OUT\"", 'rm -rf "${OUT:?}/"*',
+                     'TMP=$(mktemp -d); cp a "$TMP"; rm -rf "$TMP"', 'T=$(mktemp -d) && rm -rf "$T"/*',
                      "find . -name '*.pyc' -delete", "find . -name node_modules -prune -exec rm -rf {} +", f"rm -rf {FOLDER}/dist",
-                     "cd web && rm -rf dist", "cd web && rm -rf *", "npm test", "npm run build && npm test", "git status", "git push", "git push origin main",
+                     "cd web && rm -rf dist", "npm test", "npm run build && npm test", "git status", "git push", "git push origin main",
                      "git push -u origin work", "git checkout main", "git checkout -b work", "git restore --staged .", "git clean -n", "git stash",
                      "git reset HEAD~1", "git diff > /tmp/x.patch", "git commit -m 'rm -rf / was a mistake'", "echo 'rm -rf ~'", "grep -rn 'rm -rf /' .",
                      "# rm -rf ~\nls", "cat > notes.md <<'EOF'\nrm -rf ~\nsudo reboot\nEOF\nls", "curl https://example.com -o page.html",
@@ -99,7 +106,7 @@ class DangerTests(unittest.TestCase):
     def test_order_other_shapes_and_mistakes(self):
         self.assertEqual(ask("sudo rm -rf / && reboot"), ["wipe", "admin", "power"])
         self.assertEqual(danger.reasons("bash", {"command": ["/bin/zsh", "-lc", "rm -rf ~"]}, FOLDER), ["wipe"])
-        self.assertEqual(danger.reasons("hermes", {"command": "rm -rf .", "cwd": FOLDER + "/web"}, FOLDER), [])
+        self.assertEqual(danger.reasons("hermes", {"command": "rm -rf .", "cwd": FOLDER + "/web"}, FOLDER), ["wipe"])
         self.assertEqual(danger.reasons("hermes", {"command": "rm -rf .", "cwd": "/Users/me"}, FOLDER), ["wipe"])
         for shape in (None, [], {}, {"command": None}, {"command": 3}, {"changes": None}):
             self.assertEqual(danger.reasons("bash", shape, FOLDER), [])
@@ -122,6 +129,12 @@ class AlwaysAskTests(unittest.TestCase):
             box = self.box(mode)
             _, done = box.request("Bash", "bash", {"command": "npm test"}, "")
             self.assertEqual(done.result(timeout=0), "allow_once")
+            for command in ("rm -rf src", "rm -rf ./tests"):
+                aid, pending = box.request("Bash", "bash", {"command": command}, "")
+                self.assertFalse(pending.done())
+                self.assertEqual(box.records[aid]["supported_decisions"], ("deny", "allow_once"))
+                box.decide(aid, "deny")
+                box.delivered(aid)
             aid, future = box.request("Bash", "bash", {"command": "rm -rf ~"}, "")
             self.assertFalse(future.done())
             record = box.snapshot()[-1]

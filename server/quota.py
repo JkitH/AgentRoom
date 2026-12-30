@@ -162,10 +162,7 @@ def stated_reset(error, now):
 
 def resets_at(agent, acc, now):
     """Seconds since 1970 when this agent can work again, or None when its provider did not say."""
-    at = getattr(acc, "resets_at", None)
-    if at is None:
-        said = acc.final if acc.final is not None else acc.text
-        at = _written(said, now) if _notice(agent, said) else None
-    if at is None or not now - _JUST.total_seconds() <= at <= now + _FAR.total_seconds():
+    at = acc.resets_at if exhausted(agent, acc) else None
+    if at is None or not now < at <= now + _FAR.total_seconds():
         return None
     return at

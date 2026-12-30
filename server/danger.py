@@ -264,7 +264,7 @@ class Place:
     def inside(self, path, folder):
         return bool(folder) and (path == folder or path.startswith(folder.rstrip("/") + "/"))
 
-    def removing(self, word):
+    def removing(self, word, *, recursive=False):
         """What deleting this would mean: "wipe", "outside" or nothing worth a question."""
         if re.fullmatch(UNKNOWN + r"/*(?:\.?\*)?", word) and word != UNKNOWN:
             return "wipe"  # "$FOLDER/"* is the whole disk when FOLDER turns out to be empty
@@ -272,13 +272,18 @@ class Place:
         whole = re.sub(r"(?:^|/)(?:\.?\*|\.\[!?\.\]\*|\{[*.,]+\})$", "", word) if "*" in word else word
         path = self.path(whole or ("/" if word.startswith("/") else "."))
         if path is None:
-            return None
+            return "unclear" if recursive else None
         fixed = path.split("*")[0].split("?")[0]
         if self.inside(self.root, path) or path == self.home or re.fullmatch(r"/(?:Users|home)/[^/]+|/[^/]+", path):
             return None if path in TEMPORARY else "wipe"
         if self.root and path == self.root + "/.git":
             return "wipe"
-        if self.inside(fixed, self.root) or any(self.inside(fixed, folder) for folder in TEMPORARY):
+        if self.inside(fixed, self.root):
+            # Only ordinary cleanup of generated directories is exempt inside a project.
+            if recursive and base(path) not in ("node_modules", "dist", "build"):
+                return "wipe"
+            return None
+        if any(self.inside(fixed, folder) for folder in TEMPORARY):
             return None
         return "outside"
 
@@ -417,7 +422,8 @@ def check(command, words, place, upstream, depth):
         place.cwd = place.path(names[0] if names else "~") or ""
     elif head in ("rm", "rmdir", "unlink", "trash"):
         if head != "rmdir":
-            found += filter(None, map(place.removing, names))
+            recursive = head == "trash" or flagged(words, "rR", "--recursive")
+            found += filter(None, (place.removing(name, recursive=recursive) for name in names))
     elif head == "find":
         kept = {"-type", "-mindepth", "-maxdepth", "-depth", "-delete", "-exec", "-execdir", "-print", "-not", "-o", "-a", "-H", "-L", "-P", "-xdev"}
         first = next((i for i, w in enumerate(words[1:], 1) if w[:1] in "-(!"), len(words))
@@ -425,7 +431,7 @@ def check(command, words, place, upstream, depth):
         if kills:
             # Picking files out by name or age is ordinary tidying, unless it is somewhere else.
             picked = any(w.startswith("-") and w not in kept and len(w) > 2 for w in words[first:] if w not in ("-rf", "-fr"))
-            verdicts = [place.removing(w) for w in words[1:first] or ["."]]
+            verdicts = [place.removing(w, recursive=not picked) for w in words[1:first] or ["."]]
             found += [v for v in verdicts if v and not (picked and v == "wipe" and place.path(words[1] if first > 1 else ".") == place.root)]
     elif head == "git":
         found += filter(None, [git(words)])

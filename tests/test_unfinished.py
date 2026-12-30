@@ -180,6 +180,28 @@ class QuotaBack(Unfinished):
         self.assertIn("use metric units", self.prompts()[1])
         self.assertIn("partial work before interruption", self.prompts()[1])
 
+    def test_a_successful_reply_with_a_reset_time_never_schedules_work(self):
+        (self.project / "d4-when").write_text((datetime.now() + timedelta(hours=2)).strftime("%I:%M %p"))
+        self.start(mode="quota-notice")
+        room = self.finish()
+        self.assertEqual(room["messages"][-1]["quota"], "unconfirmed")
+        self.assertIsNone(room["paused"]["live"]["resume_at"])
+
+    def test_another_quota_error_with_progress_waits_after_one_auto_resume(self):
+        self.run_out()
+        self.reopen(change=lambda s: s["plan"].update(resume_at=int(time.time() * 1000) + 3000))
+        room = self.until(lambda r: r["paused"] and any(m.get("action") == "auto_resume" for m in r["messages"]))
+        self.assertEqual(len(self.prompts()), 2)
+        self.assertIsNone(room["paused"]["live"]["resume_at"])
+
+    def test_a_changed_policy_does_not_authorize_a_sleeping_task(self):
+        self.run_out()
+        self.api(self.base + "approval-policy", dict(mode="allow", confirmed=True, expected_revision=self.policy))
+        self.reopen(change=lambda s: s["plan"].update(resume_at=int(time.time() * 1000) + 3000))
+        room = self.until(lambda r: r["paused"] and not r["paused"]["live"]["resume_at"])
+        self.assertEqual(len(self.prompts()), 1)
+        self.assertIn("要不要先問你", room["paused"]["live"]["reason"])
+
     def test_the_person_can_ask_it_to_wait(self):
         paused, _ = self.run_out()
         self.edit(paused, "wait")
