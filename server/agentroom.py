@@ -34,6 +34,7 @@ import uuid
 from concurrent.futures import CancelledError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -54,8 +55,10 @@ import hermes_instances
 import hermes_worktree
 import handoff
 import live_plan
+import next_prompt
 import quota
 import team_room
+import reminders
 import team_files
 import pairing
 import project_folders as folders
@@ -88,6 +91,7 @@ DEFAULT_CONFIG = {
     "handoff_limit": 3,
     "context_chars": 24000,       # how much earlier conversation a joining agent gets
     "per_message_chars": 6000,    # cap for any single earlier message in that hand-over
+    "suggest_next": True,         # grey text in an empty message box: what the person may say next
     "extra_hosts": [],            # e.g. a Tailscale name, for the iPhone app later
     "debug_raw": False,
     # what the app calls the two machines (shown everywhere in the page; renamable in the app)
@@ -249,6 +253,7 @@ def settings_payload(can_edit_cli: bool) -> dict:
             "context_chars": int(cfg.get("context_chars", 24000)),
             "per_message_chars": int(cfg.get("per_message_chars", 6000)),
             "debug_raw": bool(cfg.get("debug_raw", False)),
+            "suggest_next": cfg.get("suggest_next") is not False,
             "path_map": [list(pair) for pair in (cfg.get("path_map") or [])
                          if isinstance(pair, (list, tuple)) and len(pair) == 2],
             "extra_hosts": [str(h) for h in (cfg.get("extra_hosts") or []) if isinstance(h, str) and h.strip()],
@@ -345,6 +350,10 @@ def save_settings(b: dict, project, *, can_edit_cli: bool) -> dict:
                 if not isinstance(gen["debug_raw"], bool):
                     raise ValueError("除錯開關必須是布林值")
                 user["debug_raw"] = gen["debug_raw"]
+            if "suggest_next" in gen:
+                if not isinstance(gen["suggest_next"], bool):
+                    raise ValueError("「猜下一句」只能開或關")
+                user["suggest_next"] = gen["suggest_next"]
             if "path_map" in gen:
                 pm = gen["path_map"]
                 if not isinstance(pm, list):
@@ -1731,7 +1740,7 @@ def render_history(msgs: list, budget: int, per_msg: int, root: str = "") -> str
     for m in reversed(msgs):
         # The plan supplies scoped requirements and inserted jobs explicitly.
         # Preserve the original message offsets used by the session cursor.
-        if m.get("scope") == "step" or m.get("action") in ("insert", "stash", "reassign", "auto_takeover"):
+        if m.get("scope") == "step" or m.get("action") in ("insert", "stash", "reassign", "auto_takeover", "auto_resume"):
             continue
         text = m.get("text") or ""
         if m.get("error"):
@@ -1749,6 +1758,9 @@ def render_history(msgs: list, budget: int, per_msg: int, root: str = "") -> str
     return "\n\n".join(reversed(blocks))
 
 
+CARRY_ON = "接續剛才中斷的任務。先確認現有檔案與已完成的操作，避免重做。"
+
+
 def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str, cfg: dict, fresh: bool,
                  folder_note: str | None = None, automatic: bool = False, instance_key="", instance_name="",
                  analysis=False, worktree=False, direct=False, english_replies=False) -> str:
@@ -1759,6 +1771,17 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
     # The last message is the current request, or the previous agent's output which
     # is supplied explicitly in the work order/review prompt.
     prior = msgs[:-1]
+    mine = next((m for m in reversed(prior) if m.get("role") == "agent" and
+                 ("hermes:" + m["instance"] if m.get("instance") else m.get("agent")) == (instance_key or agent)), {})
+    if mine.get("closed") and not user_text.startswith(CARRY_ON):
+        user_text = "（你上一次的工作因為程式關閉而中斷，還沒做完。動手前先確認檔案現況。）\n\n" + user_text
+    missed = st.get("unread", {}).get(instance_key or agent) or []
+    missed = [m for m in prior if m.get("id") in missed]
+    if missed and not analysis:
+        user_text = ("（你上次還沒讀到這些補充就停下來了，這次一起處理。）\n"
+                     + "\n".join("- " + (m.get("text") or "請看附件。")
+                                 + ("\n" + att.history_note(m["files"], project["path"]) if m.get("files") else "")
+                                 for m in missed) + "\n\n" + user_text)
     # The interface can change mid-session. Keep the current preference after
     # all history, handoff instructions and reminders, outside the saved message.
     if not fresh and not analysis:
@@ -1805,9 +1828,13 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
 # ------------------------------------------------------------------ turns
 
 RUNNING: dict = {}  # run_id -> Turn
-PAUSED: dict = {}  # explicit pauses or blocked handoffs; never restart a writer on service startup
+PAUSED: dict = {}  # explicit pauses, blocked handoffs and work a restart cut off; never restart a writer on service startup
 QUITTING = threading.Event()  # what stops from here on was not the person's decision
 STOP_GRACE_SECONDS = 3
+RESET_MARGIN_SECONDS = 60  # clocks differ, and a quota may come back a moment after the minute it names
+QUIT_SECONDS = 3.5  # the Mac app gives the service four seconds
+RESUME_RETRY_MS = 5 * 60_000
+RESUME_TRIES = 12
 FILES_ONLY_GRACE_SECONDS = 12  # Longer than hermes_gateway.py waits for an edit that is being written.
 
 
@@ -1820,20 +1847,51 @@ def live_state(pid):
     runs = [turn.snapshot() for turn in project_turns(pid)]
     paused = PAUSED.get(pid)
     return {"runs": runs, "running": runs[0] if runs else None, "teams": team_state(pid),
-            "paused": paused.snapshot() if paused and not runs else None}
+            "paused": paused.snapshot() if paused and not runs else None,
+            "next_prompt": None if runs or paused else shown_guess(pid)}
+
+
+TEAM_WAITS: dict = {}  # pid -> (version of meetings.json, its open decision), so polling does not read every team again
+
+
+def team_waiting(pid):
+    """A team's open decision. Its last reply was already announced, so only the reminders are left to say."""
+    try:
+        version = (room(pid) / "meetings.json").stat().st_mtime_ns
+    except OSError:
+        return None
+    known = TEAM_WAITS.get(pid)
+    if known and known[0] == version:
+        return known[1]
+    with LOCK:
+        task = next(iter(team_state(pid)["tasks"][-1:]), None)
+    found = None
+    if task and task["status"] == "decision":
+        members = task["members"]
+        lead = next((k for k in members if members[k]["pm"]), next(iter(members)))
+        asked = next((e["ts"] for e in reversed(task["events"]) if e["kind"] == "decision_needed"), now_ms())
+        found = {"id": f"{task['id']}-{asked}", "agent": lead.partition(":")[0], "name": members[lead]["name"],
+                 "kind": "team", "target": "", "asked": asked, "said": True}
+    TEAM_WAITS[pid] = (version, found)
+    return found
+
+
+def waiting_list(pid):
+    """Everyone in this folder who waits for the person: a card nobody has pressed, or a team's open decision."""
+    found = []
+    for turn in project_turns(pid):
+        card = turn.approvals.waiting() if turn.approvals else None
+        if card:
+            found.append({"id": card["approval_id"], "agent": turn.agent,
+                          "name": turn.identity.get("instance_name") or AGENTS[turn.agent]["name"],
+                          "kind": card["operation_type"], "target": card.get("target", ""),
+                          "asked": card["created_at"], "said": False})
+    team = team_waiting(pid)
+    return found + ([team] if team else [])
 
 
 def waiting_agent(pid):
-    """Who is waiting for the person's answer in this folder: a card nobody has pressed, or a team's open decision."""
-    for turn in project_turns(pid):
-        if turn.approvals and any(not waiter.done() for waiter in list(turn.approvals.waiters.values())):
-            return turn.agent
-    with LOCK:
-        task = next(iter(team_state(pid)["tasks"][-1:]), None)
-    if not task or task["status"] != "decision":
-        return None
-    members = task["members"]
-    return next((k for k in members if members[k]["pm"]), next(iter(members))).partition(":")[0]
+    return next((w["agent"] for w in waiting_list(pid)), None)
 
 
 def activity_state(pid):
@@ -1842,6 +1900,24 @@ def activity_state(pid):
             "running_agents": [t.agent for t in turns],
             # The Mac app stays awake for these. A question left open must not keep it awake all night.
             "busy": any(not (t.approvals and t.approvals.waiters) for t in turns)}
+
+
+GUESSES: dict = {}  # pid -> {"guess": the process that is thinking, or None, "after": message id, "text": grey text}
+
+
+def drop_guess(pid, wait=True):
+    """Whatever was guessed for this folder is out of date. Its process may still hold the session for a moment."""
+    with LOCK:
+        entry = GUESSES.pop(pid, None)
+    if entry and entry["guess"]:
+        entry["guess"].cancelled.set()
+        if wait:
+            entry["guess"].gone.wait(next_prompt.LEAVE_SECONDS + 2)
+
+
+def shown_guess(pid):
+    entry = GUESSES.get(pid)
+    return {"after": entry["after"], "text": entry["text"]} if entry and entry["text"] else None
 
 
 def child_env() -> dict:
@@ -1904,6 +1980,9 @@ class Turn:
         self.pause_requested = False
         self.confirmed_stopped = False  # the other computer said that nothing of this run is left
         self.live_message = None
+        self.unread = []  # added messages Codex accepted, until it says that the model has them
+        self.inputs_read = None  # what it has read so far. Stays None with a version that does not say.
+        self.guess = None
         self.step = 0
         self.team_item = None
         self.team_files = None
@@ -2045,7 +2124,59 @@ class Turn:
         self.approvals = inbox
         if self.task and self.agent == "codex" and not self.controlled and not self.parallel:
             inbox.take_steer = self.take_steer
+            inbox.input_read = self.input_read
+        if self.guesses_next():
+            inbox.linger = self.keep_for_guess
         return inbox
+
+    def guesses_next(self):
+        """Only a plain chat with one companion on this computer. A plan already says what comes next."""
+        return bool(self.agent in ("claude", "codex") and self.task and not (
+            self.controlled or self.parallel or self.steps or self.phase or self.assisting or self.team_item)
+            and self.cfg.get("suggest_next") is not False)
+
+    def keep_for_guess(self, proc, rest, thread=None, turn=None):
+        """The reply is complete, and this turn ends as if its process had. See next_prompt.py."""
+        if self.agent == "codex":
+            self.guess = next_prompt.Guess(proc, next_prompt.codex_guess, rest=rest,
+                                           ask=next_prompt.codex_frame(thread, turn))
+        else:
+            self.guess = next_prompt.Guess(proc, next_prompt.claude_guess, rest=rest)
+        threading.Thread(target=self.offer_guess, daemon=True).start()
+
+    def offer_guess(self):
+        """Runs beside everything else. A guess shows only while the reply it follows is still the last word."""
+        text = self.guess.collect()
+        self.finished.wait()
+        with LOCK:
+            entry = GUESSES.get(self.pid)
+            if not entry or entry["guess"] is not self.guess:
+                return
+            last = next(iter(messages(self.pid)[-1:]), {})
+            if not text or self.guess.cancelled.is_set() or last.get("id") != entry["after"] or project_turns(self.pid) or self.pid in PAUSED:
+                GUESSES.pop(self.pid)
+                return
+            entry.update(guess=None, text=text)
+            publish(self.pid, {"type": "next_prompt", "next_prompt": shown_guess(self.pid)})
+
+    def input_read(self, item_id, client_id, text):
+        """Codex reports every message once the model gets it: first the request, then each added one."""
+        with LOCK:
+            self.inputs_read = self.inputs_read or {}
+            if item_id in self.inputs_read:
+                return  # started and completed are the same message
+            self.inputs_read[item_id] = (client_id, text)
+            waiting = len(self.unread)
+            self.unread = [update for update in self.unread if not self.has_read(update)]
+            if len(self.unread) == waiting and waiting and len(self.inputs_read) > 1 and not client_id:
+                self.unread.pop(0)  # A version that words it differently. They are read in the order they were sent.
+
+    def has_read(self, update):
+        for item_id, (client_id, text) in (self.inputs_read or {}).items():
+            if client_id == update.message["id"] or (not client_id and text == update.prompt):
+                self.inputs_read[item_id] = (None, None)  # one report covers one message
+                return True
+        return False
 
     def take_steer(self):
         with LOCK:
@@ -2063,6 +2194,8 @@ class Turn:
                         self.task.plan.remember(update.message)
                         self.files = self.files + update.message.get("files", [])
                         update.accepted = True
+                        if not self.has_read(update):
+                            self.unread.append(update)
                     elif unsupported and not self.stopped:
                         # The peer explicitly rejected the method. Never replay
                         # an unacknowledged instruction on a transport error.
@@ -2248,7 +2381,7 @@ class Turn:
 
     def stop(self, *, replacing=False):
         with LOCK:
-            if not replacing:
+            if not replacing and not QUITTING.is_set():  # Closing the app is not a decision to drop the task.
                 self.replacement = None
                 if self.task and not self.assisting:
                     self.task.cancel()
@@ -2478,6 +2611,7 @@ class Turn:
                 return acc, session, stderr_tail
         log(f"turn {self.pid} {self.agent} resume={bool(session)} prompt_chars={len(prompt)}"
             + (f" profile={self.profile}" if self.profile else ""))
+        drop_guess(self.pid)  # Two processes must not share a saved session.
         try:
             with LOCK:
                 if self.stopped:
@@ -2553,6 +2687,9 @@ class Turn:
                 options.update(session=session, model=ac.get("model"), effort=ac.get("effort"))
             driver(proc, prompt, self.approvals, acc, ADAPTERS[self.agent][1],
                    cfg["first_output_seconds"], lambda: self.stopped, stderr_tail, raw_log, **options)
+            if self.guess:
+                # Its reply is final. What the process does from here on belongs to the guess, not to this turn.
+                self.proc = proc = SimpleNamespace(pid=proc.pid, returncode=0, poll=lambda: 0, wait=lambda timeout=None: 0)
         elif self.custom:
             custom_agents.read_output(proc, self.custom["output"], acc, got_output, raw_log,
                                       stderr_tail, lambda: self.stop_deadline)
@@ -2737,6 +2874,24 @@ class Turn:
         following.user_msg = self.user_msg
         return following
 
+    def late_messages(self):
+        """What the person added that this run accepted and never read."""
+        if not self.task or self.inputs_read is None:
+            return []
+        late, self.unread = self.unread, []
+        ids = {update.message["id"] for update in late}
+        for note in self.task.plan.notes:
+            if note["id"] in ids:
+                note["pending"] = True  # If the task goes on later, it is still to be said.
+        return late
+
+    def back_at(self, acc):
+        """When its provider lets it go on, in ms, or None to wait for the person."""
+        if self.live_message and self.live_message["action"] == "auto_resume" and not acc.activity:
+            return None  # It just went on by itself and got nowhere. That time was wrong, so do not try the next one.
+        at = quota.resets_at(self.agent, acc, time.time())
+        return int((at + RESET_MARGIN_SECONDS) * 1000) if at else None
+
     def broke_off(self, msg):
         """An assigned step failed by itself. Its plan waits, so one lost connection can't throw the rest away."""
         return bool(self.task and self.steps and msg.get("error")
@@ -2833,6 +2988,7 @@ class Turn:
                 self.correction = None
             if self.assisting:
                 msg["assisting"] = True
+            late = self.late_messages()
             if self.task and not self.stopped and not self.assisting:
                 confirmed = quota.exhausted(self.agent, acc)
                 if confirmed or quota.suspected(self.agent, acc):
@@ -2847,6 +3003,17 @@ class Turn:
                     and not msg.get("quota") and not msg.get("rate_limited")
                     and (self.live_message.get("text") or self.live_message.get("files"))):
                 msg["unsent"] = self.live_message
+            if self.stopped and QUITTING.is_set() and not (self.task and self.task.ended):
+                msg["closed"] = True  # The app closed on it. The person did not stop it.
+            if self.task and not self.assisting and QUITTING.is_set():
+                self.task.changed = True  # What is left waits for the person. Nothing new starts now.
+            if msg.get("quota"):
+                msg["resets_at"] = self.back_at(acc)
+            if late and acc.completed and not self.stopped and not msg.get("error"):
+                # It finished without seeing what the person added. Hand that over now, on top of this reply.
+                self.replacement, self.task.changed = late[-1].order, True
+            elif late and self.task.ended and not self.pause_requested:
+                msg["unread"] = len(late)  # The person pressed stop. It goes along with whatever they say next.
             if self.phase:
                 msg["phase"] = self.phase
             msg.update(self.identity)
@@ -2891,7 +3058,8 @@ class Turn:
             msg["run_id"] = self.run_id
             if self.parallel or self.steps or msg.get("phase") or msg.get("limit_reached"):
                 msg["request_id"] = self.user_msg["id"]
-            if self.replacement or msg.get("quota") or msg.get("rate_limited"):
+            if ((self.replacement and not (late and acc.completed)) or msg.get("quota") or msg.get("rate_limited")
+                    or (msg.get("closed") and self.task)):
                 msg["interrupted"] = True
             append_message(self.pid, msg)
             if following and following.parallel:
@@ -2914,6 +3082,9 @@ class Turn:
                 st.setdefault("session_models", {})[self.key] = self.session_route
             if st["sessions"].get(self.key) and worked:
                 st["seen"][self.key] = len(messages(self.pid))
+                st.setdefault("unread", {}).pop(self.key, None)  # This run was given them.
+            if msg.get("unread"):
+                st.setdefault("unread", {})[self.key] = [update.message["id"] for update in late]
             save_state(self.pid, st)
             touch_project(self.pid)
             RUNNING.pop(self.run_id, None)
@@ -2926,6 +3097,11 @@ class Turn:
                 RUNNING[following.run_id] = following
             elif not self.assisting and not self.replacement:
                 record_activity(self.pid, msg)
+            save_unfinished(self.pid)
+            if self.guess:
+                GUESSES[self.pid] = {"guess": self.guess, "after": msg["id"], "text": ""}
+                if following or self.stopped or QUITTING.is_set():
+                    self.guess.cancelled.set()  # Nobody will see it. The next run still waits until it has left.
             publish(self.pid, {"type": "turn_end", "run_id": self.run_id, "message": msg, "next": following.snapshot() if following else None})
             if self.task and self.task.changed:
                 task_sync(self.pid)
@@ -3166,7 +3342,7 @@ def live_order(project, current, body, action, *, readonly=None):
             or scope not in ("all", "step")):
         raise ValueError("訊息或附件格式錯誤。")
     files = att.valid(project["path"], raw, local=not is_host(project))
-    control = action in ("reassign", "fallback", "auto_takeover")
+    control = action in ("reassign", "fallback", "auto_takeover", "auto_resume")
     if (len(files) != len(raw) or (control and (text.strip() or files))
             or (not text.strip() and not files and not control and action not in ("takeover", "resume"))):
         raise ValueError("請再確認訊息和附件。")
@@ -3240,6 +3416,10 @@ def check_live_step(project, steps, index):
     return turn
 
 
+QUOTA_WAITS = "額度已用完，請換人接手或等額度恢復後重試。"
+CLOSED = "剛才中途關掉了，這一步還沒做完。"
+
+
 class LiveTask:
     """One ordered request, with at most one writer. All transitions hold LOCK."""
     def __init__(self, first):
@@ -3251,6 +3431,20 @@ class LiveTask:
         self.helpers = {}
         self.plan = live_plan.Plan(first)
         self.reports = {}
+        self.tries = 0  # automatic resumes in a row that could not even start
+
+    @classmethod
+    def restored(cls, project, saved):
+        """The task as it was written down, resting. Only the person or a known quota reset starts it again."""
+        task = cls.__new__(cls)
+        task.plan = live_plan.Plan.restored(saved["plan"])
+        task.pid, task.request, task.queue = project["id"], task.plan.request, saved["queue"]
+        task.changed, task.ended, task.helpers, task.tries = True, False, {}, 0
+        task.reports = saved["reports"]
+        return task, live_plan.InterruptedStep(project, task, saved["run"])
+
+    def written(self, current):
+        return {"run": live_plan.written(current), "plan": self.plan.written(), "queue": self.queue, "reports": self.reports}
 
     def snapshot(self):
         queue = self.queue
@@ -3346,25 +3540,25 @@ class LiveTask:
         if from_queue:
             self.queue = None
 
-    def pause(self, current, kind, reason):
+    def pause(self, current, kind, reason, resume_at=None):
         self.ended = False
-        self.plan.block(kind, reason)
+        self.plan.block(kind, reason, resume_at)
         current.replacement = None
         for key in list(self.helpers):
             self.leave(key)
         PAUSED[self.pid] = current
 
     def on_quota(self, current, msg):
-        plan = self.plan
+        plan, back = self.plan, msg.get("resets_at")
         if msg["quota"] != "exhausted":
-            return self.pause(current, "quota", "無法確認是否額度用完，請決定要重試或換人。")
+            return self.pause(current, "quota", "額度用完了。" if back else "無法確認是否額度用完，請決定要重試或換人。", back)
         plan.exhausted.add(current.nickname_key or current.agent)
         backup = plan.fallback
         if not backup:
-            return self.pause(current, "quota", "額度已用完，請換人接手或等額度恢復後重試。")
+            return self.pause(current, "quota", "額度用完了。" if back else QUOTA_WAITS, back)
         if backup["step"]["expected_recipient"] in plan.exhausted:
             plan.fallback = None
-            return self.pause(current, "quota", "備援夥伴也沒有可用額度，請選擇其他夥伴。")
+            return self.pause(current, "quota", "備援夥伴的額度也用完了。" if back else "備援夥伴也沒有可用額度，請選擇其他夥伴。", back)
         # Never infer a safe shutdown from a disconnected remote transport.
         if current.controlled or current.remote or not current.proc or current.proc.returncode is None:
             return self.pause(current, "quota", "無法確認原工作已停止，請先確認再接續。")
@@ -3399,6 +3593,8 @@ class LiveTask:
     def assist(self, key, progress, prepared=None):
         # Coalesce updates while the reviewer is busy. Reviews use the same
         # isolated read-only route as group analysis, never the writer session.
+        if QUITTING.is_set():
+            return
         item = self.helpers[key]
         if item.get("run"):
             item["pending"] = progress
@@ -3436,18 +3632,20 @@ class LiveTask:
         self.ended = False
         self.leave(turn.nickname_key or turn.agent)
         message = order["message"]
-        if message["action"] in ("reassign", "auto_takeover", "takeover", "resume"):
+        if message["action"] in ("reassign", "auto_takeover", "takeover", "resume", "auto_resume"):
             if self.queue and (current.nickname_key or current.agent) in (
                     self.queue["step"]["expected_recipient"], self.queue.get("suggested")):
                 self.queue["suggested"] = turn.nickname_key or turn.agent
             self.plan.apply(turn, turn.steps or [live_plan.single_step(turn)], message)
             self.plan.exhausted.discard(turn.nickname_key or turn.agent)
-        self.plan.remember(message, position=order.get("note_position"))
+        known = any(note["id"] == message["id"] for note in self.plan.notes)
+        if not known:
+            self.plan.remember(message, position=order.get("note_position"))
         original = turn.text if turn.steps else self.request["text"]
-        turn.text = ("接續剛才中斷的任務。先確認現有檔案與已完成的操作，避免重做。"
-                     "\n【原本工作】\n" + original + "\n【中斷前的回覆】\n" + partial[-6000:])
+        turn.text = (CARRY_ON + "\n【原本工作】\n" + original + "\n【中斷前的回覆】\n" + partial[-6000:])
         self.plan.prepare(turn)
-        append_message(self.pid, message)
+        if not known:
+            append_message(self.pid, message)
         return turn
 
     def resume(self, current, order):
@@ -3458,6 +3656,7 @@ class LiveTask:
             following.shared_history = messages(self.pid)
         PAUSED.pop(self.pid)
         RUNNING[following.run_id] = following
+        self.tries = 0
         threading.Thread(target=run_chain, args=(following,), daemon=True).start()
 
     def send_queue(self, current, body):
@@ -3481,6 +3680,20 @@ class LiveTask:
         self.queue = None
         self.start_paused(following)
 
+    def close(self, current, msg, following):
+        """The app is closing. Whatever is not done yet is there again next time."""
+        if following:
+            waiting = live_plan.WaitingStep(current, msg["text"])
+            self.plan.move(waiting.step)
+            return self.pause(waiting, "closed", "後面的分工還沒開始。")
+        order = current.replacement
+        known = {note["id"] for note in self.plan.notes}
+        if order and order["message"]["id"] not in known and (order["message"]["text"] or order["message"]["files"]):
+            message = dict(order["message"], action="stash")
+            append_message(self.pid, message)
+            self.plan.remember(message, pending=True, position=order.get("note_position"))
+        self.pause(current, "closed", CLOSED)
+
     def advance(self, current, msg, following, completed):
         # The old CLI has exited and its approval inbox has closed by now.
         if current.assisting:
@@ -3494,6 +3707,9 @@ class LiveTask:
                     self.reports[key] = msg["text"][-3000:]
                     if "pending" in item:
                         self.assist(key, item.pop("pending"))
+        elif (QUITTING.is_set() and not self.ended and not current.pause_requested
+              and (current.stopped or current.replacement or following)):
+            following = self.close(current, msg, following)
         elif msg.get("quota"):
             following = self.on_quota(current, msg)
         elif msg.get("rate_limited"):
@@ -3509,7 +3725,8 @@ class LiveTask:
                 following = self.restart(current, current.replacement, msg["text"])
                 self.update_helpers(current.replacement["step"]["text"] or following.text)
             except (ValueError, OSError) as exc:
-                if current.replacement["message"]["text"] or current.replacement["message"]["files"]:
+                if ((current.replacement["message"]["text"] or current.replacement["message"]["files"])
+                        and current.replacement["message"]["id"] not in {note["id"] for note in self.plan.notes}):
                     self.discard(current.replacement, str(exc))
                 self.pause(current, "handoff", str(exc))
         elif current.pause_requested:
@@ -3520,7 +3737,7 @@ class LiveTask:
                 self.pause(current, "failed", "這一步沒做完，後面的分工還在。")
             elif not current.stopped and (self.plan.fallback or
                     (current.live_message and current.live_message["action"] in (
-                        "auto_takeover", "reassign", "resume", "takeover"))):
+                        "auto_takeover", "auto_resume", "reassign", "resume", "takeover"))):
                 self.pause(current, "handoff", msg.get("error") or "接手未完成，請確認後再接續。")
             else:
                 self.cancel()
@@ -3531,7 +3748,7 @@ class LiveTask:
                 if (following.nickname_key or following.agent) in self.plan.exhausted:
                     following.task = self
                     self.plan.move(following.step)
-                    return self.pause(following, "quota", "額度已用完，請換人接手或等額度恢復後重試。")
+                    return self.pause(following, "quota", QUOTA_WAITS)
                 self.plan.prepare(following)
             self.update_helpers(msg["text"])
         if following:
@@ -3543,14 +3760,15 @@ class LiveTask:
                 following.shared_history = messages(self.pid)
         elif self.ended and not project_turns(self.pid) and self.queue:
             order, self.queue = self.queue, None
-            if order["step"]["expected_recipient"] in self.plan.exhausted:
+            if order["step"]["expected_recipient"] in self.plan.exhausted or QUITTING.is_set():
                 # A backup only covers the finished request. Do not launch or
                 # publish the queued request until its destination is confirmed.
                 pending = live_plan.WaitingStep(current, queued=order)
                 pending.task = waiting = LiveTask(pending)
                 waiting.queue = order
                 waiting.plan.exhausted.update(self.plan.exhausted)
-                waiting.pause(pending, "queue", "排隊訊息的原夥伴已用完額度。請確認要交給誰。")
+                waiting.pause(pending, "queue", "這則訊息還沒送出。請確認要交給誰。" if QUITTING.is_set()
+                              else "排隊訊息的原夥伴已用完額度。請確認要交給誰。")
                 return None
             try:
                 following = resolve_order(self.pid, order)
@@ -3573,6 +3791,126 @@ def end_remote_run(project, run_id, parallel):
         raise ValueError("還連不上另一台電腦。請確認它開著並連上網路，再試一次。") from None
 
 
+def end_lost_run(project, lost):
+    if lost.controlled and lost.proc and lost.proc.returncode and not lost.confirmed_stopped:
+        end_remote_run(project, lost.run_id, lost.parallel)
+        lost.confirmed_stopped = True
+
+
+def unfinished_path(pid):
+    return room(pid) / "unfinished.json"
+
+
+UNFINISHED_LOCK = None
+
+
+def own_unfinished():
+    """Two services can share one data folder. Only the first may write these files, restore them and go on from them."""
+    global UNFINISHED_LOCK
+    lock = (DATA / "unfinished.lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return False
+    UNFINISHED_LOCK = lock  # held until this process ends, however it ends
+    return True
+
+
+def save_unfinished(pid):
+    """Write down the task that is running or resting here, so that closing the app, or a crash, can't lose it."""
+    if not UNFINISHED_LOCK:
+        return
+    with LOCK:
+        current = PAUSED.get(pid) or next((t for t in project_turns(pid) if t.task and not t.assisting), None)
+        path = unfinished_path(pid)
+        try:
+            if current and not (current.task.ended and pid not in PAUSED):
+                write_json(path, {**current.task.written(current), "running": pid not in PAUSED})
+            else:
+                path.unlink(missing_ok=True)
+        except OSError as exc:
+            log(f"could not save the unfinished task in {pid}: {type(exc).__name__}")
+
+
+def restore_unfinished():
+    """Offer again what was cut off or resting. Nothing starts here: the files may have changed meanwhile."""
+    for project in projects():
+        pid, path = project["id"], unfinished_path(project["id"])
+        try:
+            saved = json.loads(path.read_text("utf-8"))
+            task, current = LiveTask.restored(project, saved)
+            plan = task.plan
+            shown = current.snapshot()  # Everything the page needs is there.
+            if saved["running"]:
+                plan.block("closed", CLOSED)
+                current.proc.returncode = -1  # Nobody saw it end.
+                if not any(m.get("run_id") == current.run_id for m in messages(pid)):
+                    append_message(pid, {**current.identity, "id": "m_" + current.run_id, "ts": now_ms(), "role": "agent",
+                                         "agent": current.agent, "text": "", "run_id": current.run_id, "closed": True,
+                                         "request_id": current.user_msg["id"], "interrupted": True,
+                                         **({"step": shown["step"]} if len(plan.steps) > 1 else {})})
+            elif plan.resume_at and plan.resume_at <= now_ms():
+                plan.block("quota", "額度應該恢復了，可以接著做。")
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+            log(f"could not restore the unfinished task in {pid}: {type(exc).__name__}")
+            continue
+        PAUSED[pid] = current
+
+
+def resume_after_quota(pid, run_id):
+    """The time its provider gave has come. Go on with the same step, the same companion and the same rights."""
+    with LOCK:
+        project, current = find_project(pid), PAUSED.get(pid)
+        if not project or not current or current.run_id != run_id or project_turns(pid) or team_busy(pid):
+            return
+    try:
+        end_lost_run(project, current)
+        with LOCK:
+            task = current.task
+            plan = task.plan
+            if (PAUSED.get(pid) is not current or project_turns(pid) or team_busy(pid)
+                    or not plan.resume_at or plan.resume_at > now_ms()):
+                return  # The person was quicker.
+            step = plan.steps[plan.index]
+            order = live_order(project, current, dict(
+                {k: step[k] for k in ("agent", "instance", "mention", "expected_recipient", "expected_approval",
+                                      "expected_remote_revision")},
+                expected_policy_revision=project_policy(project)["revision"]), "auto_resume")
+            task.resume(current, order)
+            task.changed = True
+            save_unfinished(pid)
+            task_sync(pid)
+    except (ValueError, OSError) as exc:
+        # A Mac that just woke up may not be online yet. Try for an hour, then ask the person.
+        with LOCK:
+            if PAUSED.get(pid) is not current:
+                return
+            task = current.task
+            task.tries += 1
+            again = task.tries < RESUME_TRIES
+            task.plan.block("quota", "剛才還接不上。" if again else str(exc), now_ms() + RESUME_RETRY_MS if again else None)
+            if not again:
+                record_activity(pid, {"agent": current.agent, "error": str(exc)})
+            save_unfinished(pid)
+            task_sync(pid)
+
+
+def resume_loop():
+    # Look at the clock instead of setting a timer: timers stand still while the Mac sleeps.
+    while not QUITTING.wait(5):
+        with LOCK:
+            due = [(pid, current.run_id) for pid, current in PAUSED.items()
+                   if current.task.plan.resume_at and current.task.plan.resume_at <= now_ms()]
+        for pid, run_id in due:
+            try:
+                resume_after_quota(pid, run_id)
+            except Exception as exc:
+                log("could not resume after a quota reset", exc)
+
+
 def update_task(project, body):
     pid, action = project["id"], body.get("action")
     stale = "工作已切換，請確認目前的夥伴再送出。"
@@ -3581,10 +3919,8 @@ def update_task(project, body):
     correction = None
     with LOCK:
         lost = PAUSED.get(pid)
-    if (action in ("resume", "reassign", "fallback") and lost and lost.run_id == body["run_id"] and lost.controlled
-            and lost.task.plan.blocked == "failed" and lost.proc and lost.proc.returncode and not lost.confirmed_stopped):
-        end_remote_run(project, lost.run_id, lost.parallel)
-        lost.confirmed_stopped = True
+    if action in ("resume", "reassign", "fallback") and lost and lost.run_id == body["run_id"]:
+        end_lost_run(project, lost)
     with LOCK:
         resting = pid in PAUSED
         current = PAUSED.get(pid) if resting else RUNNING.get(body["run_id"])
@@ -3600,9 +3936,9 @@ def update_task(project, body):
         if action in edits and body.get("expected_policy_revision") != project_policy(project)["revision"]:
             raise ValueError(POLICY_CHANGED)
         if resting:
-            if project_turns(pid) or action not in (*edits, "resume", "dismiss", "cancel_queue"):
+            if project_turns(pid) or action not in (*edits, "resume", "dismiss", "cancel_queue", "wait"):
                 raise ValueError(stale)
-        elif (action in ("resume", "dismiss") or (task.ended and not current.pause_requested) or
+        elif (action in ("resume", "dismiss", "wait") or (task.ended and not current.pause_requested) or
               (current.stopped and not (action == "stash" and (current.replacement or current.pause_requested)))):
             raise ValueError(stale)
         if current.correction and action in edits:
@@ -3616,6 +3952,10 @@ def update_task(project, body):
         elif action == "dismiss":
             task.cancel()
             PAUSED.pop(pid)
+        elif action == "wait":
+            if not plan.resume_at:
+                raise ValueError(stale)
+            plan.block("quota", QUOTA_WAITS)
         elif action == "pause":
             current.pause_requested = True
             current.stop()
@@ -3700,6 +4040,7 @@ def update_task(project, body):
                     current.replacement = order
                     current.stop(replacing=True)
         task.changed = True
+        save_unfinished(pid)
         task_sync(pid)
     if not correction:
         return {"ok": True}
@@ -3910,6 +4251,7 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
             turn.worktree = worktree
             turn.shared_history = history
             RUNNING[turn.run_id] = turn
+        save_unfinished(pid)
         publish(pid, {"type": "turn_start", "message": user_msg, "agent": first.agent,
                       "started": first.started, "runs": [turn.snapshot() for turn in turns]})
 
@@ -4608,6 +4950,9 @@ class Handler(BaseHTTPRequestHandler):
                 "events": [e for e in ACTIVITY if e["seq"] > since],
                 "projects": [{"id": x["id"], "name": x["name"], **activity_state(x["id"])}
                              for x in ps],
+                # The Mac app says each one once, then again whenever its step grows. An answer takes it off the list.
+                "waiting": [{**w, "pid": x["id"], "project": x["name"], "step": reminders.step(w["asked"], now_ms())}
+                            for x in ps for w in waiting_list(x["id"])],
                 "agents": {a: AGENTS[a] for a in ORDER}})
         if p == ["host", "setup", "pair"] and method == "GET":
             with LOCK:
@@ -4745,6 +5090,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json({"error": "有 agent 正在工作"}, 409)
                     save_projects([x for x in projects() if x["id"] != pid])
                     PAUSED.pop(pid, None)
+                    save_unfinished(pid)
+                    drop_guess(pid, wait=False)
                 return self.send_json({"ok": True})
             if rest == ["messages"] and method == "GET":
                 st = state(pid)
@@ -5023,6 +5370,8 @@ class Handler(BaseHTTPRequestHandler):
                     if project_turns(pid) or team_busy(pid):
                         return self.send_json({"error": "有 agent 正在工作"}, 409)
                     PAUSED.pop(pid, None)
+                    save_unfinished(pid)
+                    drop_guess(pid, wait=False)
                     d = room(pid)
                     if d.exists() and any((d / n).exists() for n in ("chat.jsonl", "state.json")):
                         arc = d / "archive" / time.strftime("%Y%m%d-%H%M%S")
@@ -5361,16 +5710,17 @@ def shutdown(signum, frame):
         QUITTING.set()
         turns = list(RUNNING.values()) + [t for t in CLI_TESTS.values() if not t.finished.is_set()]
         for t in turns:
-            if t.task:
-                t.task.cancel()
             t.stop()
-    if any(not t.custom for t in turns):
-        time.sleep(2)
+        guesses = [entry["guess"] for entry in GUESSES.values() if entry["guess"]]
+    for guess in guesses:
+        guess.cancelled.set()
+    deadline = time.monotonic() + QUIT_SECONDS
     for t in turns:
-        if t.custom:
-            # Process cleanup and pipe reads share the stop deadline. Let the runner
-            # persist the partial reply and stopped marker before exiting the service.
-            t.finished.wait()
+        # Process cleanup and pipe reads share the stop deadline. Let the runner persist the partial
+        # reply before exiting. A built-in agent that takes longer is on file already (save_unfinished).
+        t.finished.wait(None if t.custom else max(0, deadline - time.monotonic()))
+    for guess in guesses:
+        guess.gone.wait(max(0, deadline - time.monotonic()))
     log("shutting down")
     os._exit(0)
 
@@ -5378,6 +5728,10 @@ def shutdown(signum, frame):
 def recover_interrupted_approvals():
     for project in projects():
         pid = project["id"]
+        try:  # This run is about to be offered again, so nobody has to send it again.
+            kept = json.loads(unfinished_path(pid).read_text("utf-8"))["run"]["run_id"]
+        except (OSError, ValueError, KeyError, TypeError):
+            kept = None
         for path in room(pid).glob("approval-*.json"):
             try:
                 with path.open(encoding="utf-8") as stream:
@@ -5403,8 +5757,10 @@ def recover_interrupted_approvals():
                             if a["status"] in ("pending", "responding"):
                                 a["status"] = "unknown" if a.get("remote_target") and a["status"] == "responding" else "expired"
                         receipt.pop("owner", None)  # legacy PID-only receipt
+                        ending = ({"interrupted": True, "closed": True} if rid == kept else
+                                  {"error": "AgentRoom 中途關掉了，這次沒有做完。請再送一次。"})
                         append_message(pid, {**receipt, "id": "m_" + rid, "ts": now_ms(),
-                                             "role": "agent", "text": "", "error": "AgentRoom 中途關掉了，這次沒有做完。請再送一次。"})
+                                             "role": "agent", "text": "", **ending})
                     path.unlink()
             except (BlockingIOError, FileNotFoundError):
                 continue  # active owner, or another service already recovered it
@@ -5429,6 +5785,9 @@ def main():
     start_preview_server()
     srv = QuietServer((HOST, PORT), Handler)
     recover_interrupted_approvals()
+    if own_unfinished():
+        restore_unfinished()
+        threading.Thread(target=resume_loop, daemon=True).start()
     srv.daemon_threads = True
     log(f"AgentRoom listening on http://{HOST}:{PORT}  data={DATA}")
     srv.serve_forever()

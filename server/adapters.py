@@ -21,6 +21,7 @@ import base64
 import json
 import os
 import re
+import time
 
 from agent_capabilities import AGENTS, ORDER
 
@@ -80,6 +81,7 @@ class Acc:
         self.error = None
         self.quota_error = None
         self.rate_error = None
+        self.resets_at = None  # when a used-up subscription works again, if its provider said so
         self.text = ""
         self.streamed = False
         self.need_sep = False
@@ -138,6 +140,13 @@ class Acc:
         # host keeps its existing protocol and never forwards raw RPC frames.
         self.quota_error = (agent, message) if quota.is_limit(agent, error) else None
         self.rate_error = (agent, message) if not self.quota_error and quota.is_rate_limit(error) else None
+        if self.quota_error and self.resets_at is None:
+            # Read it now: the message that is kept may be only a code.
+            self.resets_at = quota.stated_reset(error, time.time())
+
+    def account_limits(self, limits):
+        # Updates are sparse. One without a used-up window says nothing about the last one.
+        self.resets_at = quota.codex_reset(limits) or self.resets_at
 
     def text_delta(self, s: str):
         if not s:
@@ -217,6 +226,8 @@ def claude_parse(ev: dict, acc: Acc):
                 txt = c if isinstance(c, str) else json.dumps(c, ensure_ascii=False)
                 if _looks_blocked(txt):
                     acc.tool("被擋下", txt[:200], error=True)
+    elif t == "rate_limit_event":
+        acc.resets_at = quota.claude_reset(ev.get("rate_limit_info"))
     elif t == "result":
         acc.session_id = ev.get("session_id") or acc.session_id
         res = ev.get("result")

@@ -1,10 +1,12 @@
-"""Editable part of a single, ordered request. No process or approval is stored in a plan.
+"""Editable part of a single, ordered request. No process or approval is stored in a plan,
+so it can be written down and picked up again after a restart.
 
 The service owns the lock and re-resolves every route before use. Completed steps
 never move, so a step number stays stable for the lifetime of a scoped note.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
 import uuid
 
 from agent_capabilities import AGENTS
@@ -64,7 +66,38 @@ class WaitingStep:
                               readonly=self.parallel))
 
 
+class InterruptedStep(WaitingStep):
+    """A step whose process is gone since a restart. It knows as much as the paused run did."""
+
+    def __init__(self, project, task, saved):
+        self.task, self.project, self.pid = task, project, project["id"]
+        self.user_msg, self.english_replies = task.request, saved["english"]
+        self.steps, self.step = task.plan.steps, saved["step"]
+        self.results = [tuple(result) for result in saved["results"]]
+        self.run_id, self.live_text = saved["run_id"], saved["partial"]
+        self.agent, self.nickname_key, self.parallel = saved["agent"], saved["recipient"], saved["readonly"]
+        self.identity = saved["identity"]
+        # Work on the other computer may have gone on alone. It has to be ended there first.
+        self.controlled, self.confirmed_stopped = saved["controlled"], saved["confirmed_stopped"]
+        self.proc = SimpleNamespace(returncode=saved["returncode"])
+
+
+def written(current):
+    """What a restart needs to offer the rest of this task again. Plain data only."""
+    proc = getattr(current, "proc", None)
+    returncode = proc.poll() if hasattr(proc, "poll") else getattr(proc, "returncode", 0)
+    return dict(run_id=current.run_id, agent=current.agent, recipient=current.nickname_key or current.agent,
+                readonly=current.parallel, identity=current.identity, english=current.english_replies,
+                step=current.step, results=[list(result) for result in current.results],
+                partial=(current.live_text or "")[-6000:], controlled=current.controlled,
+                confirmed_stopped=getattr(current, "confirmed_stopped", False),
+                # Still running counts as not stopped cleanly: nobody will be there to see it end.
+                returncode=-1 if returncode is None else returncode)
+
+
 class Plan:
+    KEPT = ("revision", "steps", "index", "request", "notes", "fallback", "blocked", "reason", "resume_at")
+
     def __init__(self, first):
         self.revision = 0
         self.steps = first.steps or [single_step(first)]
@@ -75,11 +108,23 @@ class Plan:
         self.fallback = None
         self.blocked = None
         self.reason = ""
+        self.resume_at = None  # when a used-up quota is back and the work goes on by itself, in ms
+
+    @classmethod
+    def restored(cls, saved):
+        plan = cls.__new__(cls)
+        for key in cls.KEPT:
+            setattr(plan, key, saved[key])
+        plan.exhausted = set(saved["exhausted"])
+        return plan
+
+    def written(self):
+        return {**{key: getattr(self, key) for key in self.KEPT}, "exhausted": sorted(self.exhausted)}
 
     def snapshot(self):
         return dict(revision=self.revision, index=self.index, steps=list(map(view, self.steps)),
                     fallback=view(self.fallback["step"]) if self.fallback else None,
-                    blocked=self.blocked, reason=self.reason, exhausted=sorted(self.exhausted),
+                    blocked=self.blocked, reason=self.reason, resume_at=self.resume_at, exhausted=sorted(self.exhausted),
                     notes=[dict(n) for n in self.notes])
 
     def check(self, body):
@@ -129,7 +174,7 @@ class Plan:
     def prepare(self, turn):
         """Attach applicable instructions explicitly, even if old chat history was truncated."""
         self.move(turn.step)
-        self.blocked, self.reason = None, ""
+        self.blocked, self.reason, self.resume_at = None, "", None
         turn.files = self.inputs(turn.step)
         lines = []
         for note in self.notes:
@@ -139,6 +184,6 @@ class Plan:
         if lines:
             turn.text += "\n\n【使用者補充，最新指示優先】\n" + "\n".join(lines)
 
-    def block(self, kind, reason):
-        self.blocked, self.reason = kind, reason
+    def block(self, kind, reason, resume_at=None):
+        self.blocked, self.reason, self.resume_at = kind, reason, resume_at
         self.revision += 1

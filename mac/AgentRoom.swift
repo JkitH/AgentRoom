@@ -101,6 +101,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     var unseen = 0              // replies that came in while AgentRoom wasn't the front app
     var viewingPid: String?     // the project the page shows (the page tells us)
     var projectsSnapshot: [[String: Any]] = []
+    var waitingSnapshot: [[String: Any]] = []  // questions only the person can answer
+    var waitingTold: [String: Int] = [:]       // question id -> the last step told: 0 the question, 1 and 2 the reminders
+    var waitingUnseen: Set<String> = []        // told while AgentRoom wasn't the front app, and still open
     var agentNames: [String: String] = ["claude": "Claude", "hermes": "Hermes", "gemini": "Antigravity", "codex": "Codex"]
     var statusItem: NSStatusItem?
     var pulse = false
@@ -219,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func applicationDidBecomeActive(_ notification: Notification) {
         web?.evaluateJavaScript("window.refreshClaudeOnReturn?.(); window.refreshHermes?.(); void 0")
         unseen = 0
+        waitingUnseen = []
         updateBadge()
         if let pid = viewingPid { clearNotifications(pid: pid) }
     }
@@ -272,7 +276,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         let boot = j["boot"] as? String ?? ""
         let seq = (j["seq"] as? NSNumber)?.intValue ?? 0
-        if boot != lastBoot {
+        let firstLook = boot != lastBoot
+        if firstLook {
             // first look, or the service restarted: start from now instead of replaying old replies
             lastBoot = boot
             lastSeq = seq
@@ -284,6 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 turnFinished(e)
             }
         }
+        followQuestions(j["waiting"] as? [[String: Any]] ?? [], quiet: firstLook)
         updateStatusIcon()
         stayAwake(projectsSnapshot.contains { $0["busy"] as? Bool ?? false })
     }
@@ -301,6 +307,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     func userIsWatching(_ pid: String) -> Bool {
         NSApp.isActive && window.isVisible && window.isKeyWindow && !window.isMiniaturized && viewingPid == pid
+    }
+
+    /// Say each open question once, and again when the service says a reminder is due. An answer, from here or
+    /// from a phone, takes its notification away.
+    func followQuestions(_ list: [[String: Any]], quiet: Bool) {
+        waitingSnapshot = list
+        var now: [String: Int] = [:]
+        for w in list {
+            guard let id = w["id"] as? String else { continue }
+            let step = (w["step"] as? NSNumber)?.intValue ?? 0
+            now[id] = step
+            let told = waitingTold[id] ?? (w["said"] as? Bool ?? false ? 0 : -1)
+            if !quiet && step > told { askPerson(id, w, again: step > 0) }
+        }
+        let answered = waitingTold.keys.filter { now[$0] == nil }
+        if !answered.isEmpty {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: answered.map { "agentroom-waiting-" + $0 })
+        }
+        waitingTold = now
+        let open = waitingUnseen.filter { now[$0] != nil }
+        if open != waitingUnseen {
+            waitingUnseen = open
+            updateBadge()
+        }
+    }
+
+    func askPerson(_ id: String, _ w: [String: Any], again: Bool) {
+        let pid = w["pid"] as? String ?? ""
+        if userIsWatching(pid) { return }
+        let c = UNMutableNotificationContent()
+        let name = w["name"] as? String ?? ""
+        c.title = again ? ui("\(name) 還在等你", "\(name) is still waiting for you") : ui("\(name) 在等你決定", "\(name) needs your answer")
+        c.subtitle = w["project"] as? String ?? ""
+        c.body = question(w["kind"] as? String ?? "", w["target"] as? String ?? "")
+        c.sound = .default
+        c.threadIdentifier = pid
+        c.userInfo = ["pid": pid]
+        // The same id: a reminder replaces the question it repeats.
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "agentroom-waiting-" + id, content: c, trigger: nil)) { err in
+            if let err = err { NSLog("AgentRoom: notification failed: \(err)") }
+        }
+        if !NSApp.isActive {
+            waitingUnseen.insert(id)
+            updateBadge()
+        }
+    }
+
+    /// What it asks for. Commands stay on the card: a notification can show on a locked screen.
+    func question(_ kind: String, _ target: String) -> String {
+        let file = target.contains("/") ? " " + (target as NSString).lastPathComponent : ""
+        switch kind {
+        case "write", "edit", "file_change": return ui("想改檔案", "It wants to change a file") + file
+        case "read": return ui("想讀取檔案", "It wants to read a file") + file
+        case "bash", "hermes": return ui("想執行一個指令", "It wants to run a command")
+        case "network": return ui("想連上網路", "It wants to use the network")
+        case "worktree", "direct", "legacy_handoff": return ui("準備好了，等你同意就開始", "It is ready to start once you agree")
+        case "team": return ui("團隊停下來等你決定", "The team stopped for your decision")
+        default: return ui("有一件事要你決定", "Something needs your answer")
+        }
     }
 
     func turnFinished(_ e: [String: Any]) {
@@ -328,7 +393,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func updateBadge() {
-        NSApp.dockTile.badgeLabel = unseen > 0 ? String(unseen) : nil
+        let count = unseen + waitingUnseen.count
+        NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
     }
 
     func clearNotifications(pid: String) {
@@ -387,7 +453,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         statusItem?.button?.image = img
         let who = agentOrder.filter { running.contains($0) }.map { agentNames[$0] ?? $0 }
-        statusItem?.button?.toolTip = who.isEmpty ? "AgentRoom" : "AgentRoom · \(who.joined(separator: ui("、", ", "))) \(ui("工作中", "working"))"
+        let asking = waitingSnapshot.compactMap { $0["name"] as? String }
+        statusItem?.button?.toolTip = !asking.isEmpty ? "AgentRoom · \(asking.joined(separator: ui("、", ", "))) \(ui("在等你", "waiting for you"))"
+            : who.isEmpty ? "AgentRoom" : "AgentRoom · \(who.joined(separator: ui("、", ", "))) \(ui("工作中", "working"))"
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -411,7 +479,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         for p in projectsSnapshot.prefix(12) {
             var title = p["name"] as? String ?? ""
             let running = p["running"] as? String
-            if let a = running {
+            let asking = waitingSnapshot.filter { $0["pid"] as? String == p["id"] as? String }.compactMap { $0["name"] as? String }
+            if !asking.isEmpty {
+                title += "　\(asking.joined(separator: ui("、", ", "))) \(ui("在等你", "waiting for you"))"
+            } else if let a = running {
                 let names = (p["running_agents"] as? [String] ?? [a]).map { agentNames[$0] ?? $0 }
                 title += "　\(names.joined(separator: ui("、", ", "))) \(ui("工作中", "working"))"
                 if let started = (p["started"] as? NSNumber)?.doubleValue {

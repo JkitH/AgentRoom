@@ -1,5 +1,7 @@
 """Classify exhausted subscriptions without turning assistant text into a handoff."""
+from datetime import datetime, timedelta
 import re
+from zoneinfo import ZoneInfo
 
 
 # Match the entire notice. A tool failure, rate-limit warning, quote, or even a
@@ -84,3 +86,86 @@ def suspected(agent, acc):
     if not acc.completed or acc.error:
         return False
     return _notice(agent, acc.final if acc.final is not None else acc.text)
+
+
+# ---------------------------------------------------------------- when the quota comes back
+
+_FAR = timedelta(days=35)      # no subscription window is longer than a month
+_JUST = timedelta(minutes=10)  # "resets 3pm", read at 3:01, is today and not tomorrow
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_WHEN = re.compile(r"\b(?:resets(?: at)?|try again at|using this model at)\s+(?P<when>[^·|]+)$", re.I)
+_CLOCK = re.compile(
+    r"(?:(?P<month>[a-z]{3,9})\.? (?P<day>\d{1,2})(?:st|nd|rd|th)?(?:,? (?P<year>20\d\d))?(?:,| at)? )?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?(?::\d{2})? ?(?P<half>[ap]m)?(?: \((?P<zone>[\w/+\-]+)\))?", re.I)
+
+
+def _seconds(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value / 1000 if value > 1e11 else value
+
+
+def claude_reset(info):
+    """The time in Claude Code's own rate-limit event, once a request was really refused."""
+    if isinstance(info, dict) and info.get("status") == "rejected":
+        return _seconds(info.get("resetsAt"))
+    return None
+
+
+def codex_reset(limits):
+    """The app server lists every window. Work can go on once all the used-up ones have reset."""
+    if not isinstance(limits, dict):
+        return None
+    windows = [w for w in (limits.get("primary"), limits.get("secondary")) if isinstance(w, dict)]
+    full = [_seconds(w.get("resetsAt")) for w in windows
+            if isinstance(w.get("usedPercent"), (int, float)) and w["usedPercent"] >= 100]
+    return max(full) if full and None not in full else None
+
+
+def _written(text, now):
+    """The time a stock notice gives. Anything it does not say plainly is None: nobody guesses for the person."""
+    found = _WHEN.search(text.strip().rstrip("."))
+    clock = found and _CLOCK.fullmatch(" ".join(found["when"].split()))
+    if not clock:
+        return None
+    hour, minute, half = int(clock["hour"]), int(clock["minute"] or 0), (clock["half"] or "").lower()
+    if half and not 1 <= hour <= 12 or not half and clock["minute"] is None:
+        return None
+    if half:
+        hour = hour % 12 + (12 if half == "pm" else 0)
+    try:
+        # Without a zone the notice means this computer's clock.
+        here = datetime.fromtimestamp(now, ZoneInfo(clock["zone"])) if clock["zone"] else datetime.fromtimestamp(now)
+        at = here.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if clock["month"]:
+            month = _MONTHS.index(clock["month"][:3].lower()) + 1
+            at = at.replace(year=int(clock["year"] or here.year), month=month, day=int(clock["day"]))
+            if not clock["year"] and at < here - _FAR:
+                at = at.replace(year=at.year + 1)
+        elif at < here - _JUST:
+            at += timedelta(days=1)
+        return at.timestamp()
+    except (ValueError, KeyError, OSError):
+        return None
+
+
+def stated_reset(error, now):
+    """The time inside a refused request's own words, wherever its provider put them."""
+    for _ in range(3):
+        if isinstance(error, dict):
+            at = stated_reset(error.get("message"), now)
+            if at is not None:
+                return at
+            error = error.get("data")
+    return _written(error, now) if isinstance(error, str) else None
+
+
+def resets_at(agent, acc, now):
+    """Seconds since 1970 when this agent can work again, or None when its provider did not say."""
+    at = getattr(acc, "resets_at", None)
+    if at is None:
+        said = acc.final if acc.final is not None else acc.text
+        at = _written(said, now) if _notice(agent, said) else None
+    if at is None or not now - _JUST.total_seconds() <= at <= now + _FAR.total_seconds():
+        return None
+    return at

@@ -51,7 +51,10 @@
           <div id="taskStop"></div>
           <button type="button" id="taskDismiss" hidden>另開任務</button>
         </div>
-        <div id="taskState" role="status" hidden></div>
+        <div class="task-row">
+          <div id="taskState" role="status" hidden></div>
+          <button type="button" id="taskWait" title="時間到了也先不要開始" hidden>等我指示</button>
+        </div>
         <div id="taskHelpers"></div>
         <div class="task-row" id="taskQueue" hidden></div>
       </div>
@@ -69,6 +72,7 @@
         <textarea id="input" rows="1" aria-label="訊息" aria-describedby="approvalHint liveHint"></textarea>
         <div id="approvalHint" role="status" hidden></div>
         <div id="deskNote" hidden></div>
+        <button type="button" id="guessBtn" title="按 Tab 填入這句，按 Esc 收起來" hidden><kbd class="ui-label">Tab</kbd><span>填入</span></button>
         <button id="sendBtn" aria-describedby="approvalHint plan" title="Enter 送出，Shift+Enter 換行">送出</button>
         <div id="liveActions" hidden>
           <select id="liveScope" aria-label="補充需求適用範圍">
@@ -156,7 +160,7 @@
   <button type="button" role="menuitem" id="attachBtn" title="附加檔案，也可以直接貼上或拖進視窗"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5 12.6 19.4a5 5 0 0 1-7.1-7.1l8.3-8.3a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg><span>附加檔案</span></button>
   <button type="button" role="menuitem" id="skillsBtn" aria-haspopup="dialog" title="技能：教夥伴新的做事方法"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l2.2 4.9 5.3.6-3.9 3.6 1.1 5.2L12 15.6l-4.7 2.7 1.1-5.2-3.9-3.6 5.3-.6z"/></svg><span>技能</span><kbd>/</kbd></button>
   <button type="button" role="menuitem" id="quotaOption" aria-haspopup="dialog" hidden>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-4-4m5 12H5l4 4"/></svg><span>額度用完時</span><small>等我指示</small>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-4-4m5 12H5l4 4"/></svg><span>額度用完時</span><small>恢復後接著做</small>
   </button>
 </div>
 <div id="agentPopover" role="dialog" aria-label="夥伴" hidden></div>

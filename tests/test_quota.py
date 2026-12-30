@@ -1,8 +1,11 @@
 """Offline provider signals. Only a terminal, identified failure can switch writers."""
+from datetime import datetime, timedelta
 from pathlib import Path
 import sys
+import time
 from types import SimpleNamespace
 import unittest
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import adapters
@@ -23,6 +26,65 @@ def accumulator():
 
 def channel(cls):
     return cls(None, SimpleNamespace(context={"cwd": "/tmp"}), accumulator(), "check", None, None, None)
+
+
+def at(*when, zone=None):
+    return datetime(*when, tzinfo=ZoneInfo(zone) if zone else None).timestamp()
+
+
+class ResetTimes(unittest.TestCase):
+    NOW = at(2026, 12, 30, 17, 53)
+
+    def notice(self, text, now=NOW):
+        return quota.stated_reset(text, now)
+
+    def test_only_a_plain_time_counts(self):
+        for text, expected in [
+                (GEMINI + " You can resume using this model at 7:52 PM.", at(2026, 12, 30, 19, 52)),
+                (GEMINI + " You can resume using this model at 1/2/2027, 7:52:00 PM.", None),
+                (GEMINI, None),
+                ("You've hit your limit · resets 11pm (Asia/Taipei)", at(2026, 12, 30, 23, zone="Asia/Taipei")),
+                ("You've hit your limit · resets 5:50pm", at(2026, 12, 30, 17, 50)),  # Just now, not tomorrow.
+                ("You've hit your limit · resets 9am", at(2026, 12, 31, 9)),
+                ("You've hit your weekly limit · resets Jan 3, 3pm (Asia/Taipei)", at(2027, 1, 3, 15, zone="Asia/Taipei")),
+                ("You've hit your limit · resets 11pm (Mars/Olympus)", None),
+                ("You've hit your limit · resets 11", None),
+                ("You've hit your limit · resets 25:00", None),
+                ("You've hit your usage limit. Try again at 11:05 PM.", at(2026, 12, 30, 23, 5)),
+                ("You've hit your usage limit. Try again at Jan 3rd, 2027 3:04 PM.", at(2027, 1, 3, 15, 4))]:
+            with self.subTest(text=text):
+                self.assertEqual(self.notice(text), expected)
+
+    def test_the_time_survives_an_error_that_is_kept_only_as_a_code(self):
+        acc = accumulator()
+        now = time.time()
+        soon = datetime.fromtimestamp(now) + timedelta(hours=2)
+        said = GEMINI + soon.strftime(" You can resume using this model at %I:%M %p.")
+        acc.error = "failed (-32603)"
+        acc.provider_failure("gemini", acc.error, {"code": -32603, "message": "Internal error", "data": {"message": said}})
+        self.assertEqual(quota.resets_at("gemini", acc, now), soon.replace(second=0, microsecond=0).timestamp())
+
+    def test_a_reply_that_quotes_a_notice_sets_no_clock(self):
+        acc = accumulator()
+        acc.text, acc.completed = "It said: " + CLAUDE, True
+        self.assertIsNone(quota.resets_at("claude", acc, self.NOW))
+        acc.text = CLAUDE
+        self.assertEqual(quota.resets_at("claude", acc, self.NOW), at(2026, 12, 30, 23, zone="Asia/Taipei"))
+
+    def test_what_the_services_report_by_themselves(self):
+        later = int(self.NOW) + 3600
+        self.assertEqual(quota.claude_reset({"status": "rejected", "resetsAt": later}), later)
+        self.assertIsNone(quota.claude_reset({"status": "allowed_warning", "resetsAt": later}))
+        full, spare = {"usedPercent": 100, "resetsAt": later}, {"usedPercent": 40, "resetsAt": later * 2}
+        self.assertEqual(quota.codex_reset({"primary": full, "secondary": spare}), later)
+        self.assertEqual(quota.codex_reset({"primary": full, "secondary": {**spare, "usedPercent": 100}}), later * 2)
+        for unknown in (None, {}, {"primary": spare, "secondary": None}, {"primary": {"usedPercent": 100}}):
+            self.assertIsNone(quota.codex_reset(unknown))
+        # A date no subscription can mean is not a date to wait for.
+        for wrong in (self.NOW - 3600, self.NOW + 90 * 86400):
+            acc = accumulator()
+            acc.resets_at = wrong
+            self.assertIsNone(quota.resets_at("codex", acc, self.NOW))
 
 
 class QuotaSignals(unittest.TestCase):

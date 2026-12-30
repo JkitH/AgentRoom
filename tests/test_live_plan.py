@@ -11,7 +11,7 @@ def target(agent, readonly=False):
     return dict(agent=agent, expected_recipient=agent, expected_approval="readonly" if readonly else "interactive")
 
 
-class LivePlan(ProjectService):
+class Room(ProjectService):
     def setUp(self):
         super().setUp()
         self.pid = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
@@ -68,6 +68,8 @@ class LivePlan(ProjectService):
         calls = map(json.loads, (self.project / "d4-calls").read_text().splitlines())
         return [p["prompt"][0]["text"] for method, p in calls if method == "session/prompt"][-1]
 
+
+class LivePlan(Room):
     def test_reassign_running_and_same_owner_only_preserves_access(self):
         self.start(step("gemini", "implement"), step("claude", "verify"),
                    step("gemini", "ANALYSIS_TEST inspect", True))

@@ -67,7 +67,10 @@ While a built-in agent works, type to add instructions. Open **⋯** beside the 
 
 - **Switch agent** works even with an empty message box. Switch just this step or include the same agent’s later steps. To change a future step without interrupting the current one, click the step counter and choose **Reassign**.
 - Send instructions to the current agent for **This step only** or **This and later steps**. For a separate job, choose **New step**, pick an agent and permissions, then choose **Insert next** or **Add to end**.
-- **On quota limit** defaults to **Wait for me**. Before sending, open **+ → On quota limit**. During a task use **⋯ → On quota limit**. Choose a backup under **Switch automatically** for this task only. Only an explicit quota error from a local CLI triggers a switch. The backup takes over that agent’s unfinished steps with their original permissions. If it can’t take over, the task waits for you.
+- **On quota limit** defaults to **Resume when it resets**. The task bar shows the time, and the same agent carries on by itself. Click **Wait for me** to stop that. If the reset time is unknown, the task waits for you. To hand over instead, before sending, open **+ → On quota limit**. During a task use **⋯ → On quota limit**. Choose a backup under **Switch automatically** for this task only. Only an explicit quota error from a local CLI triggers a switch. The backup takes over that agent’s unfinished steps with their original permissions. If it can’t take over, the task waits for you.
+- If the app closes or crashes mid-task, your steps and progress are still there when you reopen it. Nothing starts until you click **Resume**.
+- When an agent waits for your decision, your Mac notifies you, then reminds you after 15 minutes and again after 4 hours.
+- In a one-on-one chat with Claude or Codex, the empty message box shows a guess at your next message in grey. Press Tab to use it. It is never sent by itself. It uses a little extra quota. Turn it off under **Settings → Chat & permissions**.
 - Your Mac doesn’t go to sleep by itself while an agent works. It sleeps as usual when only a question is waiting, or when you close the lid.
 
 ### Assign work and review meetings

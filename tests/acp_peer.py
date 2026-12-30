@@ -106,6 +106,8 @@ def run():
             text(exhausted if mode == "quota-notice" else f'The CLI may say "{exhausted}"')
             return send(id=req, result={"stopReason": "end_turn"})
         text("partial work before interruption")
+        when = Path("d4-when")
+        exhausted += " You can resume using this model at " + when.read_text() + "." if when.exists() else ""
         error = exhausted if mode == "quota" else "Rate limit exceeded, please retry in 10 seconds."
         return send(id=req, error={"code": -32603, "message": error})
     if mode == "broken":

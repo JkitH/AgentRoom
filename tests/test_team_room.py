@@ -399,6 +399,31 @@ class MeetingService(ProjectService):
         self.assertEqual(self.until_idle()["status"], "done")
         self.assertEqual(self.snapshot()["messages"][-1]["agent"], "codex")
 
+    def test_a_team_decision_was_announced_already_and_only_reminds(self):
+        self.cli.write_text(self.cli.read_text().replace(
+            'assert reply["behavior"] == ("deny" if "--resume" in sys.argv else "allow")', 'assert reply["behavior"] == "deny"'))
+        self.request["team"] = dict(members=[member("claude", job="SSH_APPROVAL_CHAIN", write=True, approval="interactive"),
+                                             member("codex", job="review")])
+        self.api(self.base + "team", self.request)
+        card = self.card()
+        self.api(self.base + "runs/{run_id}/approvals/{approval_id}".format(**card), dict(decision="deny"))
+        task = self.until_idle()
+        self.assertEqual(task["status"], "decision")
+        found, = self.api("activity")["waiting"]
+        self.assertEqual((found["kind"], found["agent"], found["step"], found["said"]), ("team", "claude", 0, True))
+        # Four hours later, also after a restart, it is the same question.
+        self.stop_service()
+        path = self.data / "rooms" / self.pid / "meetings.json"
+        book = json.loads(path.read_text())
+        for event in book["tasks"][-1]["events"]:
+            event["ts"] -= 241 * 60_000
+        path.write_text(json.dumps(book))
+        self.start_service()
+        later, = self.api("activity")["waiting"]
+        self.assertEqual((later["step"], later["asked"]), (2, found["asked"] - 241 * 60_000))
+        self.api(self.base + "team", dict(action="stop", id=task["id"], version=task["version"]))
+        self.assertEqual(self.api("activity")["waiting"], [])
+
     def test_a_restart_keeps_the_team_and_repeats_nothing_by_itself(self):
         self.request["team"] = dict(members=[
             member("claude", job="SSH_APPROVAL_CHAIN", write=True, approval="interactive"),

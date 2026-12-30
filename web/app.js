@@ -272,6 +272,11 @@ const awayOf = (a) => awayTag(AG[a]?.approval?.target);
 // a local Hermes instance is its own participant, with its own character
 const speakerId = (m) => (m.instance && faceOf("hermes:" + m.instance) ? "hermes:" + m.instance : m.agent);
 const anyName = (a, name) => (AG[a]?.custom || AG[a]?.nickname || AG[a]?.instance ? `<span class="no-i18n">${esc(name)}</span>` : esc(name));
+/* a time to come, in as few words as it takes */
+function soon(ts) {
+  const days = Math.round((new Date(ts).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5), at = new Date(ts);
+  return (days <= 0 ? "" : days === 1 ? "明天 " : `${at.getMonth() + 1}/${at.getDate()} `) + hhmm(ts);
+}
 const hhmm = (ts) => new Date(ts).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
 const dur = (ms) => (ms < 60000 ? Math.round(ms / 1000) + " 秒" : Math.floor(ms / 60000) + " 分 " + Math.round((ms % 60000) / 1000) + " 秒");
 
@@ -657,7 +662,8 @@ function agentMsgHTML(m, version, fold) {
       m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
     ${m.limit_reached ? `<div class="stopped">接力到上限了（${esc(m.limit)} 次），先停下來等你。</div>` : ""}
     ${m.unsent ? `<button type="button" class="btn soft sm" data-unsent="${esc(m.id)}">還原未送出的草稿</button>` : ""}
-    ${m.quota || m.rate_limited || m.error ? "" : m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
+    ${m.unread ? `<div class="stopped">你補充的 ${esc(m.unread)} 句它還沒讀到，下次跟它說話會一起送。</div>` : ""}
+    ${m.quota || m.rate_limited || m.error ? "" : m.closed ? '<div class="stopped">中途關掉了，還沒做完</div>' : m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
     </div>
   </div>` + (version ? reviewHTML(version, m.agent, m, said, reply, meta) : "");
 }
@@ -1924,6 +1930,25 @@ function showApproval(rid) {
   }
 }
 
+/* A guess at the next message, as grey text in the empty box. Tab or a tap takes it. Nothing is sent by itself. */
+let nextPrompt = null;
+const guessShown = () => !!nextPrompt && nextPrompt.after === msgs.at(-1)?.id && composerEmpty() && !runs.length
+  && !LiveTask.lead() && !Teams.current() && !paired && !hostOffline(cur);
+function renderGuess() {
+  const on = guessShown(), input = $("#input");
+  for (const mark of ["guess", "no-i18n"]) input.classList.toggle(mark, on);  // their own words, not a label
+  if (on) input.placeholder = nextPrompt.text;
+  $("#guessBtn").hidden = !on;
+}
+function takeGuess() {
+  const input = $("#input");
+  input.value = nextPrompt.text;
+  nextPrompt = null;
+  input.focus();
+  input.dispatchEvent(new Event("input", {bubbles: true}));
+}
+$("#guessBtn").onclick = () => { if (guessShown()) takeGuess(); };
+
 function renderComposer() {
   LiveTask.follow();
   const written = $("#input").value.trim();
@@ -1983,6 +2008,7 @@ function renderComposer() {
     btn.title = issue || (plan ? "檢查分派" : paired === "nogit" ? "先按「存一份，開始」。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行");
   }
   LiveTask.render(draft);
+  renderGuess();
 }
 
 /* ------------------------------------------------------------ attachments */
@@ -2653,6 +2679,12 @@ function renderSettingsPage() {
 
   const behaviorHTML = `<div class="sp-card">
     <div class="sp-subrow">
+      <div class="sp-info"><b>猜下一句</b>${explain("做完後，輸入框會用灰字猜你接下來想說什麼，按 Tab 就填進去。只有單獨跟 Claude 或 Codex 對話時才有，會多用一點額度。")}</div>
+      <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spGuess" aria-label="猜下一句"${gen.suggest_next ? " checked" : ""}><span></span></label></div>
+    </div>
+  </div>
+  <div class="sp-card">
+    <div class="sp-subrow">
       <div class="sp-info"><b>夥伴之間最多接力幾次</b>${explain("只適用於透過 API 明確授權的接力。交出去和交回來各算一次，設成 0 會停用。團隊協作另依會議設定。")}</div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spHandoffLimit" min="0" max="20" value="${gen.handoff_limit}"></div>
     </div>
@@ -2916,6 +2948,9 @@ function renderSettingsPage() {
     store.set("pvAuto", on ? "1" : "");
     pvEl(".pv-auto").checked = on;
     toast(on ? "已開啟預覽自動重整" : "已關閉預覽自動重整");
+  };
+  body.querySelector("#spGuess").onchange = (e) => {
+    patchSettings({ general: { suggest_next: e.target.checked } }, e.target.checked ? "會猜下一句了" : "不再猜下一句");
   };
   body.querySelector("#spDebugRaw").onchange = (e) => {
     patchSettings({ general: { debug_raw: e.target.checked } }, e.target.checked ? "已開啟原始輸出紀錄" : "已關閉原始輸出紀錄");
@@ -3795,6 +3830,7 @@ async function openProject(id) {
   reviewCache.clear();
   cur = j.project; msgs = j.messages; runs = j.runs;
   LiveTask.setPaused(j.paused);
+  nextPrompt = j.next_prompt;
   Teams.set(j.teams, changed, saved?.team);
   chatPolicy = j.policy;
   hermesProfile = j.hermes_profile || "";
@@ -3831,7 +3867,9 @@ function connect(id) {
   es.onmessage = (e) => {
     if (!cur || cur.id !== id) return;
     const ev = JSON.parse(e.data);
-    if (ev.type === "team" || ev.type === "task") {
+    if ("next_prompt" in ev) nextPrompt = ev.next_prompt;
+    if (ev.type === "next_prompt") renderComposer();
+    else if (ev.type === "team" || ev.type === "task") {
       LiveTask.setPaused(ev.paused);
       msgs = ev.messages; runs = liveRuns(ev.runs);
       Teams.set(ev.teams);
@@ -3860,6 +3898,7 @@ function connect(id) {
       render();
     } else if (ev.type === "turn_start") {
       LiveTask.setPaused(null);
+      nextPrompt = null;
       if (!msgs.find((m) => m.id === ev.message.id)) msgs.push(ev.message);
       runs = liveRuns(ev.runs);
       render(); loadProjects();
@@ -4461,6 +4500,12 @@ $("#input").addEventListener("click", () => updateSlash());
 $("#input").addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== $("#input")) closeSlash(); }, 120));
 $("#input").addEventListener("keydown", (e) => {
   if (slashKey(e)) return;
+  if (guessShown() && !e.isComposing && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && ["Tab", "Escape"].includes(e.key)) {
+    e.preventDefault();
+    if (e.key === "Tab") return takeGuess();
+    nextPrompt = null;
+    return renderComposer();
+  }
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
     if (e.repeat) return;

@@ -4,7 +4,7 @@
 // separate submit button address a specific run and a specific recipient.
 const LiveTask = (() => {
   const labels = {steer: "立即插話", takeover: "接手這一步", assist: "加入協助", queue: "排到最後", resume: "接續這一步",
-    reassign:"改派", auto_takeover:"額度用完，自動接手", insert:"新增步驟", stash:"暫存需求"};
+    reassign:"改派", auto_takeover:"額度用完，自動接手", auto_resume:"額度恢復了，自己接著做", insert:"新增步驟", stash:"暫存需求"};
   const lead = () => runs.find(r => r.live && !r.assisting) || (!runs.length && paused);
   let paused = null, previous = null, busy = false, adding = false;
   const setPaused = r => { paused = r || null; };
@@ -100,6 +100,7 @@ const LiveTask = (() => {
     $("#taskResume").hidden = !resting;
     $("#taskResume").textContent = held ? "重試原夥伴" : "繼續";
     $("#taskDismiss").hidden = !resting || held;
+    $("#taskWait").hidden = !resting || !r.live.resume_at;
     // Keep recovery actions on the bar when the task needs a decision.
     const change = $("#taskChange"), more = $("#taskMore");
     if (resting && change.parentNode !== more.parentNode) more.before(change);
@@ -287,6 +288,7 @@ const LiveTask = (() => {
     $("#liveAccess").onchange = renderComposer;
     $("#taskResume").onclick = () => control("retry");
     $("#taskDismiss").onclick = () => control("dismiss");
+    $("#taskWait").onclick = () => control("wait");
     $("#liveSend").onclick = () => submit();
     $("#liveAlt").onclick = () => submit(true);
     $("#taskBar").onclick = e => {

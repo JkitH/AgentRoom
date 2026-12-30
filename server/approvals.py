@@ -58,6 +58,12 @@ class RunApprovals:
                     if aid in self.deferred or (aid in self.waiters and self.waiters[aid].done()) else record
                     for aid, record in self.records.items()]
 
+    def waiting(self):
+        """The question the person has left open the longest, without its full input."""
+        with self.lock:
+            return next((summary(self.records[aid]) for aid, waiter in self.waiters.items()
+                         if not waiter.done() and aid not in self.deferred), None)
+
     def request(self, tool_name, operation_type, tool_input, description, *, decisions=None, scope=None, native=None,
                 require_confirmation=False):
         """The adapter can await the future or multiplex it with other protocol traffic."""

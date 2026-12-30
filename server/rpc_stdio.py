@@ -71,6 +71,7 @@ class Channel:
         self.finished = self.interrupting = False
         self.outgoing = deque()
         self.partial = False
+        self.linger = None
 
     def enqueue(self, frame, rid=None):
         self.outgoing.append((rid, memoryview((json.dumps(frame, ensure_ascii=False) + "\n").encode())))
@@ -147,20 +148,28 @@ def drive(channel, name, limit, stopped, stderr_tail):
             acc.error = str(exc) if isinstance(exc, ProtocolError) else f"{name} 核准通道收到無效資料或傳送失敗"
     finally:
         inbox.close("cancelled" if stopped() else "expired")
-        proc.stdin.close()
-        try:
-            if channel.finished:
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    pass
-            # The group can outlive a crashed or interrupted server.
-            if not channel.finished or stopped() or acc.error or proc.poll() != 0:
-                os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            proc.kill()
-        proc.stdout.close()
-        proc.stderr.close()
-        proc.wait()
+        if channel.linger and channel.finished and acc.completed and not (acc.error or channel.outgoing or stopped()):
+            channel.linger(proc, bytes(buffers[out]), channel.thread, channel.turn)
+        else:
+            end(channel, stopped)
+
+
+def end(channel, stopped):
+    proc, acc = channel.proc, channel.acc
+    proc.stdin.close()
+    try:
+        if channel.finished:
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        # The group can outlive a crashed or interrupted server.
+        if not channel.finished or stopped() or acc.error or proc.poll() != 0:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        proc.kill()
+    proc.stdout.close()
+    proc.stderr.close()
+    proc.wait()

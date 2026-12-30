@@ -60,6 +60,23 @@ def run(initialize):
         event("turn/completed", turn={"status": "failed", "id": turn,
               "error": {"codexErrorInfo": "usageLimitExceeded", "message": "Usage limit reached"}})
         return
+    def heard(iid, text, **fields):
+        # The model has this message now. Accepting a turn/steer does not mean that yet.
+        for state in ("started", "completed"):
+            event("item/" + state, item={"type": "userMessage", "id": iid,
+                                          "content": [{"type": "text", "text": text}], **fields})
+    if mode in ("steer-read", "steer-missed", "steer-stopped"):
+        heard("u1", prompt)
+        event("item/agentMessage/delta", itemId="msg", delta="working")
+        correction = read()
+        assert correction["method"] == "turn/steer"
+        said = correction["params"]["input"][0]["text"]
+        result(correction, {"turnId": turn})
+        if mode == "steer-read":
+            heard("u2", said, clientId=correction["params"]["clientUserMessageId"])
+        modefile.write_text("chat")
+        event("item/agentMessage/delta", itemId="msg", delta=" and finished")
+        mode = "stop-now" if mode == "steer-stopped" else mode
     if mode == "steer":
         event("item/agentMessage/delta", itemId="msg", delta="working")
         correction = read()
@@ -178,7 +195,7 @@ def run(initialize):
               "params": {"threadId": thread, "turnId": "stale", "itemId": "x","command":"touch never","cwd":str(cwd)}})
         read()
         return
-    if mode == "stop" or "WAIT_FOR_STOP" in prompt:
+    if mode in ("stop", "stop-now") or "WAIT_FOR_STOP" in prompt:
         if mode == "stop":
             approval(1, "commandExecution", command="touch never", cwd=str(cwd))
         req = read()
@@ -187,4 +204,14 @@ def run(initialize):
         result(req, {})
         status = "interrupted"
     event("turn/completed", turn={"status": status, "id": turn})
-    assert not sys.stdin.readline()
+    line = sys.stdin.readline()
+    if line:
+        # The one thing asked after a reply: a guess at the next message.
+        req = json.loads(line)
+        assert (req["method"], req["params"]["threadId"], req["params"]["expectedTurnId"]) == ("thread/sample", thread, turn)
+        guess = cwd / "d2-guess"
+        if guess.exists():
+            result(req, {"responseId": "r", "sourceTurnId": turn, "text": guess.read_text()})
+        else:
+            send({"id": req["id"], "error": {"code": -32601, "message": "unknown method"}})
+        assert not sys.stdin.readline()
