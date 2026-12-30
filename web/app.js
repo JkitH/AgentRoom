@@ -118,6 +118,7 @@ const policyChanged = "「要不要先問你」剛剛改過，看一下旁邊的
 let cur = null;        // current project
 let msgs = [];
 let runs = [];         // each live reply has a stable run_id
+let anyPast = false;  // whether this folder has conversations that were put away
 let paired = false;  // false, "analysis", "team", or "worktree"
 let repoHint = "";
 let directWriter = "";
@@ -361,6 +362,23 @@ const approvalAsks = {hermes: "想執行一個操作", bash: "想執行一個指
   permissions: "想多要一些權限", network: "想連上網路", mcp: "想使用外部工具", tool: "想使用一個工具",
   worktree: "想開始改自己的那一版", direct: "想直接修改這個資料夾", legacy_handoff: "想接手，而且會直接執行指令"};
 const fileAsks = {write: "想寫入", edit: "想改", read: "想讀取", add: "想新增", update: "想改", delete: "想刪掉"};
+// What cannot be taken back, the worst first. No setting answers these for the person.
+const DANGERS = {
+  disk: "會清掉整個磁碟，救不回來。", wipe: "會刪掉整個資料夾，救不回來。", outside: "會刪掉這個資料夾以外的東西。",
+  data: "會刪掉資料庫裡的資料。", online: "會刪掉網路上的東西。", overwrite: "會蓋掉網路上的版本，別人改的可能會不見。",
+  discard: "會丟掉還沒存好的修改。", secret: "會把密碼或金鑰傳出去。", download: "會下載網路上的程式，馬上執行。",
+  publish: "會公開給所有人看，很難收回。", rules: "會讓夥伴以後少問你，或不問你。", startup: "會改到電腦以後自動執行的東西。",
+  keys: "會看到你存在電腦裡的密碼或金鑰。", admin: "會用管理員的權限執行。", power: "會讓電腦關機或重新開機。",
+  hidden: "裡面藏了看不見的字。", unclear: "看不出它會做什麼。"
+};
+const DANGER_SVG = `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.2 17.6 16.5H2.4zM10 8.2v3.8M10 14.2v.1"/></svg>`;
+function dangerHTML(kinds) {
+  const known = (kinds || []).filter((k) => Object.hasOwn(DANGERS, k)).slice(0, 3);
+  return known.length ? `<div class="approval-danger">${DANGER_SVG}<p>${known.map((k) => `<span>${DANGERS[k]}</span>`).join(" ")}${explain("這種事不管怎麼設定，都會先問你。")}</p></div>` : "";
+}
+/* a character that hides or reorders the others is shown as its number */
+const HIDDEN_TEXT = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+const plainly = (text) => esc(text).replace(HIDDEN_TEXT, (c) => `<mark>U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}</mark>`);
 const mayChangeFiles = ["hermes", "bash", "mcp", "tool"];
 const launchScopes = {
   worktree: {title: "各做一版", allow: "可以，開始改", hint: "它會改自己的那一份，不會動到你的檔案。", more: "這次不會再一件一件問你。做完後，由你決定要不要用。"},
@@ -501,7 +519,7 @@ function approvalHTML(a, run) {
     row("要整理的那一版", input.source_commit?.slice(0, 10));
   } else if (["bash", "hermes", "network"].includes(a.operation_type)) {
     const command = take("command");
-    if (command) body = shown(esc(command), command, "approval-preview");
+    if (command) body = shown(plainly(command), command, "approval-preview");
   } else if (["edit", "write", "read"].includes(a.operation_type)) {
     const path = take("file_path");
     if (path) { name(fileAsks[a.operation_type], pathIn(path, ...home)); row("檔案", path); }
@@ -559,6 +577,7 @@ function approvalHTML(a, run) {
   const risk = launch ? (away ? {worktree: "它會改那台電腦上自己的那一份，不會動到你的檔案。", direct: "它會直接改那台電腦上的檔案，這次不會再一件一件問你。"}[a.operation_type] || launch.hint : launch.hint)
     : a.scratch ? "這個資料夾沒有同步到那台電腦，所以會在那邊的暫存資料夾執行，可能改到那台電腦的檔案。"
     : !mayChangeFiles.includes(a.operation_type) ? "" : away ? "會在那台電腦上執行，可能新增或修改檔案。" : "會在這台電腦上執行，可能新增或修改檔案。";
+  const danger = dangerHTML(a.danger);
   const more = launch ? launch.more : a.supported_decisions.includes("allow_run") ? "「這次都允許」只到這次做完為止，下一則訊息會重新問你。" : "";
 
   if (hermes) row("是哪一位", who);
@@ -583,7 +602,8 @@ function approvalHTML(a, run) {
     ${a.handoff_from ? `<p class="approval-place"><span class="no-i18n">${esc(a.handoff_from)}</span> 交給它的工作</p>` : ""}
     ${words ? `<p class="approval-why">它說：<span class="no-i18n">${esc(words)}</span></p>` : ""}
     ${body}
-    ${[...notes, risk].filter(Boolean).map((t) => `<p class="approval-scope">${t}</p>`).join("")}
+    ${danger}
+    ${[...notes, danger ? "" : risk].filter(Boolean).map((t) => `<p class="approval-scope">${t}</p>`).join("")}
     <div class="approval-actions">${choices.map(([k, label]) => `<button type="button" class="btn" data-decision="${k}"${held}>${launch && k === "allow_run" ? launch.allow : label}</button>`).join("")}${more ? explain(more) : ""}</div>
     <details class="approval-more"><summary>詳細資訊</summary>${rows.join("")}${raw}</details>
   </section>`;
@@ -660,6 +680,7 @@ function agentMsgHTML(m, version, fold) {
     ${waitingHTML(m.approvals || [])}
     ${m.quota === "exhausted" || m.rate_limited ? `<details class="err-box"><summary>${m.rate_limited ? "暫時受到限流" : "額度已用完"}</summary><div class="no-i18n">${esc(m.error || "")}</div></details>` :
       m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
+    ${checkedHTML(m)}
     ${m.limit_reached ? `<div class="stopped">接力到上限了（${esc(m.limit)} 次），先停下來等你。</div>` : ""}
     ${m.unsent ? `<button type="button" class="btn soft sm" data-unsent="${esc(m.id)}">還原未送出的草稿</button>` : ""}
     ${m.unread ? `<div class="stopped">你補充的 ${esc(m.unread)} 句它還沒讀到，下次跟它說話會一起送。</div>` : ""}
@@ -669,12 +690,21 @@ function agentMsgHTML(m, version, fold) {
 }
 
 // Every way out is a button beside the problem, so nobody has to look for a setting.
-const HELP = { retry: "再試一次", continue: "繼續", check: "再檢查一次", pair: "重新連線", folder: "換一個資料夾" };
+const HELP = { test: "請它測一下", retry: "再試一次", continue: "繼續", check: "再檢查一次", pair: "重新連線", folder: "換一個資料夾" };
 const helpButtons = (ways, id = "") => `<div class="err-help">${ways.map((w) =>
   `<button type="button" class="btn soft sm" data-help="${w}" data-message="${esc(id)}">${HELP[w]}</button>`).join("")}</div>`;
 function helpHTML(m) {
   const ways = { retry: ["retry"], continue: ["continue"], check: ["check", "pair"], pair: ["pair", "retry"], folder: ["folder"] }[m.help];
   return ways ? helpButtons(ways, m.id) : "";
+}
+/* What its tools reported about tests, never what it said. What is still missing only matters while it is the latest word. */
+function checkedHTML(m) {
+  const c = m.checked, last = msgs.at(-1) === m && !runs.length && !m.error;
+  if (!c) return "";
+  const n = Number.isSafeInteger(c.count) && c.count > 0 ? c.count : 0;
+  if (c.state === "passed") return `<div class="checked good"><span>✓ ${c.changed ? "改完有測過" : "測過了"}${n ? `，${n} 項都通過` : ""}</span></div>`;
+  const text = c.state === "failed" ? "測試沒有過" : !last ? "" : {stale: "測完又改了檔案，還沒再測", none: "改了程式，還沒測過"}[c.state];
+  return text ? `<div class="checked"><span>${text}</span>${last && c.state !== "failed" ? helpButtons(["test"], m.id) : ""}</div>` : "";
 }
 function helpWith(button) {
   const way = button.dataset.help;
@@ -689,14 +719,15 @@ function helpWith(button) {
   const asked = msgs.slice(0, at).reverse().find((m) => m.role === "user");
   const input = $("#input");
   if (!asked) return;
-  const text = way === "continue" ? window.I18N.t("接著做完剛才中斷的工作。先看哪些已經做好，不要重做。") : asked.text;
+  const text = way === "continue" ? window.I18N.t("接著做完剛才中斷的工作。先看哪些已經做好，不要重做。")
+    : way === "test" ? window.I18N.t("請把測試跑一次，沒過就修好。") : asked.text;
   if (input.value.trim() && input.value !== text) return toast("輸入框裡還有沒送出的字，先送出或清掉再試。");
   const key = speakerId(msgs[at]);
   if (!/^\s*@/.test(text) && ORDER.includes(key)) pick(key);
   input.value = text;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.focus();
-  toast(way === "continue" ? "按送出就會接著做。" : "訊息放回輸入框了，按送出就會再試一次。");
+  toast(way === "test" ? "按送出就會開始測。" : way === "continue" ? "按送出就會接著做。" : "訊息放回輸入框了，按送出就會再試一次。");
 }
 async function checkHost(button) {
   button.disabled = true;
@@ -1007,6 +1038,7 @@ function render() {
   const fresh = !!cur && !msgs.length && !runs.length;
   document.body.classList.toggle("fresh", fresh);
   $("#resetBtn").hidden = !cur || !msgs.length;
+  Past.show(anyPast);
   if (fresh) h = `<h2 class="hello">「<span class="no-i18n">${esc(cur.name)}</span>」今天要做什麼？</h2>`;
   // A sync or another writer's review can redraw the room while someone is reading a card. Keep that card as it is.
   const expanded = [...box.querySelectorAll(".live .live-process details[open]")].map(el => el.closest(".live").id);
@@ -1063,7 +1095,7 @@ function liveHTML(r) {
     <div class="who"><b class="no-i18n">${esc(speaker(r))}</b>${awayTag(r.remote_target)}<span class="elapsed"></span>
     ${r.analysis ? `<button type="button" class="fold" data-fold aria-expanded="false" hidden>${foldLabel(false)}</button><button type="button" class="stop-reply" data-stop="${esc(r.run_id)}" aria-label="停止 ${esc(speaker(r))}">停止 <span class="no-i18n">${esc(speaker(r))}</span></button>` : ""}</div>
     ${stepHTML(r.step)}
-    <div class="live-process"></div><div class="body"></div><div class="live-approvals">${waitingHTML(r.approvals || [], r)}</div>
+    <div class="live-process"></div><div class="body"></div><div class="live-stuck" role="status" hidden></div><div class="live-approvals">${waitingHTML(r.approvals || [], r)}</div>
     </div>
   </div>`;
 }
@@ -1123,6 +1155,13 @@ function renderLive() {
         open.insertAdjacentHTML("beforeend", processInside(said, r.tools, answers));
       }
       el.stepsKey = steps;
+    }
+    const stuck = r.stuck ? `${r.stuck}${LiveTask.lead()?.run_id === r.run_id ? "+" : ""}` : "", note = el.querySelector(".live-stuck");
+    if (note.dataset.at !== stuck) {
+      note.dataset.at = stuck;
+      note.hidden = !stuck;
+      note.innerHTML = stuck && `<span>同樣的問題已經出現 ${r.stuck} 次，可能卡住了。</span>` +
+        (stuck.endsWith("+") ? `<button type="button" class="btn soft sm" data-relieve>換人接手</button>` : "");
     }
     // The box below shows only its newest words.
     const key = r.text.length + ":" + end;
@@ -1488,7 +1527,7 @@ const POLICY_NAMES = {manual: "一律詢問", auto: "自動", allow: "一律同�
 const POLICY_WHY = {
   manual: "要權限時會在對話裡跳出卡片，你同意了才繼續。它本來就能做的小事不會問。",
   auto: "常見的事直接做，少見的才跳出卡片問你。",
-  allow: "要權限時都直接同意，不會跳出卡片。",
+  allow: "要權限時都直接同意，只有危險的事會跳出卡片。",
 };
 /* The folder's setting as a run feels it: a run keeps the setting it started with, and asks again once that changes. */
 const policyFor = (run) => !cur || !chatPolicy ? "" : run && run.auto_revision !== chatPolicy.revision ? "manual" : chatPolicy.mode || "manual";
@@ -1674,7 +1713,7 @@ $("#approvalHint").onclick = (e) => { if (e.target.closest(".ask")) policyManage
 
 /* Who does what, in order, and who may change files. Shown before anything is sent. */
 const askText = {interactive: "會先問你", ssh_interactive: "會先問你", legacy_handoff: "接手前會先問你"};
-const policyAsks = {auto: "一般的事不問你", allow: "都不會先問你"};
+const policyAsks = {auto: "一般的事不問你", allow: "危險的事才問你"};
 const assignBox = $("#assignBox");
 let reviewing = null, editingSteps = null;
 function planRights(steps) {
@@ -3769,7 +3808,7 @@ function showEmpty() {
   ++projectRequest;
   Teams.set(null,true);
   $("#journalBtn").hidden = true;
-  $("#msgs").hidden = true; $("#empty").hidden = false; $("#composer").hidden = true; $("#resetBtn").hidden = true;
+  $("#msgs").hidden = true; $("#empty").hidden = false; $("#composer").hidden = true; $("#resetBtn").hidden = $("#pastBtn").hidden = true;
   $("#previewBtn").hidden = true; $("#preview").hidden = true; document.body.classList.remove("previewing", "pv-wide");
   $("#msgs").innerHTML = ""; $("#pname").textContent = ""; $("#ppath").textContent = ""; document.body.classList.remove("fresh");
   selectAgentStatuses();
@@ -3828,7 +3867,7 @@ async function openProject(id) {
   const changed = cur?.id !== id;
   const saved = changed && switchComposer(id);
   reviewCache.clear();
-  cur = j.project; msgs = j.messages; runs = j.runs;
+  cur = j.project; msgs = j.messages; runs = j.runs; anyPast = j.past;
   LiveTask.setPaused(j.paused);
   nextPrompt = j.next_prompt;
   Teams.set(j.teams, changed, saved?.team);
@@ -3907,6 +3946,11 @@ function connect(id) {
       if (!r) return;
       takeStep(r, ev);
       queueLive();
+    } else if (ev.type === "stuck") {
+      const r = runs.find(r => r.run_id === ev.run_id);
+      if (!r) return;
+      r.stuck = ev.times;
+      queueLive();
     } else if (["approval_requested", "approval_responding", "approval_resolved", "approval_cancelled"].includes(ev.type)) {
       const run = runs.find(r => r.run_id === ev.run_id);
       if (!run) return;
@@ -3939,6 +3983,7 @@ function connect(id) {
       LiveTask.setPaused(null);
       Teams.set(null, true);
       paired = false;
+      if (msgs.length) anyPast = true;
       msgs = []; runs = []; render();
     }
   };
@@ -3963,6 +4008,7 @@ $("#msgs").addEventListener("click", e => {
   if (help) return helpWith(help);
   const card = e.target.closest("[data-fold], .folded .said")?.closest("[data-reply]");
   if (card && (e.target.closest("[data-fold]") || (!e.target.closest("a, button, summary, .err-box") && !String(getSelection())))) return foldReply(card);
+  if (e.target.closest("[data-relieve]")) return $("#taskChange").click();
   const button = e.target.closest("[data-stop]");
   if (button) stopRun(button.dataset.stop);
 });
@@ -4216,7 +4262,7 @@ function notYet() {
 
 async function resetChat() {
   if (!cur || runs.length) return;
-  if (!confirm("開始新對話？\n目前的對話會封存起來，夥伴都從頭開始。")) return;
+  if (!confirm("開始新對話？\n目前的對話會收進「以前的對話」，夥伴都從頭開始。")) return;
   try { await api(`/projects/${cur.id}/reset`, { method: "POST" }); msgs = []; render(); } catch (e) { toast(e.message); }
 }
 
@@ -4526,7 +4572,7 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     return;
   }
-  if (assignBox.open || $("#teamBox").open || locationBox.open || $("#cliEditor").open || $("#policyConfirm").open) return;
+  if (assignBox.open || $("#teamBox").open || locationBox.open || $("#cliEditor").open || $("#policyConfirm").open || Past.isOpen || Notes.isOpen) return;
   if (e.key === "Escape" && popState.agent) { e.preventDefault(); const at = popState.at; closeAgentPopover(); at?.focus(); return; }
   if (e.key === "Escape" && document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); return; }
   if (e.key === "Escape" && !$("#lightbox").hidden) { $("#lightbox").hidden = true; return; }

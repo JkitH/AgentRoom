@@ -383,6 +383,17 @@ class Channel(rpc_stdio.Channel):
             self.update_patch(iid, item["changes"])
         elif kind in ("commandExecution", "fileChange", "agentMessage"):
             self.items[iid] = item
+        checked = getattr(self.acc, "checked", None) if done else None
+        if checked and kind == "commandExecution":
+            checked.ran(item["command"], item.get("exitCode"), item.get("aggregatedOutput"))
+        elif checked and kind == "fileChange":
+            for change in item["changes"]:
+                if item["status"] == "completed":
+                    checked.edited(change["path"])
+                if item["status"] != "declined":
+                    checked.tried(change["path"], item["status"] == "failed")
+        elif checked and kind == "mcpToolCall":
+            checked.elsewhere()
         if kind == "commandExecution":
             if not done:
                 self.acc.tool("執行指令", item["command"][:160])

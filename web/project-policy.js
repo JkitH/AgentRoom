@@ -8,15 +8,15 @@ const policyManager = (() => {
   const CHOICES = [
     ["manual", "一律詢問", "夥伴要權限時，每次都先問你。"],
     ["auto", "自動", "一般的事直接做，少見的才問你。"],
-    ["allow", "一律同意", "夥伴要權限時，都直接同意。"],
+    ["allow", "一律同意", "都直接同意，只有危險的事會先問你。"],
   ];
   // Asking less needs one more yes: [title, what can happen, the button that agrees]
   const CONFIRM = {
     auto: ["一般的事都不用問你？", "夥伴可能會直接改到或刪掉檔案，連這個資料夾外面的也有可能。之後加進來的夥伴也一樣。", "好，不用問我"],
-    allow: ["什麼事都不用問你？", "夥伴執行指令、改檔案、連上網路、使用外部工具，都不會先問你。可能會直接改到或刪掉檔案，連這個資料夾外面的也有可能。之後加進來的夥伴也一樣。", "好，一律同意"],
+    allow: ["以後都不用問你？", "只有危險的事還是會先問你，例如刪掉整個資料夾。夥伴執行指令、改檔案、連上網路、使用外部工具，都不會先問你。可能會直接改到或刪掉檔案，連這個資料夾外面的也有可能。之後加進來的夥伴也一樣。", "好，一律同意"],
   };
-  const DONE = {manual: "改好了，之後都會先問你", auto: "改好了，從下一則訊息開始，一般的事不用問你", allow: "改好了，從下一則訊息開始都不用問你"};
-  const TEAM_DONE = {manual: "改好了，之後都會先問你", auto: "改好了，這次任務從下一步開始，一般的事不用問你", allow: "改好了，這次任務從下一步開始都不用問你"};
+  const DONE = {manual: "改好了，之後都會先問你", auto: "改好了，從下一則訊息開始，一般的事不用問你", allow: "改好了，從下一則訊息開始，只有危險的事會先問你"};
+  const TEAM_DONE = {manual: "改好了，之後都會先問你", auto: "改好了，這次任務從下一步開始，一般的事不用問你", allow: "改好了，這次任務從下一步開始，只有危險的事會先問你"};
   let pid, data, error, saving, generation = 0;
   let policyStream = null;
   const path = (id) => `/projects/${id}/approval-policy`;
@@ -190,6 +190,7 @@ const policyManager = (() => {
       const far = data.agents.filter((row) => row.mode === "ssh_interactive" && row.target && row.target !== data.remote && row.state !== "off")
         .map((row) => `<li><span class="no-i18n">${esc(row.name)}</span> · <span>${esc(at(hostLabel(row.target)))}</span></li>`).join("");
       if (data.mode !== "manual") body += `<details class="policy-more"><summary>哪些事還是會先問我</summary><ul>
+        <li>危險的事，例如刪掉整個資料夾、清空資料庫</li>
         <li>大家各做一版的時候</li>
         <li>分工合作的時候（可以在那次任務裡另外改）</li>${far}${still.map((row) => `<li><span class="no-i18n">${esc(row.name)}</span>：${STILL_ASKS[row.agent] || "少見的動作"}</li>`).join("")}</ul></details>`;
     }

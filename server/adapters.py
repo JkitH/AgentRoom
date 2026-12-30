@@ -15,6 +15,7 @@ import codex_stdio
 import handoff
 import hermes_stdio
 import quota
+from checked import Checked
 from review_evidence import passed_count, test_runner
 
 import base64
@@ -76,6 +77,7 @@ class Acc:
         self.test_tools = {}
         self.test_snapshot = None
         self.test_revision = 0
+        self.checked = Checked()
         self.handoff_rejected = False
         self.delegation = None
         self.error = None
@@ -100,6 +102,7 @@ class Acc:
             run["stale"] = True
 
     def test_start(self, tid, name, params):
+        self.checked.start(tid, name, params)
         shell = name in ("Bash", "terminal", "run_command", "run_shell_command", "command")
         runner = test_runner(params.get("command") or params.get("CommandLine")) if shell and isinstance(params, dict) else None
         # Local worktrees also compare Git trees, so a later status command is harmless.
@@ -112,6 +115,7 @@ class Acc:
                 self.test_tools[tid] = (runner, self.test_revision)
 
     def test_end(self, tid, result):
+        self.checked.end(tid, result)
         pending = self.test_tools.pop(tid, None) if isinstance(tid, str) else None
         if not pending or not isinstance(result, dict) or result.get("interrupted"):
             return
@@ -207,6 +211,8 @@ def claude_parse(ev: dict, acc: Acc):
                 else:
                     if not ev.get("parent_tool_use_id"):
                         acc.test_start(b.get("id"), b.get("name"), b.get("input"))
+                    elif b.get("name") in ("Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"):
+                        acc.checked.elsewhere()
                     acc.tool(b.get("name", "tool"), summarize_input(b.get("input")))
             elif b.get("type") == "text" and not acc.streamed:
                 acc.text_delta(b.get("text", ""))
@@ -490,6 +496,8 @@ def codex_parse(ev: dict, acc: Acc):
                 if not runner and not acc.test_snapshot:
                     acc.files_changed()
                 code = item.get("exit_code")
+                acc.checked.open.pop(tid, None)
+                acc.checked.ran(item.get("command"), code, item.get("aggregated_output"))
                 if runner and type(code) is int and item.get("status") in ("completed", "failed"):
                     if code != 0 or item["status"] == "completed":
                         acc.record_test(runner, code, item.get("passed") or
@@ -501,9 +509,12 @@ def codex_parse(ev: dict, acc: Acc):
             if item.get("status") not in ("declined", "cancelled"):
                 acc.files_changed()
             for change in item.get("changes") or []:
+                if item.get("status") not in ("declined", "cancelled", "failed"):
+                    acc.checked.edited(change.get("path", ""))
                 acc.tool("修改檔案", change.get("path", ""))
         elif kind == "item.started" and item_type == "mcp_tool_call":
             acc.files_changed()
+            acc.checked.elsewhere()
             acc.tool(item.get("tool") or "MCP", item.get("server") or "")
 
 

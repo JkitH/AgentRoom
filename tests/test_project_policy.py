@@ -354,6 +354,27 @@ class ProjectPolicies(ProjectService):
                 self.api(self.base + "stop", {})
                 self.wait_done(self.pid, 15)
 
+    def test_dangerous_requests_wait_whatever_the_setting(self):
+        (self.project / "d2-mode").write_text("asks")
+        (self.project / "d2-asks").write_text("npm test\nrm -rf ~\nls\ngit reset --hard")
+        for mode in ("auto", "allow"):
+            with self.subTest(mode=mode):
+                self.api(self.base + "send", dict(agent="codex", text="check", expected_policy_revision=self.policy(mode)))
+                card = self.pending()
+                self.assertEqual((card["danger"], card["supported_decisions"]), (["wipe"], ["deny", "allow_once"]))
+                with self.assertRaises(HTTPError) as refused:
+                    self.decide(card, "allow_run")
+                refused.exception.close()
+                self.decide(card, "deny")
+                card = self.pending()
+                self.assertEqual(card["danger"], ["discard"])
+                self.decide(card, "allow_once")
+                msg = self.wait_done(self.pid, 10)
+                self.assertFalse(msg.get("error"), msg)
+                self.assertEqual((self.project / "d2-answers").read_text().split(), ["accept", "decline", "accept", "accept"])
+                self.assertEqual([(a["decision_source"], a.get("danger")) for a in msg["approvals"]],
+                                 [("project_policy", None), ("manual", ["wipe"]), ("project_policy", None), ("manual", ["discard"])])
+
     def test_hermes_instance_handoff_and_restricted_request(self):
         self.assertEqual(setup_hermes(self), self.pid)
         rev = self.policy()

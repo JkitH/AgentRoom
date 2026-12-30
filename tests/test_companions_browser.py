@@ -325,6 +325,8 @@ class CompanionsBrowser(ProjectService):
         expect(page.locator("#attachBtn")).to_be_focused()
         expect(page.locator("#quotaOption")).to_be_hidden()
         page.keyboard.press("ArrowUp")
+        expect(page.locator("#notesBtn")).to_be_focused()
+        page.keyboard.press("ArrowUp")
         expect(page.locator("#skillsBtn")).to_be_focused()
         page.keyboard.press("Enter")
         expect(page.locator("#skillsBox")).to_be_visible()

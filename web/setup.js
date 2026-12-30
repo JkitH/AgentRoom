@@ -138,7 +138,7 @@ const Setup = (function setup() {
     const approval = AG[who]?.approval;
     const auto = ["interactive", "ssh_interactive"].includes(approval?.mode) && askNow(approval.target) !== "manual";
     const ssh = ["ssh_interactive", "ssh_unavailable"].includes(approval?.mode);
-    const asks = auto ? `<span>${chatPolicy.mode === "allow" ? "什麼事都不會先問你，會直接做。" : "一般的事不會先問你，會直接做。"}</span>` : "";
+    const asks = auto ? `<span>${chatPolicy.mode === "allow" ? "除了危險的事，都不會先問你，會直接做。" : "一般的事不會先問你，會直接做。"}</span>` : "";
     const notice = ssh ? [onPlace(approval.target), approval.mode === "ssh_unavailable" ? "<span>現在連不上</span>" : asks].filter(Boolean).join(" · ")
       : auto ? asks : esc(aname(who)) + " 會直接執行指令，不會先問你。";
     return `<form class="first"><input aria-label="第一句話" placeholder="跟 ${esc(aname(who))} 說…" maxlength="300" autocomplete="off"><button class="go" aria-label="送出並開始" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>` +

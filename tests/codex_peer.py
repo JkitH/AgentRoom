@@ -185,6 +185,24 @@ def run(initialize):
             (cwd / "first").touch(exist_ok=False)
         else:
             assert reply["result"] == {"decision":"decline"}
+    if mode == "work":
+        # What it did, as its tools report it. Nothing is run.
+        for n, given in enumerate(json.loads((cwd / "d2-items").read_text())):
+            item = {"id": f"did-{n}", "status": "completed", **given}
+            event("item/started", item=dict(item, status="inProgress"))
+            event("item/completed", item=item)
+        while (cwd / "d2-hold").exists() and not (cwd / "release").exists():
+            time.sleep(.01)
+        event("item/completed", item={"id": "said", "type": "agentMessage", "text": "finished"})
+    if mode == "asks":
+        # One request a line. Nothing here is ever run, only the answers are kept.
+        answers = []
+        for n, command in enumerate((cwd / "d2-asks").read_text().splitlines(), 1):
+            approval(n, "commandExecution", item=f"ask-{n}", command=command, cwd=str(cwd))
+            answers.append(read()["result"]["decision"])
+            event("serverRequest/resolved", requestId=n)
+        (cwd / "d2-answers").write_text("\n".join(answers))
+        event("item/completed", item={"id": "said", "type": "agentMessage", "text": "finished"})
     if mode == "exit":
         approval(1, "commandExecution", command="touch never", cwd=str(cwd))
         while not (cwd / "release").exists():

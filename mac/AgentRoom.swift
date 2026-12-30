@@ -289,7 +289,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 turnFinished(e)
             }
         }
-        followQuestions(j["waiting"] as? [[String: Any]] ?? [], quiet: firstLook)
+        waitingSnapshot = j["waiting"] as? [[String: Any]] ?? []
+        // Someone who keeps failing at the same thing is told once, and never counts as a question.
+        followQuestions(waitingSnapshot + (j["stuck"] as? [[String: Any]] ?? []), quiet: firstLook)
         updateStatusIcon()
         stayAwake(projectsSnapshot.contains { $0["busy"] as? Bool ?? false })
     }
@@ -312,7 +314,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     /// Say each open question once, and again when the service says a reminder is due. An answer, from here or
     /// from a phone, takes its notification away.
     func followQuestions(_ list: [[String: Any]], quiet: Bool) {
-        waitingSnapshot = list
         var now: [String: Int] = [:]
         for w in list {
             guard let id = w["id"] as? String else { continue }
@@ -338,7 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if userIsWatching(pid) { return }
         let c = UNMutableNotificationContent()
         let name = w["name"] as? String ?? ""
-        c.title = again ? ui("\(name) 還在等你", "\(name) is still waiting for you") : ui("\(name) 在等你決定", "\(name) needs your answer")
+        c.title = w["kind"] as? String == "stuck" ? ui("\(name) 好像卡住了", "\(name) may be stuck") : again ? ui("\(name) 還在等你", "\(name) is still waiting for you") : ui("\(name) 在等你決定", "\(name) needs your answer")
         c.subtitle = w["project"] as? String ?? ""
         c.body = question(w["kind"] as? String ?? "", w["target"] as? String ?? "")
         c.sound = .default
@@ -348,7 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "agentroom-waiting-" + id, content: c, trigger: nil)) { err in
             if let err = err { NSLog("AgentRoom: notification failed: \(err)") }
         }
-        if !NSApp.isActive {
+        if !NSApp.isActive && w["kind"] as? String != "stuck" {
             waitingUnseen.insert(id)
             updateBadge()
         }
@@ -363,6 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "bash", "hermes": return ui("想執行一個指令", "It wants to run a command")
         case "network": return ui("想連上網路", "It wants to use the network")
         case "worktree", "direct", "legacy_handoff": return ui("準備好了，等你同意就開始", "It is ready to start once you agree")
+        case "stuck": return ui("同樣的問題一直出現，可以換人接手或先停下來", "The same problem keeps coming back. You can hand it over or stop it")
         case "team": return ui("團隊停下來等你決定", "The team stopped for your decision")
         default: return ui("有一件事要你決定", "Something needs your answer")
         }

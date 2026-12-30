@@ -135,7 +135,7 @@ class ProjectPolicyBrowser(ProjectService):
         ask.click()
         page.locator('#askMenu [data-ask="allow"]').click()
         dialog = page.locator("#policyConfirm")
-        expect(dialog.locator("h2")).to_have_text("什麼事都不用問你？")
+        expect(dialog.locator("h2")).to_have_text("以後都不用問你？")
         expect(dialog).to_contain_text("連上網路、使用外部工具")
         dialog.locator("[value=enable]").click()
         expect(ask).to_have_text("一律同意", timeout=20_000)
@@ -254,7 +254,7 @@ class ProjectPolicyBrowser(ProjectService):
         expect(line).to_contain_text("一律同意")
         expect(line).not_to_contain_text("會先問你")
         expect(line).to_have_class(re.compile(r"\ballow\b"))
-        expect(line.locator(".explain")).to_have_attribute("aria-label", "目前資料夾的設定。要權限時都直接同意，不會跳出卡片。")
+        expect(line.locator(".explain")).to_have_attribute("aria-label", "目前資料夾的設定。要權限時都直接同意，只有危險的事會跳出卡片。")
         # Changed in another tab while settings is open: only that line follows, so a half-typed field stays.
         page.locator("#spExtraHosts").evaluate("(e) => { e.value = 'still typing'; }")
         policy = self.api(self.route)

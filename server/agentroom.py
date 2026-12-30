@@ -55,7 +55,9 @@ import hermes_instances
 import hermes_worktree
 import handoff
 import live_plan
+import folder_notes
 import next_prompt
+import past_chats
 import quota
 import team_room
 import reminders
@@ -1763,7 +1765,7 @@ CARRY_ON = "接續剛才中斷的任務。先確認現有檔案與已完成的�
 
 def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str, cfg: dict, fresh: bool,
                  folder_note: str | None = None, automatic: bool = False, instance_key="", instance_name="",
-                 analysis=False, worktree=False, direct=False, english_replies=False) -> str:
+                 analysis=False, worktree=False, direct=False, english_replies=False, notes=()) -> str:
     name = instance_name or AGENTS[agent]["name"]
     others = "、".join(AGENTS[a]["name"] for a in ORDER if a != agent)
     if agent == "hermes" and instance_name:
@@ -1787,6 +1789,7 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
     if not fresh and not analysis:
         user_text += "\n\n" + TURN_REMINDER
     user_text += "\n\n" + (ENGLISH_REPLIES if english_replies else "請用使用者的語言回覆。")
+    remember = folder_notes.told(notes, None if fresh or analysis else st.get("notes", {}).get(instance_key or agent, ""))
     if analysis:
         history = render_history(prior, cfg["context_chars"], cfg["per_message_chars"], project["path"])
         instruction = ("你是本輪唯一的寫入者，請直接修改這個專案。" if direct else
@@ -1796,6 +1799,7 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
             instruction += ("若有改檔且使用者沒有指定回覆格式，請在最後回覆開頭用一到三個短句條列實際完成的改動，"
                             "每項用動詞開頭，以使用者看得懂的方式說明效果。測試、限制和後續建議請另外寫。")
         return (f"你是 {name}，{instruction}請獨立作答。\n"
+                + (remember + "\n\n" if remember else "")
                 + (f"【之前的對話紀錄】\n{history}\n\n" if history else "")
                 + "【本次問題】\n" + user_text)
     parts = []
@@ -1810,6 +1814,9 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
             f"對話紀錄裡 {others} 說的話與做的事是他們的，不是你的；需要時可直接看專案資料夾裡的實際檔案確認。\n"
             "要給使用者看圖片時，把圖存在專案資料夾裡，用 Markdown 圖片語法 ![說明](圖片完整路徑)，AgentRoom 會直接顯示。\n"
             + WORK_STANDARD)
+    if remember:
+        parts.append(remember)
+    if fresh:
         history = prior
     else:
         history = prior[st["seen"].get(instance_key or agent, 0):]
@@ -1890,6 +1897,12 @@ def waiting_list(pid):
     return found + ([team] if team else [])
 
 
+def stuck_list(pid):
+    """Everyone in this folder who keeps failing at the same thing. They go on by themselves, so nothing is asked."""
+    return [{"id": turn.run_id + "-stuck", "name": turn.identity.get("instance_name") or AGENTS[turn.agent]["name"], "kind": "stuck"}
+            for turn in project_turns(pid) if turn.agent in AGENTS and turn.acc and turn.acc.checked.stuck]
+
+
 def waiting_agent(pid):
     return next((w["agent"] for w in waiting_list(pid)), None)
 
@@ -1968,6 +1981,7 @@ class Turn:
         self.live_text = ""
         self.live_thought_end = 0  # live_text[:live_thought_end] is what it said on the way
         self.acc = None  # the accumulator of the attempt that is streaming now
+        self.notes = []  # what the person wants remembered here, as this run was told
         self.tools = []
         self.user_msg = None
         self.run_id = uuid.uuid4().hex[:16]
@@ -2264,6 +2278,7 @@ class Turn:
                 "approval": self.approval(), "auto_revision": self.auto_revision,
                 "readonly": self.parallel and not (self.worktree or self.direct_write),
                 "step": self.step_info(), "run_id": self.run_id, "team": bool(self.team_item), "analysis": self.parallel and not self.steps and not self.team_item and not self.task, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "thought_end": self.live_thought_end, "tools": list(self.tools),
+                "stuck": self.acc.checked.stuck if self.acc else 0,
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
 
     @property
@@ -2316,10 +2331,17 @@ class Turn:
         publish(self.pid, {"type": kind, "run_id": self.run_id, "approval": record, "thought_end": self.live_thought_end})
 
     def new_acc(self):
+        if self.acc and self.acc.checked.stuck:
+            self.emit_stuck(0)  # a new attempt starts with a clean slate
         self.acc = Acc(self.emit_text, self.emit_tool, self.mark_thought)
         if self.worktree and not self.host:
             self.acc.test_snapshot = lambda: wt.test_tree(self.cwd)
+        self.acc.checked.on_stuck = self.emit_stuck
         return self.acc
+
+    def emit_stuck(self, times):
+        with LOCK:
+            publish(self.pid, {"type": "stuck", "run_id": self.run_id, "times": times})
 
     def mark_thought(self):
         """Everything it said so far was on the way. Its next words start a new message."""
@@ -2449,6 +2471,7 @@ class Turn:
             argv = [self.custom["command"], *self.custom["args"]]
             return self.run_process(argv, user_text, user_text, None, env)
 
+        self.notes = folder_notes.load(room(self.pid))
         msgs = [] if self.team_item else self.shared_history if self.parallel else messages(self.pid)
         st = state(self.pid)
         session = None if fresh else st["sessions"].get(self.key)
@@ -2511,7 +2534,7 @@ class Turn:
                 note = (f"這個專案資料夾在使用者的 {LN()} 上（{self.project['path']}），不在你這台機器上，"
                         "你這一輪看不到也改不了裡面的檔案；請根據對話內容協助，需要檔案內容時請使用者或其他 agent 提供。\n")
             prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None,
-                                  folder_note=note, automatic=bool(self.phase), analysis=self.parallel,
+                                  folder_note=note, automatic=bool(self.phase), analysis=self.parallel, notes=self.notes,
                                   worktree=self.worktree, direct=self.direct_write, english_replies=self.english_replies)
             if not self.host:
                 prompt = to_remote(prompt, cfg)
@@ -2549,7 +2572,7 @@ class Turn:
             return self.run_process(argv, prompt, None, session, env, driver_request=req)
         else:
             prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None,
-                                  automatic=bool(self.phase), instance_key=self.key,
+                                  automatic=bool(self.phase), instance_key=self.key, notes=self.notes,
                                   instance_name=self.identity.get("instance_name", ""), analysis=self.parallel,
                                   worktree=self.worktree, direct=self.direct_write, english_replies=self.english_replies)
             ac = dict(cfg["agents"].get(self.agent, {}), analysis=self.parallel, worktree=self.worktree or self.direct_write)
@@ -2833,6 +2856,9 @@ class Turn:
         msg.update(fold_thought(msg["text"], thought, said, whole))
         if self.worktree and acc.test_runs:
             msg["test_runs"] = acc.test_runs
+        elif not (self.worktree or self.custom or self.stopped):
+            if checked := acc.checked.verdict(self.project["path"] if not self.host and not self.remote else None):
+                msg["checked"] = checked
         chosen = self.configured.get("model", "") if self.agent == "hermes" else cfg["agents"].get(self.agent, {}).get("model") or ""
         if self.agent == "gemini" and self.parallel and self.proc and not acc.model and not self.host:
             acc.model = gemini_model_from_log(self.started / 1000)
@@ -3082,6 +3108,7 @@ class Turn:
                 st.setdefault("session_models", {})[self.key] = self.session_route
             if st["sessions"].get(self.key) and worked:
                 st["seen"][self.key] = len(messages(self.pid))
+                st.setdefault("notes", {})[self.key] = folder_notes.mark(self.notes)
                 st.setdefault("unread", {}).pop(self.key, None)  # This run was given them.
             if msg.get("unread"):
                 st.setdefault("unread", {})[self.key] = [update.message["id"] for update in late]
@@ -4953,6 +4980,7 @@ class Handler(BaseHTTPRequestHandler):
                 # The Mac app says each one once, then again whenever its step grows. An answer takes it off the list.
                 "waiting": [{**w, "pid": x["id"], "project": x["name"], "step": reminders.step(w["asked"], now_ms())}
                             for x in ps for w in waiting_list(x["id"])],
+                "stuck": [{**s, "pid": x["id"], "project": x["name"]} for x in ps for s in stuck_list(x["id"])],
                 "agents": {a: AGENTS[a] for a in ORDER}})
         if p == ["host", "setup", "pair"] and method == "GET":
             with LOCK:
@@ -5096,7 +5124,8 @@ class Handler(BaseHTTPRequestHandler):
             if rest == ["messages"] and method == "GET":
                 st = state(pid)
                 with LOCK:
-                    snapshot = {"messages": messages(pid), **live_state(pid), "policy": project_policy(pr)}
+                    snapshot = {"messages": messages(pid), **live_state(pid), "policy": project_policy(pr),
+                                "past": past_chats.any_kept(room(pid))}
                 cfg = load_config()
                 if is_host(pr):
                     pr = {**pr, "local": host_local(pr, cfg)}
@@ -5372,15 +5401,46 @@ class Handler(BaseHTTPRequestHandler):
                     PAUSED.pop(pid, None)
                     save_unfinished(pid)
                     drop_guess(pid, wait=False)
-                    d = room(pid)
-                    if d.exists() and any((d / n).exists() for n in ("chat.jsonl", "state.json")):
-                        arc = d / "archive" / time.strftime("%Y%m%d-%H%M%S")
-                        arc.mkdir(parents=True, exist_ok=True)
-                        for n in ("chat.jsonl", "state.json", "meetings.json"):
-                            if (d / n).exists():
-                                os.replace(d / n, arc / n)
+                    past_chats.put_away(room(pid))
                 publish(pid, {"type": "reset"})
                 return self.send_json({"ok": True})
+            if rest == ["past"] and method == "GET":
+                query = (qs.get("q") or [""])[0][:200]
+                return self.send_json({"chats": past_chats.listing(room(pid), query)})
+            if len(rest) == 2 and rest[0] == "past" and method in ("GET", "POST"):
+                folder = past_chats.folder_of(room(pid), rest[1])
+                if not folder:
+                    return self.send_json({"error": "找不到這段對話"}, 404)
+                if method == "GET":
+                    return self.send_json({"messages": past_chats.load(folder / "chat.jsonl")})
+                with LOCK:
+                    if project_turns(pid) or team_busy(pid):
+                        return self.send_json({"error": "夥伴還在忙，做完再換回這段對話。"}, 409)
+                    if PAUSED.get(pid):
+                        return self.send_json({"error": "還有一件工作停在一半，先按「繼續」做完，或按「另開任務」。"}, 409)
+                    drop_guess(pid, wait=False)
+                    if not past_chats.take_back(room(pid), rest[1]):
+                        return self.send_json({"error": "找不到這段對話"}, 404)
+                    publish(pid, {"type": "reset"})
+                    publish(pid, {"type": "sync", "policy": project_policy(pr), "messages": messages(pid), **live_state(pid)})
+                touch_project(pid)
+                return self.send_json({"ok": True})
+            if rest == ["notes"] and method in ("GET", "POST"):
+                with LOCK:
+                    kept = folder_notes.load(room(pid))
+                    if method == "POST":
+                        body = self.body_json()
+                        if set(body) != {"notes", "revision"}:
+                            return self.send_json({"error": "格式不對"}, 400)
+                        if body["revision"] != folder_notes.mark(kept):
+                            return self.send_json({"error": "別的地方剛改過，請看一下再存。", "notes": kept,
+                                                   "revision": folder_notes.mark(kept)}, 409)
+                        try:
+                            kept = folder_notes.checked(body["notes"])
+                        except ValueError as exc:
+                            return self.send_json({"error": str(exc)}, 400)
+                        write_json(room(pid) / "notes.json", {"notes": kept})
+                return self.send_json({"notes": kept, "revision": folder_notes.mark(kept)})
             if rest == ["events"] and method == "GET":
                 return self.sse(pid)
             if rest == ["approval-policy", "events"] and method == "GET":

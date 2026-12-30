@@ -28,7 +28,7 @@ cp "$src/templates/info/exclude" "$dest/share/git-core/templates/info/"
 mkdir "$dest/source"
 cp "$src/COPYING" "$dest/"
 cp "$cache/$archive" "${0:A}" "${0:A:h}/download.sh" "$dest/source/"
-lipo "$dest/bin/git" -verify_arch arm64 x86_64
+for arch in arm64 x86_64; do lipo "$dest/bin/git" -verify_arch $arch; done  # newer tools take one at a time
 codesign --force --sign - "$dest/bin/git"
 codesign --verify --strict --all-architectures "$dest/bin/git"
 "$dest/bin/git" --version

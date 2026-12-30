@@ -16,7 +16,7 @@ trap 'rm -rf -- "$work"' EXIT
 res="$app/Contents/Resources"
 codesign --verify --strict --deep --all-architectures "$app"
 for exe in "$app/Contents/MacOS/AgentRoom" "$res/Python/bin/python3" "$res/Git/bin/git"; do
-  lipo "$exe" -verify_arch arm64 x86_64
+  for arch in arm64 x86_64; do lipo "$exe" -verify_arch $arch; done  # newer tools take one at a time
   codesign --verify --strict --all-architectures "$exe"
 done
 
