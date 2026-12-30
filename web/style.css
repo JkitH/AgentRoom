@@ -1,4 +1,4 @@
-/* AgentRoom: a room where the companions stand behind one shared desk.
+/* CoMons: a room where the companions stand behind one shared desk.
    Quiet neutral surfaces in light and dark; colour belongs to the characters (--c on each element). */
 :root {
   --wall: #F2F2EF; --paper: #FFFFFF; --side: #E8E8E4; --floor: #DEDDD9; --code: #EBEBE7;

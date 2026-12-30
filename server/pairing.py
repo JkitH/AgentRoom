@@ -54,7 +54,7 @@ def install_args(target: str, ssh: str, known_hosts_option: str, *, prompt: bool
 
 def update_gate(root: Path, target: str, public_key: str, known_hosts_option: str) -> str:
     """Reinstall the gate with the user's own SSH login, never prompting. Return why it failed, or ""."""
-    with tempfile.TemporaryDirectory(prefix="AgentRoom-update-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="CoMons-update-") as tmp:
         archive = pack_gate(root, Path(tmp), public_key)
         ssh = os.environ.get("AGENTROOM_SSH", "/usr/bin/ssh")
         try:
@@ -69,7 +69,7 @@ def update_gate(root: Path, target: str, public_key: str, known_hosts_option: st
 
 def install_gate(root: Path, target: str, public_key: str, known_hosts_option: str):
     """Open the system Terminal so OpenSSH owns host verification and password prompts."""
-    with tempfile.TemporaryDirectory(prefix="AgentRoom-pair-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="CoMons-pair-") as tmp:
         work = Path(tmp)
         pack_gate(root, work, public_key)
         script = work / "連接 Mac mini.command"
@@ -119,7 +119,7 @@ def terminal_login(work: Path, target: str, ssh: str, known_hosts_option: str) -
         pending = work / "result.tmp"
         pending.write_text(reason)
         pending.replace(work / "result")
-    print("門衛已安裝，請回到 AgentRoom 查看連線結果。" if reason == "ok" else reason)
+    print("門衛已安裝，請回到 CoMons 查看連線結果。" if reason == "ok" else reason)
     return 0 if reason == "ok" else 1
 
 

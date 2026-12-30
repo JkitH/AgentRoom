@@ -27,8 +27,8 @@ jobs:
         with:
           name: macos
           path: |
-            dist/AgentRoom-universal.dmg
-            dist/AgentRoom-universal.dmg.sha256
+            dist/CoMons-universal.dmg
+            dist/CoMons-universal.dmg.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -38,7 +38,7 @@ jobs:
         run: |
           version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' mac/Info.plist)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          digest=$(cut -d ' ' -f1 dist/AgentRoom-universal.dmg.sha256)
+          digest=$(cut -d ' ' -f1 dist/CoMons-universal.dmg.sha256)
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
           {
             echo '### Tested macOS build'

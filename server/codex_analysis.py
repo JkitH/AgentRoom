@@ -20,7 +20,7 @@ def analyze(proc, prompt, model, effort, write):
         send({"id": number, "method": method, "params": params})
 
     cwd = os.getcwd()
-    request(1, "initialize", {"clientInfo": {"name": "agentroom", "title": "AgentRoom", "version": "1"}})
+    request(1, "initialize", {"clientInfo": {"name": "agentroom", "title": "CoMons", "version": "1"}})
     item_id = None
     answer = ""
     has_final = False

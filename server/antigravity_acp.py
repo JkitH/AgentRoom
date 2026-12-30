@@ -12,7 +12,7 @@ TOOL_FIELDS = ("name", "kind", "args", "rawInput", "content", "locations", "titl
 
 
 def initialize():
-    return dict(protocolVersion=1, clientCapabilities={}, clientInfo={"name": "AgentRoom", "version": "1"})
+    return dict(protocolVersion=1, clientCapabilities={}, clientInfo={"name": "CoMons", "version": "1"})
 
 
 def compatible(result):

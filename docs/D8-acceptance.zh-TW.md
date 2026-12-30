@@ -9,7 +9,7 @@
 | macOS 15.1，暫存 HOME | 安裝真正的門衛，替換 SSH 傳輸與 Claude 程式 | 自動測試核對 API、卡片、檔案、程序及歷史，涵蓋正常與異常情境。 |
 | 同一台 Mac，傳輸替身 | 暫存門衛、Claude Code 2.1.153、`claude-sonnet-4-6` | 真實模型提出 Write。拒絕、允許一次和停止皆符合預期。 |
 | 同一台 Mac，OpenSSH 9.8p1，127.0.0.1 | 一次性金鑰、受限命令、系統 Python 3.9.6、門衛協議 v1 | 先以受控 CLI 驗證拒絕、允許和中斷，再以同版真實 Claude 驗證下表四種情境。 |
-| Chrome，繁中桌面、簡中 390 × 844 | 真實 AgentRoom HTTP 及 SSE，替身 SSH 和受控 CLI | 測試草稿、附件、主機變更、重整、兩分頁、鍵盤、換行及內容轉義。手機尺寸使用瀏覽器模擬。 |
+| Chrome，繁中桌面、簡中 390 × 844 | 真實 CoMons HTTP 及 SSE，替身 SSH 和受控 CLI | 測試草稿、附件、主機變更、重整、兩分頁、鍵盤、換行及內容轉義。手機尺寸使用瀏覽器模擬。 |
 | 外部 Mac | 待指定測試主機 | 尚未驗證跨機網路、實際配對、遠端帳號和 CLI 登入。 |
 | 外部 Linux | 待提供相容安裝路徑與測試主機 | 現行自動配對會執行 `xcode-select` 及 `/bin/zsh`。須先分離 macOS 安裝前置條件。 |
 
@@ -46,7 +46,7 @@ D8.1 的真實模型只驗證 Write。其他控制事件由測試程式產生。
 
 ## D8.3 Antigravity ACP
 
-在同一台 Mac，以暫存專案、一次性金鑰及 127.0.0.1 上的 OpenSSH 連到門衛。模型使用這台 Mac 已登入的 `agy` 1.5.31，回報 `gemini-4-hydrogen-high`。測試程式檢查原生卡片中的工具、目標和預期內容，再透過 AgentRoom API 決定或停止，最後檢查檔案。
+在同一台 Mac，以暫存專案、一次性金鑰及 127.0.0.1 上的 OpenSSH 連到門衛。模型使用這台 Mac 已登入的 `agy` 1.5.31，回報 `gemini-4-hydrogen-high`。測試程式檢查原生卡片中的工具、目標和預期內容，再透過 CoMons API 決定或停止，最後檢查檔案。
 
 **只有 CLI 主動詢問的操作才有卡片。** 第一次實測時，暫存檔直接建立，沒有收到核准請求。此輪未計入拒絕驗收。後續測試改在另一個暫存專案，使用相對檔名的提示，收到下列五次原生請求。尚未確定首次未詢問的原因。
 
@@ -87,7 +87,7 @@ python3 -B tests/check_hermes_gateway.py --gate-hermes /path/to/hermes
 
 Hermes 1.0 改由每個身分共用的常駐 gateway 執行工作，不再允許另開一個 TUI gateway。門衛因此改為連上執行中的 gateway，以 Hermes 給的核准編號逐項回覆，並只接收和取消自己送出的那一輪。`approvals.mode` 為 `off`、對話已開啟 yolo、身分或資料夾不符時，在送出訊息前就停止。
 
-唯讀分析和獨立改檔原本靠沙箱限制 Hermes 指令，但 1.0 的工作在 gateway 裡執行，沙箱管不到。AgentRoom 改為每輪另開一段只有檔案工具的對話（`read_file`、`search_files`、`write_file`、`patch`），由 Hermes 在每次改檔前詢問，再由 AgentRoom 自行核對後回答：
+唯讀分析和獨立改檔原本靠沙箱限制 Hermes 指令，但 1.0 的工作在 gateway 裡執行，沙箱管不到。CoMons 改為每輪另開一段只有檔案工具的對話（`read_file`、`search_files`、`write_file`、`patch`），由 Hermes 在每次改檔前詢問，再由 CoMons 自行核對後回答：
 
 - 唯讀分析一律拒絕改檔。獨立改檔只允許副本裡的一般檔案，路徑要寫完整，經過符號連結、指向 `.git` 或看不懂的要求都拒絕。
 - 對話開在空的暫存資料夾，Hermes 讀檔或檢查語法時就不會執行專案附帶的程式。
@@ -95,15 +95,15 @@ Hermes 1.0 改由每個身分共用的常駐 gateway 執行工作，不再允許
 - 開始前先核對 Hermes 的設定。檔案工具不在本機、模型交給另一個程式執行，或檔案工具組多了別的工具時，不會送出訊息，並說明原因。
 - 無法這樣限制的版本仍可單獨對話。
 
-使用者在 Hermes 安裝的 hooks 和外掛仍照原設定執行，AgentRoom 管不到。同一個使用者的其他程式也能替這段對話回答詢問，AgentRoom 只能在發現後停止。
+使用者在 Hermes 安裝的 hooks 和外掛仍照原設定執行，CoMons 管不到。同一個使用者的其他程式也能替這段對話回答詢問，CoMons 只能在發現後停止。
 
-以下指令用已安裝的 Hermes、拋棄式家目錄和本機假模型，核對拒絕、允許、同時兩項、逾時、停止、斷線、續接、和其他夥伴一起工作，以及經由 AgentRoom 服務和門衛的完整流程。僅支援 macOS，約需一分鐘。
+以下指令用已安裝的 Hermes、拋棄式家目錄和本機假模型，核對拒絕、允許、同時兩項、逾時、停止、斷線、續接、和其他夥伴一起工作，以及經由 CoMons 服務和門衛的完整流程。僅支援 macOS，約需一分鐘。
 
 ```sh
 python3 -B tests/check_hermes_attached.py /path/to/hermes
 ```
 
-尚未驗證：容器內的 Hermes 1.0、外部主機的實際 SSH 連線。gateway 若以 `HERMES_YOLO_MODE` 啟動，AgentRoom 無法得知。
+尚未驗證：容器內的 Hermes 1.0、外部主機的實際 SSH 連線。gateway 若以 `HERMES_YOLO_MODE` 啟動，CoMons 無法得知。
 
 ## D8.5 多人工作流程
 

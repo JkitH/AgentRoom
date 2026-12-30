@@ -1,10 +1,10 @@
-# AgentRoom
+# CoMons
 
-**[下載 Mac 版（.dmg）](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg)** · macOS 13 以上 · Apple Silicon 與 Intel 通用 · [版本說明](https://github.com/JkitH/AgentRoom/releases/latest) · [SHA-256 校驗檔](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg.sha256)
+**[下載 Mac 版（.dmg）](https://github.com/JkitH/AgentRoom/releases/latest/download/CoMons-universal.dmg)** · macOS 13 以上 · Apple Silicon 與 Intel 通用 · [版本說明](https://github.com/JkitH/AgentRoom/releases/latest) · [SHA-256 校驗檔](https://github.com/JkitH/AgentRoom/releases/latest/download/CoMons-universal.dmg.sha256)
 
 [English](README.md) · **繁體中文** · [快速開始](#第一次在這台-mac-使用) · [SSH 配對](#第一次連-mac-mini) · [開發計畫](ROADMAP.md)
 
-AgentRoom 是一款 Mac App，讓你在同一段專案對話裡使用 **Claude Code、Codex、Antigravity 和 Hermes**。你可以讓 Claude 派工給 Codex 再接回驗收，也可以請幾位夥伴同時回答，或各自在獨立的 Git worktree 試做一版。
+CoMons 是一款 Mac App，讓你在同一段專案對話裡使用 **Claude Code、Codex、Antigravity 和 Hermes**。你可以讓 Claude 派工給 Codex 再接回驗收，也可以請幾位夥伴同時回答，或各自在獨立的 Git worktree 試做一版。
 
 專案可以放在這台 Mac，也可以透過 SSH 連到另一台 Mac。第一次使用，只要一個本機資料夾和一位夥伴就能開始。
 
@@ -14,21 +14,21 @@ AgentRoom 是一款 Mac App，讓你在同一段專案對話裡使用 **Claude C
 
 DMG 版內建 Python 和 Git，在這台 Mac 使用「**各做一版**」不必另裝 Git、Python 或 Xcode 命令列工具。這個版本使用臨時簽章，尚未經 Apple 公證。
 
-1. 打開 [AgentRoom-universal.dmg](https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg)，將 AgentRoom 拖到「應用程式」，再退出磁碟映像檔。
-2. 在專案所在的 Mac 安裝夥伴的命令列工具（CLI）。單人對話只需一位，「各做一版」至少需要兩位。從「應用程式」開啟 AgentRoom。
+1. 打開 [CoMons-universal.dmg](https://github.com/JkitH/AgentRoom/releases/latest/download/CoMons-universal.dmg)，將 CoMons 拖到「應用程式」，再退出磁碟映像檔。
+2. 在專案所在的 Mac 安裝夥伴的命令列工具（CLI）。單人對話只需一位，「各做一版」至少需要兩位。從「應用程式」開啟 CoMons。
 3. 歡迎視窗會自動檢查夥伴。只要一位準備好，選擇本機或遠端資料夾就能進入聊天室。展開夥伴清單可查看安裝與登入選項。若已略過教學，從側欄選「加入資料夾 → 這台 Mac」。之後也能從「設定 → 重看新手教學」練習送出第一句話。
 4. 在輸入框上方選一位夥伴，送出「請執行 `pwd` 並告訴我結果」，確認回覆中的路徑是剛選的資料夾。
 
-**開啟與結束**　開啟已安裝的 AgentRoom 即可啟動服務，也能用這台 Mac 的 Safari 或 Chrome 開啟 [AgentRoom 本機網頁](http://127.0.0.1:8790/)。若 8790 埠被占用，可在 `~/Library/Application Support/AgentRoom/port` 查看實際埠號。關閉視窗後服務會繼續執行。按 **⌘Q** 會結束服務並停止進行中的工作。
+**開啟與結束**　開啟已安裝的 CoMons 即可啟動服務，也能用這台 Mac 的 Safari 或 Chrome 開啟 [CoMons 本機網頁](http://127.0.0.1:8790/)。若 8790 埠被占用，可在 `~/Library/Application Support/AgentRoom/port` 查看實際埠號。關閉視窗後服務會繼續執行。按 **⌘Q** 會結束服務並停止進行中的工作。
 
 **切換語言**　App 和瀏覽器各自依首選語言顯示繁體中文、簡體中文或英文。其他語言預設顯示英文。歡迎視窗右上角只列出可切換的語言。想換成英文就按 **EN**，也可以到「設定 → 外觀與語言」選擇，或[直接開啟英文本機網頁](http://127.0.0.1:8790/?lang=en)。App 和各瀏覽器會分別記住選擇，切換時保留教學進度及草稿。
 
-**更新已安裝的 App**　先等工作完成，再按 **⌘Q** 結束。把新 DMG 裡的 App 拖到原來的位置取代舊版。從原始碼安裝的預設位置是 `~/Applications`，也可以更新原始碼後再執行一次安裝程式。專案清單、設定和對話另存於 `~/Library/Application Support/AgentRoom/`。
+**更新已安裝的 App**　先等工作完成，再按 **⌘Q** 結束。把新 DMG 裡的 App 拖到原來的位置取代舊版。CoMons 以前叫 AgentRoom，若還留著 AgentRoom，請把它丟到垃圾桶。從原始碼安裝的預設位置是 `~/Applications`，也可以更新原始碼後再執行一次安裝程式。專案清單、設定和對話另存於 `~/Library/Application Support/AgentRoom/`。
 
 <details>
 <summary>從原始碼安裝或自行製作 DMG</summary>
 
-[下載原始碼 ZIP](https://github.com/JkitH/AgentRoom/archive/refs/heads/main.zip) 並解壓縮，或用 Finder 打開專案副本。雙擊 [安裝 AgentRoom.command](安裝%20AgentRoom.command)。若 macOS 詢問是否安裝命令列工具，按「安裝」。等 AgentRoom 自動開啟後再關閉終端機。
+[下載原始碼 ZIP](https://github.com/JkitH/AgentRoom/archive/refs/heads/main.zip) 並解壓縮，或用 Finder 打開專案副本。雙擊 [安裝 CoMons.command](安裝%20CoMons.command)。若 macOS 詢問是否安裝命令列工具，按「安裝」。等 CoMons 自動開啟後再關閉終端機。
 
 要自行製作通用版 DMG，可在開發用 Mac 的專案根目錄執行 `./mac/build.sh --dmg`。腳本會下載並核對兩種架構的 [CPython 發行檔](https://github.com/astral-sh/python-build-standalone) 和 [Git 原始碼](https://www.kernel.org/pub/software/scm/git/)，編譯 Git，再將 DMG 和 SHA-256 校驗檔放進 `dist/`。執行 `./tests/check_mac_bundle.sh` 可測試暫存副本。兩個指令都會保留已安裝的 App。
 
@@ -107,16 +107,16 @@ DMG 版會用內建 Git 處理本機專案。從原始碼安裝或透過 SSH 操
 <details>
 <summary>各夥伴的設定，以及哪些事可以不用問</summary>
 
-只有同時提供「允許一次」和「這次都允許」的請求才符合條件。AgentRoom 會逐筆回覆「允許一次」。
+只有同時提供「允許一次」和「這次都允許」的請求才符合條件。CoMons 會逐筆回覆「允許一次」。
 
 | 夥伴 | 設定與行為 | 可以不用問的操作 |
 | --- | --- | --- |
 | [Claude Code](docs/D1-acceptance.zh-TW.md) | 滑鼠移到 Claude 上可選模型與推理強度。核准卡需要雙向 stream JSON 和 stdio 核准回呼。實測版本為 2.1.153。 | `Read`、`Write`、`Edit`、`Bash`。 |
 | [Codex](docs/D2-acceptance.zh-TW.md) | 可選模型與推理強度。Codex App Server 使用 `workspace-write` 沙盒。指定網路連線與額外權限需另外核對。實測版本為 0.177.4。 | 一般指令和檔案變更。 |
 | [Antigravity](docs/D4-acceptance.zh-TW.md) | 即使有桌面版，也需要 Google 的 `agy` CLI。可選 Gemini 模型，單人對話透過 `agy acp --stdio` 使用預設權限模式。實測版本為 1.5.31。 | 可辨識的 `run_command`、`write_file`、`edit_file`。 |
-| [Hermes](docs/D3-acceptance.zh-TW.md) | 原生與 Docker TUI gateway 依各實例的規則詢問。核准前請核對身分和工作目錄。Hermes 1.0 起和其他夥伴一起工作時，可以讀檔、搜尋和改檔，但不能執行指令，副本以外的修改會被 AgentRoom 拒絕。本機舊版 Hermes CLI 會略過逐筆指令核准。 | gateway 支援本輪核准的一般指令。 |
+| [Hermes](docs/D3-acceptance.zh-TW.md) | 原生與 Docker TUI gateway 依各實例的規則詢問。核准前請核對身分和工作目錄。Hermes 1.0 起和其他夥伴一起工作時，可以讀檔、搜尋和改檔，但不能執行指令，副本以外的修改會被 CoMons 拒絕。本機舊版 Hermes CLI 會略過逐筆指令核准。 | gateway 支援本輪核准的一般指令。 |
 
-在「設定 → 夥伴 → Hermes 的身分」可幫各實例取暱稱。使用既有 Docker 容器時，請掛入專案資料夾。模型需在 Hermes 裡更換，回到 AgentRoom 後按「重新檢查夥伴」。解除綁定會保留檔案與過往對話。
+在「設定 → 夥伴 → Hermes 的身分」可幫各實例取暱稱。使用既有 Docker 容器時，請掛入專案資料夾。模型需在 Hermes 裡更換，回到 CoMons 後按「重新檢查夥伴」。解除綁定會保留檔案與過往對話。
 
 [模型選單截圖](docs/images/sidebar-hover.png) · [設定頁截圖](docs/images/settings-agents.png) · [核准提示](docs/D5-acceptance.zh-TW.md) · [多人核准](docs/D6-acceptance.zh-TW.md) · [專案權限](docs/D7-acceptance.zh-TW.md)
 
@@ -124,13 +124,13 @@ DMG 版會用內建 Git 處理本機專案。從原始碼安裝或透過 SSH 操
 
 ## 第一次連 Mac mini
 
-只需在你操作的 Mac 安裝 AgentRoom.app。四位內建夥伴都能在遠端 Mac 執行，單人對話和交接都支援在聊天室核准操作。
+只需在你操作的 Mac 安裝 CoMons.app。四位內建夥伴都能在遠端 Mac 執行，單人對話和交接都支援在聊天室核准操作。
 
 1. 在 Mac mini 的「系統設定 → 一般 → 共享 → 遠端登入」允許你的帳號。裝好命令列工具和需要的 agent CLI，確認兩台 Mac 可經區域網路或 Tailscale 連線。
-2. 在 AgentRoom 選「加入資料夾 → 另一台電腦」，輸入帳號與位址，例如 `alex@mac-mini.local`，再按「連線並設定」。
-3. 在自動開啟的終端機核對主機指紋。若出現密碼提示，輸入 Mac mini 的登入密碼。AgentRoom 會設定專用 SSH 金鑰並安裝遠端門衛。回到資料夾選擇器，選取遠端專案。
+2. 在 CoMons 選「加入資料夾 → 另一台電腦」，輸入帳號與位址，例如 `alex@mac-mini.local`，再按「連線並設定」。
+3. 在自動開啟的終端機核對主機指紋。若出現密碼提示，輸入 Mac mini 的登入密碼。CoMons 會設定專用 SSH 金鑰並安裝遠端門衛。回到資料夾選擇器，選取遠端專案。
 
-**更新遠端 Mac**　遠端不必安裝 AgentRoom。App 更新後，會透過你的 SSH 登入自動更新遠端門衛。若 SSH 需要密碼，請在遠端資料夾選擇器按「重新連線」並登入一次。核准前請核對主機、帳號、專案和工作目錄。斷線後先檢查遠端檔案再決定是否重送。中斷主機連線會保留專案對話、SSH 金鑰授權和 CLI 登入狀態。
+**更新遠端 Mac**　遠端不必安裝 CoMons。App 更新後，會透過你的 SSH 登入自動更新遠端門衛。若 SSH 需要密碼，請在遠端資料夾選擇器按「重新連線」並登入一次。核准前請核對主機、帳號、專案和工作目錄。斷線後先檢查遠端檔案再決定是否重送。中斷主機連線會保留專案對話、SSH 金鑰授權和 CLI 登入狀態。
 
 SSH 讓夥伴處理遠端檔案。網頁服務仍只接受本機連線。測試範圍詳見[同一台 Mac 的 OpenSSH 回環測試及外部主機待驗收項目](docs/D8-acceptance.zh-TW.md)。
 
@@ -155,8 +155,8 @@ SSH 讓夥伴處理遠端檔案。網頁服務仍只接受本機連線。測試�
 
 ## 授權條款
 
-AgentRoom 採用 [MIT 授權條款](LICENSE)，著作權為 © 2026 JkitH。
+CoMons 採用 [MIT 授權條款](LICENSE)，著作權為 © 2026 JkitH。
 
-DMG 隨附獨立執行的 Git 命令列工具，其 GPLv2 授權、對應的原始碼封存檔和建置腳本位於 `AgentRoom.app/Contents/Resources/Git/`。Python 和第三方授權聲明位於 `Contents/Resources/Python/`。
+DMG 隨附獨立執行的 Git 命令列工具，其 GPLv2 授權、對應的原始碼封存檔和建置腳本位於 `CoMons.app/Contents/Resources/Git/`。Python 和第三方授權聲明位於 `Contents/Resources/Python/`。
 
 Hermes Agent 同樣採用 MIT。若你散布 Hermes Agent 的分支或副本，依其維護者的規定，須使用自己的 Google Cloud OAuth 用戶端。詳見 [Hermes Agent 授權條款與憑證說明](https://github.com/NousResearch/hermes-agent/blob/main/LICENSE)。

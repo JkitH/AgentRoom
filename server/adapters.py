@@ -1,4 +1,4 @@
-"""How AgentRoom talks to each agent's command-line tool.
+"""How CoMons talks to each agent's command-line tool.
 
 Each adapter turns (prompt, previous session id) into a command line, and turns the
 tool's JSON event stream back into three things the room cares about:
@@ -25,14 +25,14 @@ import re
 from agent_capabilities import AGENTS, ORDER
 
 # How hard Claude and Antigravity think (low|medium|high|xhigh|max). The CLIs' headless default is lighter
-# than their own apps, which made AgentRoom answers quick but shallow. Override per agent: config "effort".
+# than their own apps, which made CoMons answers quick but shallow. Override per agent: config "effort".
 DEFAULT_EFFORT = "high"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# How AgentRoom wants every agent to work. Claude gets it as part of its system prompt on every turn
+# How CoMons wants every agent to work. Claude gets it as part of its system prompt on every turn
 # (--append-system-prompt); Antigravity and Hermes have no such switch, so the room's prompt carries it
 # in full on a fresh session and as TURN_REMINDER on every later turn.
 # Keep WORK_STANDARD identical to the one in remote/host_gate.py.
-WORK_STANDARD = ("你在 AgentRoom 裡替使用者做正式工作，不是快問快答。用你在自己 App 裡的標準做事："
+WORK_STANDARD = ("你在 CoMons 裡替使用者做正式工作，不是快問快答。用你在自己 App 裡的標準做事："
                  "先看懂相關檔案與脈絡再動手；需要時用你的 skills、子代理、搜尋與工具；"
                  "改完要實際執行、測試或截圖驗證，確認做完才回報；做不到或沒驗證的部分直接說明。"
                  "不要因為在背景（非互動）模式就縮短思考或省略步驟。")
@@ -254,7 +254,7 @@ def known_hosts_option(data_dir) -> str:
 
 
 def ssh_base(cfg: dict, data_dir, *, strict=False) -> list:
-    """ssh to the host with the dedicated AgentRoom key (the host forces its gate script for this key)."""
+    """ssh to the host with the dedicated CoMons key (the host forces its gate script for this key)."""
     key = os.path.expanduser(cfg.get("ssh_key") or "~/.ssh/agentroom_host")
     return [os.environ.get("AGENTROOM_SSH", "ssh"), "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=10",
             "-o", "ControlPath=none", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3",

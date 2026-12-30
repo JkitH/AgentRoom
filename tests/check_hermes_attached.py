@@ -271,7 +271,7 @@ def check_unattended(binary, root):
 
 
 def check_service(binary, _):
-    """AgentRoom's HTTP service, the installed gate and this Hermes. Only the SSH transport is simulated."""
+    """CoMons's HTTP service, the installed gate and this Hermes. Only the SSH transport is simulated."""
     from test_remote_approvals import RemoteService
 
     service = RemoteService()
@@ -308,7 +308,7 @@ def check_service(binary, _):
             service.assertTrue(service.wait_done(service.pid)["stopped"])
             time.sleep(1)
             service.assertTrue(target.is_dir())
-            print("through AgentRoom and its gate: deny, allow and stop all held", flush=True)
+            print("through CoMons and its gate: deny, allow and stop all held", flush=True)
             shutil.copyfile(service.cli, service.peer)
             check_among_others(service, service.mini, model, "through the gate")
     finally:

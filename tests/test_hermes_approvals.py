@@ -1,4 +1,4 @@
-"""Local gateway approval requests through AgentRoom HTTP and stdio."""
+"""Local gateway approval requests through CoMons HTTP and stdio."""
 import shutil
 import sys
 import time

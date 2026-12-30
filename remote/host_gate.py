@@ -1,7 +1,7 @@
 #!/usr/bin/python3
-"""AgentRoom gate on the host.
+"""CoMons gate on the host.
 
-The laptop's AgentRoom logs in with a dedicated SSH key whose authorized_keys entry
+The laptop's CoMons logs in with a dedicated SSH key whose authorized_keys entry
 forces this script. Whatever command the laptop asks for arrives in SSH_ORIGINAL_COMMAND,
 and only these are allowed:
 
@@ -106,7 +106,7 @@ def fail(msg, code=2):
 
 
 def refuse_folder(path):
-    """Before a turn starts. The exit code tells AgentRoom that nothing ran."""
+    """Before a turn starts. The exit code tells CoMons that nothing ran."""
     from ssh_protocol import FOLDER_REFUSED
     log("folder: " + repr(path)[:300])
     fail("folder not allowed", FOLDER_REFUSED)
@@ -396,10 +396,10 @@ def group_agent(req, operation):
     return agent
 
 
-# ------------------------------------------------------------------ sign-in from AgentRoom
+# ------------------------------------------------------------------ sign-in from CoMons
 # the host's login keychain is locked in SSH sessions, and both CLIs' sign-in screens show a long URL
 # that is hard to copy out of a terminal. So the gate runs the sign-in itself, in a pseudo-terminal
-# owned by a small background worker: it hands the URL to AgentRoom (which opens it on the laptop), takes
+# owned by a small background worker: it hands the URL to CoMons (which opens it on the laptop), takes
 # back the code the page shows, and keeps what the CLI produces where an SSH session can read it:
 # Claude's one-year subscription token in CLAUDE_TOKEN_FILE, agy's own token file.
 
@@ -602,7 +602,7 @@ def agy_model(started):
 
 
 # Keep identical to WORK_STANDARD in server/adapters.py (Claude's appended system prompt).
-WORK_STANDARD = ("你在 AgentRoom 裡替使用者做正式工作，不是快問快答。用你在自己 App 裡的標準做事："
+WORK_STANDARD = ("你在 CoMons 裡替使用者做正式工作，不是快問快答。用你在自己 App 裡的標準做事："
                  "先看懂相關檔案與脈絡再動手；需要時用你的 skills、子代理、搜尋與工具；"
                  "改完要實際執行、測試或截圖驗證，確認做完才回報；做不到或沒驗證的部分直接說明。"
                  "不要因為在背景（非互動）模式就縮短思考或省略步驟。")
@@ -649,7 +649,7 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
                     and os.path.realpath(home) == home and profile_signature(home) == signature)
     elif agent == "hermes":
         if not analysis:
-            fail("Hermes requires an updated AgentRoom client with SSH approvals")
+            fail("Hermes requires an updated CoMons client with SSH approvals")
         profile = check(req.get("profile"), r"(" + PROFILE_NAME + r")?", "profile")
         if profile != "default" and not os.path.isfile(os.path.join(profile_home(profile), "config.yaml")):
             fail("no such Hermes profile: " + profile)
@@ -679,7 +679,7 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
         elif analysis:
             argv = codex_cli.command(binary, session, model, effort, analysis, bool(workspace) or direct)
         else:
-            fail("Codex requires an updated AgentRoom client with SSH approvals")
+            fail("Codex requires an updated CoMons client with SSH approvals")
         env = agent_env("codex")
     elif agent == "claude":
         argv = [CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
@@ -690,7 +690,7 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
                      "--permission-prompt-tool", "stdio"]
             argv += handoff.flags(WORK_STANDARD, req.get("allow_handoff") is True)
         else:
-            fail("Claude requires an updated AgentRoom client with SSH approvals")
+            fail("Claude requires an updated CoMons client with SSH approvals")
         argv += claude_cli.reasoning_flags(effort, req.get("ultracode"))
         if model:
             argv += ["--model", model]
@@ -701,7 +701,7 @@ def run_turn(req, agent, analysis=False, workspace=None, direct=False, controlle
         argv, env = [AGY, "acp", "--stdio"], agent_env(agent)
     elif agent == "gemini":
         if not analysis:
-            fail("Antigravity requires an updated AgentRoom client with SSH approvals")
+            fail("Antigravity requires an updated CoMons client with SSH approvals")
         argv = [AGY, "--output-format", "stream-json"]
         argv += antigravity_cli.permission_flags(analysis, bool(workspace))
         if model:
@@ -1062,7 +1062,7 @@ def main():
         return
 
     if cmd in ("run", "chat", "worktree-run", "direct-edit", "analyze"):
-        fail("this operation requires an updated AgentRoom client with SSH approvals")
+        fail("this operation requires an updated CoMons client with SSH approvals")
     fail("command not allowed: " + cmd[:40])
 
 

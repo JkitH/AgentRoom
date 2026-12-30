@@ -12,7 +12,7 @@ const Teams = (() => {
   let tasks = [], defaults = {}, draft = null, parked = null, view = "", selectedMeeting = 0, sending = false;
   const current = () => tasks.at(-1)?.ended ? null : tasks.at(-1);
   const choices = () => ORDER.filter(k => eligible("analysis").includes(k) && !AG[k]?.custom);
-  const name = (t,k) => esc(t.members[k]?.name || ({room:"AgentRoom", user:"你", pm:"PM"})[k] || k);
+  const name = (t,k) => esc(t.members[k]?.name || ({room:"CoMons", user:"你", pm:"PM"})[k] || k);
   const time = ts => new Date(ts).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
   const face = (k, pm=false, pose="ok") => `<span class="tface">${portrait(k,pose)}${pm ? crown : ""}</span>`;
   const check = bool => bool ? " checked" : "";

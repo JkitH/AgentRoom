@@ -241,10 +241,10 @@ class MeetingService(ProjectService):
         super().setUp()
         # The real stdio adapters get explicit proposals and votes from disposable peers.
         source = self.cli.read_text()
-        self.cli.write_text(source.replace('delta("Claude started")', '''if "AgentRoom 團隊" in prompt and "請評估並協商" in prompt:
+        self.cli.write_text(source.replace('delta("Claude started")', '''if "CoMons 團隊" in prompt and "請評估並協商" in prompt:
         emit({"type":"result","result":json.dumps(dict(say="approved",choice=1))})
         sys.exit(0)
-    if "AgentRoom 團隊" in prompt and "獨立提出" in prompt:
+    if "CoMons 團隊" in prompt and "獨立提出" in prompt:
         emit({"type":"result","result":json.dumps(dict(say="plan",jobs=[dict(to="codex",task="inspect <b>literal</b>")]))})
         sys.exit(0)
     delta("Claude started")'''))

@@ -1,6 +1,6 @@
 # D1 本機操作核准驗收紀錄
 
-2026-12-14 在 macOS 使用 Claude Code 2.1.153、已登入的本機 CLI、獨立暫存專案與獨立 AgentRoom 資料目錄驗證。基準為 `origin/main` 的 `16e7384`。桌面與手機尺寸的介面均使用 Google Chrome。
+2026-12-14 在 macOS 使用 Claude Code 2.1.153、已登入的本機 CLI、獨立暫存專案與獨立 CoMons 資料目錄驗證。基準為 `origin/main` 的 `16e7384`。桌面與手機尺寸的介面均使用 Google Chrome。
 
 ## 核准如何送達
 

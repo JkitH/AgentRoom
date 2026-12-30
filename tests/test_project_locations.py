@@ -214,7 +214,7 @@ else:
     reply = str(Path.cwd())
     if "--mode" in sys.argv and sys.argv[sys.argv.index("--mode")+1] == "plan":
         assert "ANALYSIS_TEST" in sys.argv[-1] and "--dangerously-skip-permissions" not in sys.argv
-        assert "[AgentRoom read-only project snapshot]" in sys.argv[-1]
+        assert "[CoMons read-only project snapshot]" in sys.argv[-1]
         if "READCHECK" in sys.argv[-1]:
             assert "analysis-input.txt" in sys.argv[-1]
         policy = json.loads(sys.argv[sys.argv.index("--settings")+1])
@@ -1441,7 +1441,7 @@ os.execv("/bin/sh", ["/bin/sh", "-c", forced])
         digest = hashlib.sha256()
         for name in pairing.GATE_FILES:
             digest.update(name.encode() + b"\0" + (ROOT / name).read_bytes() + b"\0")
-        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (10, "034cb4e46b2c8ebe"))
+        self.assertEqual((GATE_VERSION, digest.hexdigest()[:16]), (11, "8f9d7a5c02a5191e"))
 
 
 if __name__ == "__main__":

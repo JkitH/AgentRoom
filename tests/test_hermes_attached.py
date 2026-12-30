@@ -97,7 +97,7 @@ class RPCError(ValueError):
 
 
 class Gateway:
-    """The calls AgentRoom makes, answered like Hermes 1.0."""
+    """The calls CoMons makes, answered like Hermes 1.0."""
 
     def __init__(self, **info):
         self.calls, self.events = [], asyncio.Queue()
@@ -512,7 +512,7 @@ class AmongOthers(Turn):
             await self.begin()
             self.gateway.answer = outcome
             self.edit("a", "write_file", path="/elsewhere", content="x")
-            with self.assertRaisesRegex(scope.Refused, "沒有等 AgentRoom 回答"):
+            with self.assertRaisesRegex(scope.Refused, "沒有等 CoMons 回答"):
                 await self.answering
 
     async def test_stop_waits_for_an_allowed_edit_and_allows_no_other(self):

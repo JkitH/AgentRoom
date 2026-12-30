@@ -1,4 +1,4 @@
-"""Translate one Hermes TUI gateway turn into AgentRoom's Hermes event stream."""
+"""Translate one Hermes TUI gateway turn into CoMons's Hermes event stream."""
 import json
 import os
 import signal

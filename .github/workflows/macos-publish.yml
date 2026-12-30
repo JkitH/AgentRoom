@@ -81,7 +81,7 @@ jobs:
           TAG: ${{ needs.validate.outputs.tag }}
           DIGEST: ${{ needs.validate.outputs.digest }}
         run: |
-          dmg=AgentRoom-universal.dmg
+          dmg=CoMons-universal.dmg
           [[ -f "$dmg" && ! -L "$dmg" && -f "$dmg.sha256" && ! -L "$dmg.sha256" ]] || exit 1
           printf '%s  %s\n' "$DIGEST" "$dmg" | cmp - "$dmg.sha256"
           sha256sum --check "$dmg.sha256"
@@ -93,9 +93,9 @@ jobs:
           cat > notes.md <<'NOTES'
           **macOS 13+ · Apple Silicon & Intel**
 
-          Download **AgentRoom-universal.dmg** below and drag AgentRoom into Applications. The app includes Python and Git for local projects, including **Separate copies**. Install and sign in to the AI CLIs you want to use. This build is ad hoc signed and has not been notarized by Apple.
+          Download **CoMons-universal.dmg** below and drag CoMons into Applications. The app includes Python and Git for local projects, including **Separate copies**. Install and sign in to the AI CLIs you want to use. This build is ad hoc signed and has not been notarized by Apple.
 
-          請下載下方的 **AgentRoom-universal.dmg**，把 AgentRoom 拖到「應用程式」。本機專案已內建 Python 和 Git，使用「各做一版」無須另裝開發工具。請另外安裝並登入你要使用的 AI 命令列工具。此版本使用臨時簽章，尚未經 Apple 公證。
+          請下載下方的 **CoMons-universal.dmg**，把 CoMons 拖到「應用程式」。本機專案已內建 Python 和 Git，使用「各做一版」無須另裝開發工具。請另外安裝並登入你要使用的 AI 命令列工具。此版本使用臨時簽章，尚未經 Apple 公證。
           NOTES
           gh release create "$TAG" "$dmg" "$dmg.sha256" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --latest --title "AgentRoom $TAG" --notes-file notes.md
+            --verify-tag --latest --title "CoMons $TAG" --notes-file notes.md
