@@ -4,10 +4,12 @@
 // separate submit button address a specific run and a specific recipient.
 const LiveTask = (() => {
   const labels = {steer: "立即插話", takeover: "接手這一步", assist: "加入協助", queue: "排到最後", resume: "接續這一步",
-    reassign:"改派", auto_takeover:"額度用完，自動接手", insert:"新增步驟", stash:"暫存需求"};
+    reassign:"改派", auto_takeover:"額度用完，自動接手", auto_resume:"額度恢復了，自己接著做", insert:"新增步驟", stash:"暫存需求"};
   const lead = () => runs.find(r => r.live && !r.assisting) || (!runs.length && paused);
   let paused = null, previous = null, busy = false, adding = false;
   const setPaused = r => { paused = r || null; };
+  // Its error box and the task bar offer the same way on.
+  const waitsAt = m => !!m && !!paused && lead() === paused && paused.request_id === m.request_id && paused.live.blocked !== "queue";
   function binding() {
     const r = lead();
     return r ? r.run_id + (r === paused ? "/paused" : "") : null;
@@ -98,6 +100,7 @@ const LiveTask = (() => {
     $("#taskResume").hidden = !resting;
     $("#taskResume").textContent = held ? "重試原夥伴" : "繼續";
     $("#taskDismiss").hidden = !resting || held;
+    $("#taskWait").hidden = !resting || !r.live.resume_at;
     // Keep recovery actions on the bar when the task needs a decision.
     const change = $("#taskChange"), more = $("#taskMore");
     if (resting && change.parentNode !== more.parentNode) more.before(change);
@@ -107,9 +110,12 @@ const LiveTask = (() => {
     if (held || more.dataset.run !== binding()) closeMenu();
     more.dataset.run = binding();
     $("#taskLead").hidden = held;
+    const asks = !resting && !switching && awaitingApproval(r);
+    $("#taskLead").title = asks ? "看要決定的事" : "查看分工與補充需求";
+    $("#taskLead").setAttribute("aria-haspopup", asks ? "false" : "dialog");
     $("#taskLead").innerHTML = name(r) + " · <span>" + (resting ? "已暫停" : switching ? "正在更新任務…" :
-      awaitingApproval(r) ? "在等你決定" : "正在忙") + "</span>" +
-      " · <span>" + (r.live.index + 1) + "/" + r.live.steps.length + DOWN_SVG + "</span>";
+      asks ? "在等你決定" : "正在忙") + "</span>" +
+      " · <span>" + (r.live.index + 1) + "/" + r.live.steps.length + (asks ? "" : DOWN_SVG) + "</span>";
     $("#taskHelpers").innerHTML = r.live.helpers.map(h =>
       '<div class="task-row"><span>' + name(h) + " · <span>唯讀協助中</span></span>" +
       row("leave", "結束協助", h.id) + "</div>").join("");
@@ -194,6 +200,7 @@ const LiveTask = (() => {
     const mode = read ? "readonly" : target.mode;
     const revision = read ? (onHost() ? groupRevision : undefined) : target.remoteRevision;
     busy = true;
+    toLatest();
     renderComposer();
     try {
       await post(r, {action: op, ...(op !== "stash" && {agent: participantType(target.agent), instance: AG[target.agent]?.instance,
@@ -275,13 +282,13 @@ const LiveTask = (() => {
     document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("focusin", closeOutside);
     window.addEventListener("resize", closeMenu);
-    $("#taskSummary").onclick = () => $("#taskLead").click();
     $("#taskQueueDraft").onclick = () => submit(true);
     $("#liveAdd").onclick = () => add(true);
     $("#cancelAdd").onclick = () => add(false);
     $("#liveAccess").onchange = renderComposer;
     $("#taskResume").onclick = () => control("retry");
     $("#taskDismiss").onclick = () => control("dismiss");
+    $("#taskWait").onclick = () => control("wait");
     $("#liveSend").onclick = () => submit();
     $("#liveAlt").onclick = () => submit(true);
     $("#taskBar").onclick = e => {
@@ -292,5 +299,5 @@ const LiveTask = (() => {
       if (e.key === "Enter" && e.repeat) e.preventDefault();
     };
   }
-  return {wire, render, follow, submit, control, lead, setPaused, recover, labels, binding, canSend, post, add};
+  return {wire, render, follow, submit, control, lead, setPaused, recover, waitsAt, labels, binding, canSend, post, add};
 })();

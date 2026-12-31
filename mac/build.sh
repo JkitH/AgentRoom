@@ -7,13 +7,13 @@ ROOT=${SRC:h}
 case "${1:-}" in
   "") OUT=~/Library/Caches/AgentRoom-build ;;
   --dmg)
-    OUT=$(mktemp -d "${TMPDIR:-/tmp}/AgentRoom-dmg.XXXXXXXX")
+    OUT=$(mktemp -d "${TMPDIR:-/tmp}/CoMons-dmg.XXXXXXXX")
     trap 'rm -rf -- "$OUT"' EXIT
     ;;
   *) echo "Usage: $0 [--dmg]" >&2; exit 2 ;;
 esac
 mkdir -p $OUT
-APP=$OUT/AgentRoom.app
+APP=$OUT/CoMons.app
 
 if [[ ! -f $OUT/AppIcon.icns ]]; then
   swiftc -O "$SRC/make_icon.swift" -o $OUT/make_icon -framework Cocoa
@@ -33,14 +33,14 @@ SWIFT_ARGS=(-O "$SRC/AgentRoom.swift" -framework Cocoa -framework WebKit -framew
 if [[ ${1:-} == --dmg ]]; then
   MIN_OS=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$SRC/Info.plist")
   for arch in arm64 x86_64; do
-    swiftc "${SWIFT_ARGS[@]}" -D BUNDLED_PYTHON -target "$arch-apple-macosx$MIN_OS" -o "$OUT/AgentRoom-$arch"
+    swiftc "${SWIFT_ARGS[@]}" -D BUNDLED_PYTHON -target "$arch-apple-macosx$MIN_OS" -o "$OUT/CoMons-$arch"
   done
-  lipo -create "$OUT/AgentRoom-arm64" "$OUT/AgentRoom-x86_64" -output "$APP/Contents/MacOS/AgentRoom"
+  lipo -create "$OUT/CoMons-arm64" "$OUT/CoMons-x86_64" -output "$APP/Contents/MacOS/CoMons"
 else
-  swiftc "${SWIFT_ARGS[@]}" -o "$APP/Contents/MacOS/AgentRoom"
+  swiftc "${SWIFT_ARGS[@]}" -o "$APP/Contents/MacOS/CoMons"
 fi
 cp "$SRC/Info.plist" $APP/Contents/Info.plist
-RUNTIME="$APP/Contents/Resources/AgentRoom"
+RUNTIME="$APP/Contents/Resources/CoMons"
 mkdir -p "$RUNTIME"/{server,web,remote}
 cp "$ROOT"/server/*.py "$RUNTIME/server/"
 cp "$ROOT"/web/*.{html,css,js} "$RUNTIME/web/"
@@ -53,12 +53,12 @@ if [[ ${1:-} == --dmg ]]; then
   codesign --force --sign - "$APP"
   codesign --verify --deep --strict --all-architectures "$APP"
   # Keep this asset name stable for GitHub's releases/latest/download URL.
-  DMG=AgentRoom-universal.dmg
+  DMG=CoMons-universal.dmg
   mkdir -p "$OUT/image" "$ROOT/dist"
   mv "$APP" "$OUT/image/"
   ln -s /Applications "$OUT/image/Applications"
   cp "$SRC/dmg-readme.txt" "$OUT/image/安裝說明 Read Me.txt"
-  hdiutil create -volname AgentRoom -fs HFS+ -format UDZO -imagekey zlib-level=9 -srcfolder "$OUT/image" "$OUT/$DMG"
+  hdiutil create -volname CoMons -fs HFS+ -format UDZO -imagekey zlib-level=9 -srcfolder "$OUT/image" "$OUT/$DMG"
   hdiutil verify "$OUT/$DMG"
   mv -f "$OUT/$DMG" "$ROOT/dist/$DMG"
   (cd "$ROOT/dist" && LC_ALL=C /usr/bin/shasum -a 256 "$DMG" > "$DMG.sha256")
@@ -75,6 +75,6 @@ else
 fi
 
 mkdir -p ~/Applications
-rm -rf ~/Applications/AgentRoom.app
-cp -R $APP ~/Applications/AgentRoom.app
-echo "installed ~/Applications/AgentRoom.app"
+rm -rf ~/Applications/CoMons.app ~/Applications/AgentRoom.app  # the old name
+cp -R $APP ~/Applications/CoMons.app
+echo "installed ~/Applications/CoMons.app"

@@ -42,8 +42,12 @@ class Channel:
         self.tool_ids = {}
         self.seen = set()
         self.partial = None
-        self.outgoing = deque([(None, frame({"type": "control_request", "request_id": self.init_id,
-                                             "request": {"subtype": "initialize"}}))])
+        # A plain local chat may keep the process for its guess at the next message (next_prompt.py).
+        self.linger = getattr(inbox, "linger", None)
+        self.guess = None
+        self.kept = False
+        hello = {"subtype": "initialize", **({"promptSuggestions": True} if self.linger else {})}
+        self.outgoing = deque([(None, frame({"type": "control_request", "request_id": self.init_id, "request": hello}))])
 
     def receive(self, event):
         kind = event.get("type")
@@ -85,6 +89,8 @@ class Channel:
                 self.tool_ids[tid] = aid if tid not in self.tool_ids else None
         else:
             if self.finished:
+                if kind == "prompt_suggestion":
+                    self.guess = event  # it came in the same read as the reply
                 return True
             if kind == "system" and event.get("permissionMode") == "bypassPermissions":
                 raise ProtocolError("Claude Code 未啟用互動核准模式")
@@ -183,6 +189,8 @@ def exchange(channel, acc, parse, limit, stopped, stderr_tail, raw_log):
                     if raw_log:
                         raw_log.write(line.decode("utf-8"))
                     parse(event, acc)
+                if channel.finished and channel.linger and acc.completed and not acc.error:
+                    continue  # the rest of this read, then the process goes to whoever waits for its guess
                 if channel.finished and not proc.stdin.closed:
                     poller.unregister(stdin)
                     proc.stdin.close()
@@ -192,6 +200,11 @@ def exchange(channel, acc, parse, limit, stopped, stderr_tail, raw_log):
             if not chunk:
                 poller.unregister(fd)
                 del buffers[fd]
+        if (channel.finished and channel.linger and acc.completed and not acc.error and stdout in buffers
+                and not channel.outgoing and not stopped()):
+            rest = json.dumps(channel.guess).encode() + b"\n" if channel.guess else bytes(buffers[stdout])
+            channel.kept = True
+            return channel.linger(proc, rest)
     if not stopped():
         if not channel.finished:
             raise ProtocolError("Claude Code 核准通道提前結束，請確認 CLI 版本及登入狀態")
@@ -211,15 +224,20 @@ def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log):
             if not channel.ready and stderr_tail:
                 acc.error += "\n" + "\n".join(stderr_tail)[-600:]
     finally:
-        if proc.poll() is None or not channel.finished:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except PermissionError:
-                # Darwin can report EPERM for an exiting process group. Reap the leader.
-                proc.kill()
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            stream.close()
-        proc.wait()
+        if not channel.kept:
+            end(proc, channel)
         inbox.close("cancelled" if stopped() else "expired")
+
+
+def end(proc, channel):
+    if proc.poll() is None or not channel.finished:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # Darwin can report EPERM for an exiting process group. Reap the leader.
+            proc.kill()
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        stream.close()
+    proc.wait()

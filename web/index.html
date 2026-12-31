@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>AgentRoom</title>
+<title>CoMons</title>
 <link rel="icon" href="data:,">
 <script src="look.js"></script>
 <link rel="stylesheet" href="style.css">
@@ -13,7 +13,7 @@
 <body>
 <div id="app">
   <aside id="side">
-    <div class="brand"><span id="logo" aria-hidden="true"></span>AgentRoom</div>
+    <div class="brand"><span id="logo" aria-hidden="true"></span>CoMons</div>
     <div class="side-list">
       <nav id="projects" aria-label="專案"></nav>
       <button id="addProject" class="add"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>加入資料夾</button>
@@ -27,7 +27,8 @@
       <div class="title"><button type="button" id="pname"></button><span id="ppath"></span></div>
       <button id="journalBtn" class="ghost" title="會議日誌" aria-label="會議日誌" hidden><svg viewBox="0 0 24 24"><path d="M5 4h15v16H5zM3 8h4m-4 4h4m-4 4h4m4-8h5m-5 4h5"/></svg><span>會議日誌</span></button>
       <button id="previewBtn" class="ghost" hidden title="預覽網頁（⌘P）"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M3.5 9.5h17"/></svg><span>預覽</span></button>
-      <button id="resetBtn" class="ghost" hidden title="從頭開始。目前的對話會封存起來，夥伴也不會記得前面說過什麼。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l1-4L16.5 4.5a2 2 0 0 1 3 3L9 18z"/></svg><span>新對話</span></button>
+      <button id="pastBtn" class="ghost" hidden aria-haspopup="dialog" title="找回以前的對話"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9a8 8 0 1 1-.4 5M4 4.5V9h4.5M12 8v4.5l3 1.8"/></svg><span>以前的對話</span></button>
+      <button id="resetBtn" class="ghost" hidden title="從頭開始。目前的對話會收進「以前的對話」，夥伴也不會記得前面說過什麼。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l1-4L16.5 4.5a2 2 0 0 1 3 3L9 18z"/></svg><span>新對話</span></button>
     </header>
     <section id="msgs"></section>
     <div id="empty" hidden>
@@ -51,7 +52,10 @@
           <div id="taskStop"></div>
           <button type="button" id="taskDismiss" hidden>另開任務</button>
         </div>
-        <div id="taskState" role="status" hidden></div>
+        <div class="task-row">
+          <div id="taskState" role="status" hidden></div>
+          <button type="button" id="taskWait" title="時間到了也先不要開始" hidden>等我指示</button>
+        </div>
         <div id="taskHelpers"></div>
         <div class="task-row" id="taskQueue" hidden></div>
       </div>
@@ -69,6 +73,7 @@
         <textarea id="input" rows="1" aria-label="訊息" aria-describedby="approvalHint liveHint"></textarea>
         <div id="approvalHint" role="status" hidden></div>
         <div id="deskNote" hidden></div>
+        <button type="button" id="guessBtn" title="按 Tab 填入這句，按 Esc 收起來" hidden><kbd class="ui-label">Tab</kbd><span>填入</span></button>
         <button id="sendBtn" aria-describedby="approvalHint plan" title="Enter 送出，Shift+Enter 換行">送出</button>
         <div id="liveActions" hidden>
           <select id="liveScope" aria-label="補充需求適用範圍">
@@ -143,6 +148,21 @@
   <section id="teamBody"></section>
   <footer id="teamFoot"></footer>
 </dialog>
+<dialog id="pastBox" class="sheet" aria-labelledby="pastTitle">
+  <header><button type="button" data-back aria-label="返回" hidden>‹</button><h2 id="pastTitle">以前的對話</h2><button type="button" data-close aria-label="關閉">×</button></header>
+  <div class="find"><input type="search" id="pastFind" placeholder="找說過的話" aria-label="找說過的話" autocomplete="off" spellcheck="false"></div>
+  <section id="pastBody" tabindex="-1"></section>
+  <footer hidden><button type="button" id="pastGo" class="primary">接著聊</button></footer>
+</dialog>
+<dialog id="notesBox" class="sheet" aria-labelledby="notesTitle">
+  <header><h2 id="notesTitle">記住的事</h2><button type="button" data-close aria-label="關閉">×</button></header>
+  <section>
+    <label for="notesText">一行寫一件，每位夥伴在這個資料夾都會照做。</label>
+    <textarea id="notesText" rows="7" placeholder="例如：&#10;網站的文字都用繁體中文&#10;不要動「舊資料」這個資料夾" aria-describedby="notesWhy"></textarea>
+    <p id="notesWhy" role="alert" hidden></p>
+  </section>
+  <footer><button type="button" class="btn" data-close>取消</button><button type="button" id="notesSave" class="primary">記住</button></footer>
+</dialog>
 <div id="taskMenu" class="menu" role="group" aria-label="更多任務操作" hidden>
   <button type="button" id="taskSummary" aria-haspopup="dialog">查看完整分工</button>
   <button type="button" id="taskChange" aria-haspopup="dialog">換人接手</button>
@@ -155,8 +175,9 @@
 <div id="composerMenu" class="menu" role="menu" aria-label="更多選項" hidden>
   <button type="button" role="menuitem" id="attachBtn" title="附加檔案，也可以直接貼上或拖進視窗"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5 12.6 19.4a5 5 0 0 1-7.1-7.1l8.3-8.3a3.4 3.4 0 0 1 4.8 4.8l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg><span>附加檔案</span></button>
   <button type="button" role="menuitem" id="skillsBtn" aria-haspopup="dialog" title="技能：教夥伴新的做事方法"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l2.2 4.9 5.3.6-3.9 3.6 1.1 5.2L12 15.6l-4.7 2.7 1.1-5.2-3.9-3.6 5.3-.6z"/></svg><span>技能</span><kbd>/</kbd></button>
+  <button type="button" role="menuitem" id="notesBtn" aria-haspopup="dialog" title="寫下每位夥伴在這個資料夾都要記得的事"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v16l-5-3.6L7 20z"/></svg><span>記住的事</span></button>
   <button type="button" role="menuitem" id="quotaOption" aria-haspopup="dialog" hidden>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-4-4m5 12H5l4 4"/></svg><span>額度用完時</span><small>等我指示</small>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-4-4m5 12H5l4 4"/></svg><span>額度用完時</span><small>恢復後接著做</small>
   </button>
 </div>
 <div id="agentPopover" role="dialog" aria-label="夥伴" hidden></div>
@@ -227,7 +248,7 @@
       <div class="sk-to" hidden>
         <div class="sk-lab">裝給誰</div>
         <div class="sk-targets"></div>
-        <label class="sk-cat" hidden>Hermes 分類 <input list="skCats" maxlength="40" placeholder="agentroom" autocomplete="off" spellcheck="false"><datalist id="skCats"></datalist></label>
+        <label class="sk-cat" hidden>Hermes 分類 <input list="skCats" maxlength="40" placeholder="comons" autocomplete="off" spellcheck="false"><datalist id="skCats"></datalist></label>
       </div>
       <div class="sk-result"></div>
     </div>
@@ -256,7 +277,7 @@
 </section>
 <section id="setup" hidden role="dialog" aria-modal="true" aria-labelledby="setupTitle">
   <div class="win">
-    <header class="win-bar"><h2 id="setupTitle">歡迎來到 AgentRoom</h2><div id="setupLanguages" role="group" aria-label="語言"></div><button type="button" id="setupSkip" class="btn bare sm">略過</button></header>
+    <header class="win-bar"><h2 id="setupTitle">歡迎來到 CoMons</h2><div id="setupLanguages" role="group" aria-label="語言"></div><button type="button" id="setupSkip" class="btn bare sm">略過</button></header>
     <div class="room" id="room"></div>
     <ol class="steps" id="steps"></ol>
   </div>
@@ -294,9 +315,10 @@
   </div>
   <footer class="cli-foot"><button class="sp-btn" id="cliCancel">取消</button><button class="sp-btn primary-soft" id="cliSave">儲存</button></footer>
 </dialog>
-<dialog id="policyConfirm" aria-labelledby="policyConfirmTitle" aria-describedby="policyRisk">
+<dialog id="policyConfirm" aria-labelledby="policyConfirmTitle" aria-describedby="policyWhere policyRisk">
   <h2 id="policyConfirmTitle">一般的事都不用問你？</h2>
   <p>資料夾：<strong class="no-i18n"></strong><br><code></code></p>
+  <p id="policyWhere" hidden></p>
   <p id="policyRisk">夥伴可能會直接改到或刪掉檔案，連這個資料夾外面的也有可能。之後加進來的夥伴也一樣。</p>
   <form method="dialog" class="sp-inline">
     <button class="sp-btn" value="cancel" autofocus>取消</button>
@@ -313,6 +335,7 @@
 <script src="review-summary.js"></script>
 <script src="team.js"></script>
 <script src="live-plan.js"></script>
+<script src="past.js"></script>
 <script src="live-task.js"></script>
 <script src="app.js"></script>
 <script src="custom-agents.js"></script>

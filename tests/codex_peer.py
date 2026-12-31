@@ -60,6 +60,23 @@ def run(initialize):
         event("turn/completed", turn={"status": "failed", "id": turn,
               "error": {"codexErrorInfo": "usageLimitExceeded", "message": "Usage limit reached"}})
         return
+    def heard(iid, text, **fields):
+        # The model has this message now. Accepting a turn/steer does not mean that yet.
+        for state in ("started", "completed"):
+            event("item/" + state, item={"type": "userMessage", "id": iid,
+                                          "content": [{"type": "text", "text": text}], **fields})
+    if mode in ("steer-read", "steer-missed", "steer-stopped"):
+        heard("u1", prompt)
+        event("item/agentMessage/delta", itemId="msg", delta="working")
+        correction = read()
+        assert correction["method"] == "turn/steer"
+        said = correction["params"]["input"][0]["text"]
+        result(correction, {"turnId": turn})
+        if mode == "steer-read":
+            heard("u2", said, clientId=correction["params"]["clientUserMessageId"])
+        modefile.write_text("chat")
+        event("item/agentMessage/delta", itemId="msg", delta=" and finished")
+        mode = "stop-now" if mode == "steer-stopped" else mode
     if mode == "steer":
         event("item/agentMessage/delta", itemId="msg", delta="working")
         correction = read()
@@ -168,6 +185,24 @@ def run(initialize):
             (cwd / "first").touch(exist_ok=False)
         else:
             assert reply["result"] == {"decision":"decline"}
+    if mode == "work":
+        # What it did, as its tools report it. Nothing is run.
+        for n, given in enumerate(json.loads((cwd / "d2-items").read_text())):
+            item = {"id": f"did-{n}", "status": "completed", **given}
+            event("item/started", item=dict(item, status="inProgress"))
+            event("item/completed", item=item)
+        while (cwd / "d2-hold").exists() and not (cwd / "release").exists():
+            time.sleep(.01)
+        event("item/completed", item={"id": "said", "type": "agentMessage", "text": "finished"})
+    if mode == "asks":
+        # One request a line. Nothing here is ever run, only the answers are kept.
+        answers = []
+        for n, command in enumerate((cwd / "d2-asks").read_text().splitlines(), 1):
+            approval(n, "commandExecution", item=f"ask-{n}", command=command, cwd=str(cwd))
+            answers.append(read()["result"]["decision"])
+            event("serverRequest/resolved", requestId=n)
+        (cwd / "d2-answers").write_text("\n".join(answers))
+        event("item/completed", item={"id": "said", "type": "agentMessage", "text": "finished"})
     if mode == "exit":
         approval(1, "commandExecution", command="touch never", cwd=str(cwd))
         while not (cwd / "release").exists():
@@ -178,7 +213,7 @@ def run(initialize):
               "params": {"threadId": thread, "turnId": "stale", "itemId": "x","command":"touch never","cwd":str(cwd)}})
         read()
         return
-    if mode == "stop" or "WAIT_FOR_STOP" in prompt:
+    if mode in ("stop", "stop-now") or "WAIT_FOR_STOP" in prompt:
         if mode == "stop":
             approval(1, "commandExecution", command="touch never", cwd=str(cwd))
         req = read()
@@ -187,4 +222,14 @@ def run(initialize):
         result(req, {})
         status = "interrupted"
     event("turn/completed", turn={"status": status, "id": turn})
-    assert not sys.stdin.readline()
+    line = sys.stdin.readline()
+    if line:
+        # The one thing asked after a reply: a guess at the next message.
+        req = json.loads(line)
+        assert (req["method"], req["params"]["threadId"], req["params"]["expectedTurnId"]) == ("thread/sample", thread, turn)
+        guess = cwd / "d2-guess"
+        if guess.exists():
+            result(req, {"responseId": "r", "sourceTurnId": turn, "text": guess.read_text()})
+        else:
+            send({"id": req["id"], "error": {"code": -32601, "message": "unknown method"}})
+        assert not sys.stdin.readline()

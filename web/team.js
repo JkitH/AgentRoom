@@ -7,12 +7,12 @@ const Teams = (() => {
   const kinds = {goal:"目標", meeting:"召開會議", propose:"提案", round:"協商", vote:"表決", plan:"直接指派",
     decision:"決議", decision_needed:"等你決定", work:"工作回報", answer:"答覆", return:"補充", note:"插話",
     question:"詢問", suggest:"建議", stopped:"停止", limit:"討論上限", blocked:"未授權", revoke:"撤銷指揮權",
-    pause:"暫停", resume:"繼續", done:"完成", error:"未完成", retry:"重新回覆", conflict:"改檔衝突"};
+    pause:"暫停", resume:"繼續", done:"完成", error:"未完成", retry:"重新回覆", conflict:"改檔衝突", ask:"要不要先問你"};
   const crown = '<svg class="tcrown" viewBox="0 0 24 18" aria-label="PM"><path d="M3 13 1 3l6 4 5-6 5 6 6-4-2 10zM4 16h16"/></svg>';
   let tasks = [], defaults = {}, draft = null, parked = null, view = "", selectedMeeting = 0, sending = false;
   const current = () => tasks.at(-1)?.ended ? null : tasks.at(-1);
   const choices = () => ORDER.filter(k => eligible("analysis").includes(k) && !AG[k]?.custom);
-  const name = (t,k) => esc(t.members[k]?.name || ({room:"AgentRoom", user:"你", pm:"PM"})[k] || k);
+  const name = (t,k) => esc(t.members[k]?.name || ({room:"CoMons", user:"你", pm:"PM"})[k] || k);
   const time = ts => new Date(ts).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
   const face = (k, pm=false, pose="ok") => `<span class="tface">${portrait(k,pose)}${pm ? crown : ""}</span>`;
   const check = bool => bool ? " checked" : "";
@@ -24,6 +24,8 @@ const Teams = (() => {
   function set(data, reset=false, restored=null) {
     if (reset) { box.close(); view = ""; draft = null; parked = restored; }
     tasks = data?.tasks || [];
+    // Taking a PM's authority back also ends it for the next message.
+    if (draft?.from && tasks.find(t=>t.id===draft.from)?.events.some(e=>e.kind==="revoke")) draft = null;
     defaults = data?.defaults || {};
     if (box.open && view !== "edit") {
       const oldScroll = body.scrollTop, focus = document.activeElement?.name;
@@ -79,10 +81,11 @@ const Teams = (() => {
       const manual = saved?.job && saved.job !== previousJobs?.get(k);
       const keepJob = savedTeam && saved && (savedTeam.raw === raw || manual || !named.has(k));
       const job = keepJob ? saved.job : named.get(k) || "";
-      const write = !!(draft && draft.raw === raw && saved?.write);
+      // Consent given without a text holds for the next one, except for whoever gets a new job in it.
+      const write = !!(draft && saved?.write && (draft.raw === raw || (!draft.raw && !named.has(k))));
       const canWrite = recipientApproval(k,key)?.interactive;
       const tag = `data-id="${esc(k)}" style="--c:${color(k)}"`;
-      const member = `<b class="no-i18n">${esc(aname(k))}</b>`;
+      const member = `<b class="no-i18n">${esc(aname(k))}</b>${awayOf(k)}`;
       people.push(`<label class="tm-person" ${tag} data-key="${esc(key)}">
         <input type="checkbox" name="joined"${check(selected)}>${face(k)}${member}</label>`);
       managers.push(`<label ${tag}><input type="checkbox" name="pm"${check(saved?.pm)}>${member}</label>`);
@@ -108,14 +111,14 @@ const Teams = (() => {
       <div class="tmanagers">${button("manual","我自己")}${managers.join("")}</div>
       <p class="tintro tm-hint"></p>
       <h3>誰可以改檔案？</h3>
-      <p class="tintro">預設只看。勾選後，這次任務可以直接修改原檔。</p>
+      <p class="tintro tm-write"></p>
       ${changed ? `<div class="tm-recheck"><span>目標已變更，請核對分工及改檔權限。</span>${button("clear-jobs","清空工作")}</div>` : ""}
       ${jobs.join("")}
       <details class="tadvanced"><summary><span>進階設定</span><small></small></summary>
       ${roles.join("")}
       <div class="tfields">
         ${select("structure","管理方式",{peers:"平級 PM", areas:"分領域 PM",lead:"主 PM"},previous.structure)}
-        ${select("term","指揮期限",{task:"當次任務", chat:"本次對話",project:"本專案"},previous.term)}
+        ${select("term","指揮期限",{task:"當次任務", chat:"本次對話",project:"本專案"},previous.term||"chat")}
         ${select("review","執行前確認",{first:"首次計畫", always:"每次決議",auto:"共識後執行"},previous.review)}
         ${select("rule","決策方式",{consensus:"共識，否則問我",majority:"過半數，平票問我",lead:"僵局交主 PM",owner:"由我裁決"},previous.rule)}
         ${select("lead","主 PM",{"":"請選擇",...Object.fromEntries(keys.map(k=>[k,aname(k)]))},previous.lead)}
@@ -173,6 +176,8 @@ const Teams = (() => {
     body.querySelector("[data-action=manual]").setAttribute("aria-pressed", !managers.length);
     body.querySelector(".tm-hint").textContent = I18N.t(managers.length
       ? "可選多位 PM。改檔權限需另外勾選。" : "沒指定工作時，每位實作成員會各自回答。");
+    body.querySelector(".tm-write").textContent = I18N.t(field("term").value === "task"
+      ? "預設只看。勾選後，這次任務可以直接修改原檔。" : "預設只看。勾選後可以直接修改原檔，接著說也一樣。");
     for (const f of body.querySelectorAll("[name=scope]")) {
       const other = rows.find(row => row.dataset.id === f.value);
       f.parentElement.hidden = managers.includes(f.value) || !other.querySelector("[name=joined]").checked;
@@ -198,6 +203,11 @@ const Teams = (() => {
     body.querySelector(".tadvanced summary small").textContent = (managers.length ? ["term","review"] : ["term"])
       .map(k=>I18N.t(field(k).selectedOptions[0].textContent)).join(" · ");
   }
+
+  const binding = (id, key) => {
+    const info = recipientApproval(id,key);
+    return {approval:info?.mode, revision:onHost()?groupRevision:undefined, write_revision:info?.remote_revision};
+  };
 
   function save() {
     if (field("ignore") && !field("ignore").reportValidity()) return;
@@ -225,7 +235,6 @@ const Teams = (() => {
     for (const row of rows) {
       const f = memberFields(row), id = row.dataset.id, key = row.dataset.key;
       const pm = f("pm").checked, work = f("work").checked;
-      const info = recipientApproval(id,key);
       if (pm && config.structure==="areas" && !f("area").value.trim()) {
         body.querySelector(".tadvanced").open = true;
         f("area").focus();
@@ -234,8 +243,7 @@ const Teams = (() => {
       const scopes = f("work").closest(".tm-detail").querySelectorAll("[name=scope]:checked");
       config.members[id] = {id, key, pm, work, write:f("write").checked,
         area:pm && config.structure === "areas" ? f("area").value.trim() : "",
-        job:work ? f("job").value.trim() : "", approval:info?.mode, revision:onHost()?groupRevision:undefined,
-        write_revision:info?.remote_revision, scope:[...scopes].filter(el=>!el.parentElement.hidden).map(el=>el.value)};
+        job:work ? f("job").value.trim() : "", ...binding(id,key), scope:[...scopes].filter(el=>!el.parentElement.hidden).map(el=>el.value)};
     }
     if (!field("lead").parentElement.hidden && !config.lead) {
       body.querySelector(".tadvanced").open = true;
@@ -265,7 +273,7 @@ const Teams = (() => {
   }
 
   function summary(t, index=false) {
-    const last = t.events.at(-1), status = statuses[t.status];
+    const last = t.events.findLast(e=>e.kind!=="ask"), status = statuses[t.status];
     const resolution = t.events.findLast(e=>e.kind==="decision" || e.kind==="plan");
     const caption = t.status==="done" && resolution ? resolution.text : last.text;
     return `<button class="tcard" data-journal="${t.id}">
@@ -329,10 +337,11 @@ const Teams = (() => {
     if (deciding) {
       html += `<section class="tdecision"><h3>等你決定</h3><p>${esc(t.events.findLast(e=>e.kind==="decision_needed")?.text||"")}</p>
         ${t.choices.map((list,i)=>`<div><h4>方案 ${i+1}</h4>${jobs(t,list)}${button("choose","採用方案 "+(i+1),t.selected===i+1,`data-choice="${i+1}"`)}</div>`).join("")}
-        ${t.conflict ? button("keep","已核對，保留目前版本並繼續") : t.meetings>1 ? button("skip","維持原計畫"):""}
+        ${t.failed ? `${jobs(t,t.failed)}<div class="tcaption">${button("retry","再試一次",true)}${button("skip","略過")}</div>`
+          : t.conflict ? button("keep","已核對，保留目前版本並繼續") : t.meetings>1 ? button("skip","維持原計畫"):""}
         <details data-event="custom"><summary>改由我指派</summary>${select("actor","指派給",
           Object.fromEntries(Object.entries(t.members).filter(([,m])=>m.work).map(([k,m])=>[k,m.name])))}
-          <textarea name="job" maxlength="2000" placeholder="保留原本指定的工作，再加上這一項"></textarea>${button("assign","確認指派")}</details></section>`;
+          <textarea name="job" maxlength="2000" placeholder="保留原本指定的工作，再加上這一項">${esc(t.failed?.find(i=>i.kind==="work")?.text||"")}</textarea>${button("assign","確認指派")}</details></section>`;
     }
     html += filter + overview + `<ol class="ttimeline">${events.filter(e=>e.kind!=="goal").map(e=>event(t,e)).join("")}</ol>`;
     if (active) {
@@ -342,10 +351,12 @@ const Teams = (() => {
           button("revoke","撤銷 "+name(t,k)+" 的指揮權",false,`data-actor="${esc(k)}"`)).join("") || "本次沒有 PM"}</details></section>`;
     }
     const paused = t.status==="paused";
-    const more = paused && t.events.findLast(e=>!["note","suggest"].includes(e.kind))?.kind==="limit";
+    const more = paused && overBudget(t);
     display("會議日誌",html,active ? button("stop","停止任務") + (deciding ? "" :
       button(paused?"resume":"pause", more?"增加預算並繼續":paused?"繼續":"暫停",false,more?'data-more="1"':"")) : "",true);
   }
+
+  const overBudget = t => t.events.findLast(e=>!["note","suggest","ask"].includes(e.kind))?.kind==="limit";
 
   function update() {
     const t = current(), bar = $("#teamBar");
@@ -355,9 +366,27 @@ const Teams = (() => {
     const members = t?.members || draft?.members || parked?.members || defaults.members || {};
     const pm = Object.keys(members).filter(a=>members[a].pm);
     const caption = pm.length ? pm.map(a=>esc(aname(a))).join(" · ")+" PM" : "由你指派";
-    bar.innerHTML = `<span>${t ? statuses[t.status]+" · " : ""}${caption}</span>
-      ${t ? `<button data-journal="${t.id}">會議日誌 ›</button>` : `<button data-edit>團隊設定 ›</button>`}`;
+    const quick = t?.failed ? ["retry","再試一次"] : t?.status==="paused" && !overBudget(t) ? ["resume","繼續"] : null;
+    const html = `<span>${t ? statuses[t.status]+" · " : ""}${caption}</span>
+      ${quick ? `<button class="tquick" data-quick="${quick[0]}">${quick[1]}</button>` : ""}
+      ${t ? `<button data-journal="${t.id}">會議日誌 ›</button><button class="tstop" data-stop="${t.id}">停止</button>`
+        : `<button data-edit>團隊設定 ›</button>`}`;
+    // Only rewrite what changed, so a press on "stop" is never lost halfway.
+    const key = html + t?.version;
+    if (bar._key === key) return;
+    bar._key = key;
+    bar.innerHTML = html;
   }
+
+  // The same people take the next message in this chat. Their jobs were for the last one, and asking first starts over.
+  function next(config, id) {
+    if (config.term === "task") return null;
+    const {ask, ...rest} = structuredClone(config);
+    for (const m of Object.values(rest.members)) m.job = "";
+    return {...rest, raw:"", from:id};
+  }
+
+  const confirmStop = () => confirm(I18N.t("停止本次團隊任務？已完成的工作會保留。"));
 
   async function submit(text, files) {
     if (sending) return;
@@ -371,13 +400,17 @@ const Teams = (() => {
       draftApproval = null;
       return toast(policyChanged);
     }
+    // Someone's connection changed since the last task: look the team over once more.
+    if (draft.from && Object.values(draft.members).some(m=>Object.entries(binding(m.id,m.key)).some(([k,v])=>m[k]!==v))) return edit();
     const pid = cur.id, saved = draft;
     sending = true;
+    toLatest();
     try {
-      await api(`/projects/${pid}/team`,{method:"POST",body:{action:"start",text,files,ui_language:I18N.lang,
-        expected_policy_revision:chatPolicy?.revision, team:{...saved,raw:undefined,members:Object.values(saved.members)}}});
+      const started = await api(`/projects/${pid}/team`,{method:"POST",body:{action:"start",text,files,ui_language:I18N.lang,
+        ...(saved.ask && {ask:saved.ask, confirmed:true}),
+        expected_policy_revision:chatPolicy?.revision, team:{...saved,raw:undefined,ask:undefined,from:undefined,members:Object.values(saved.members)}}});
       if (pid===cur?.id && draft===saved) {
-        draft = null;
+        draft = next(saved, started.id);
         if ($("#input").value.trim()===text) { $("#input").value=""; clearPending(); }
         draftApproval = null;
         autosize();
@@ -397,7 +430,7 @@ const Teams = (() => {
       if (!confirm(I18N.t("撤銷指揮權會停止本次任務並清除記住的團隊授權。確定繼續？"))) return;
       request.actor=b.dataset.actor;
     }
-    if (op==="stop" && !confirm(I18N.t("停止本次團隊任務？已完成的工作會保留。"))) return;
+    if (op==="stop" && !confirmStop()) return;
     if (op==="note" || op==="meet") {
       request.text=field("note").value.trim();
       if (!request.text) return field("note").focus();
@@ -413,7 +446,7 @@ const Teams = (() => {
       if (pid!==cur?.id) return;
       if (op==="forget") { draft=parked=null;defaults={};edit(); }
       if (request.text && field("note")?.value.trim()===request.text) field("note").value="";
-      if (["choose","assign","resume","skip","keep"].includes(op)) box.close();
+      if (["choose","assign","resume","retry","skip","keep"].includes(op)) box.close();
     } finally { b.disabled=false; }
   }
 
@@ -470,6 +503,17 @@ const Teams = (() => {
     const open=e.target.closest("[data-journal]");
     if (open) show(open.dataset.journal);
     if (e.target.closest("[data-edit]")) edit();
+    const quick=e.target.closest("[data-quick]"), t=current(), stop=e.target.closest("[data-stop]");
+    if (stop && t?.id===stop.dataset.stop && confirmStop()) {
+      stop.disabled=true;
+      api(`/projects/${cur.id}/team`,{method:"POST",body:{action:"stop",id:t.id,version:t.version}})
+        .catch(err=>{ toast(err.message, 5500); stop.disabled=false; });
+    }
+    if (quick && t) {
+      quick.disabled=true;
+      api(`/projects/${cur.id}/team`,{method:"POST",body:{action:quick.dataset.quick,id:t.id,version:t.version}})
+        .catch(err=>{ toast(err.message, 5500); quick.disabled=false; });
+    }
   });
   return {set, current, update, edit, submit, show, available:()=>choices().length>=2,
     leaveDraft() {
@@ -478,6 +522,7 @@ const Teams = (() => {
       parked = structuredClone(draft);
       parked.raw ||= $("#input").value.trim();
       for (const m of Object.values(parked.members)) m.write = false;
+      delete parked.ask;
       draft = null;
       return parked;
     },
@@ -486,6 +531,13 @@ const Teams = (() => {
     },
     members:()=>Object.keys(current()?.members || draft?.members || parked?.members || defaults.members || {}),
     hasWriter:()=>Object.values(current()?.members || draft?.members || {}).some(m=>m.write),
+    ask:()=>(current() ? current().ask?.mode : draft?.ask) || "manual",
+    async setAsk(mode, id) {
+      const t = current();
+      if (t?.id !== id) throw Error("這次任務已結束。");
+      if (t) await api(`/projects/${cur.id}/team`,{method:"POST",body:{action:"ask",id:t.id,version:t.version,mode,confirmed:mode!=="manual"}});
+      else if (draft) { draft.ask = mode; renderComposer(); }
+    },
     manager:k=>!!(current()?.members || draft?.members || parked?.members || defaults.members || {})[k]?.pm,
     card:id=>{const t=tasks.find(x=>x.id===id);return t?summary(t):"";}};
 })();

@@ -48,7 +48,7 @@ def save(project_path: str, name: str, data: bytes) -> dict:
     d.mkdir(parents=True, exist_ok=True)
     gi = root / ".gitignore"
     if not gi.exists():
-        gi.write_text("# AgentRoom attachments; keep them out of git\n*\n", encoding="utf-8")
+        gi.write_text("# CoMons attachments; keep them out of git\n*\n", encoding="utf-8")
     shown = safe_name(name)
     # no spaces in the stored name: agents pass these paths around in commands and Markdown links
     fn = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2) + "-" + re.sub(r"\s+", "_", shown)

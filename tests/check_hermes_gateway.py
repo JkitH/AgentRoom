@@ -61,7 +61,7 @@ def offline_source(source, *, identical=False):
 
 
 def check_gate(binary):
-    """Real AgentRoom HTTP service, installed gate and TUI. Only SSH transport and prompt are simulated."""
+    """Real CoMons HTTP service, installed gate and TUI. Only SSH transport and prompt are simulated."""
     from test_remote_approvals import RemoteService
 
     service = RemoteService()

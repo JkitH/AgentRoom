@@ -118,6 +118,7 @@ const policyChanged = "「要不要先問你」剛剛改過，看一下旁邊的
 let cur = null;        // current project
 let msgs = [];
 let runs = [];         // each live reply has a stable run_id
+let anyPast = false;  // whether this folder has conversations that were put away
 let paired = false;  // false, "analysis", "team", or "worktree"
 let repoHint = "";
 let directWriter = "";
@@ -263,10 +264,20 @@ function md(src) {
 /* ------------------------------------------------------------ rendering */
 const color = (a) => (AG[a] || {}).color || FACES[faceOf(a)]?.color || "#8E97A8";
 const aname = (a) => (AG[a] || {}).name || a;
-const speaker = (m) => m.instance_name?.replace(/ · 原生$/, "") || aname(m.agent);  // older messages carry the longer name
+// Older messages carry the longer name. A Hermes without a nickname goes by its own identity, never by the one picked now.
+const speaker = (m) => m.instance_name?.replace(/ · 原生$/, "") || (m.agent === "hermes" ? "Hermes" + (m.profile ? " · " + profileName(m.profile) : "") : aname(m.agent));
+const alias = (m) => (m.profile && m.instance_name ? profileName(m.profile) : "");
+// Everyone works where the folder is. Only someone who works on another computer carries that computer's name.
+const awayTag = (target) => (target && !onHost() ? `<em class="away" title="${esc(at(hostLabel(target)))}">${esc(hostLabel(target))}</em>` : "");
+const awayOf = (a) => awayTag(AG[a]?.approval?.target);
 // a local Hermes instance is its own participant, with its own character
 const speakerId = (m) => (m.instance && faceOf("hermes:" + m.instance) ? "hermes:" + m.instance : m.agent);
 const anyName = (a, name) => (AG[a]?.custom || AG[a]?.nickname || AG[a]?.instance ? `<span class="no-i18n">${esc(name)}</span>` : esc(name));
+/* a time to come, in as few words as it takes */
+function soon(ts) {
+  const days = Math.round((new Date(ts).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5), at = new Date(ts);
+  return (days <= 0 ? "" : days === 1 ? "明天 " : `${at.getMonth() + 1}/${at.getDate()} `) + hhmm(ts);
+}
 const hhmm = (ts) => new Date(ts).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
 const dur = (ms) => (ms < 60000 ? Math.round(ms / 1000) + " 秒" : Math.floor(ms / 60000) + " 分 " + Math.round((ms % 60000) / 1000) + " 秒");
 
@@ -351,6 +362,23 @@ const approvalAsks = {hermes: "想執行一個操作", bash: "想執行一個指
   permissions: "想多要一些權限", network: "想連上網路", mcp: "想使用外部工具", tool: "想使用一個工具",
   worktree: "想開始改自己的那一版", direct: "想直接修改這個資料夾", legacy_handoff: "想接手，而且會直接執行指令"};
 const fileAsks = {write: "想寫入", edit: "想改", read: "想讀取", add: "想新增", update: "想改", delete: "想刪掉"};
+// What cannot be taken back, the worst first. No setting answers these for the person.
+const DANGERS = {
+  disk: "會清掉整個磁碟，救不回來。", wipe: "會刪掉整個資料夾，救不回來。", outside: "會刪掉這個資料夾以外的東西。",
+  data: "會刪掉資料庫裡的資料。", online: "會刪掉網路上的東西。", overwrite: "會蓋掉網路上的版本，別人改的可能會不見。",
+  discard: "會丟掉還沒存好的修改。", secret: "會把密碼或金鑰傳出去。", download: "會下載網路上的程式，馬上執行。",
+  publish: "會公開給所有人看，很難收回。", rules: "會讓夥伴以後少問你，或不問你。", startup: "會改到電腦以後自動執行的東西。",
+  keys: "會看到你存在電腦裡的密碼或金鑰。", admin: "會用管理員的權限執行。", power: "會讓電腦關機或重新開機。",
+  hidden: "裡面藏了看不見的字。", unclear: "看不出它會做什麼。"
+};
+const DANGER_SVG = `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.2 17.6 16.5H2.4zM10 8.2v3.8M10 14.2v.1"/></svg>`;
+function dangerHTML(kinds) {
+  const known = (kinds || []).filter((k) => Object.hasOwn(DANGERS, k)).slice(0, 3);
+  return known.length ? `<div class="approval-danger">${DANGER_SVG}<p>${known.map((k) => `<span>${DANGERS[k]}</span>`).join(" ")}${explain("這種事不管怎麼設定，都會先問你。")}</p></div>` : "";
+}
+/* a character that hides or reorders the others is shown as its number */
+const HIDDEN_TEXT = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+const plainly = (text) => esc(text).replace(HIDDEN_TEXT, (c) => `<mark>U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}</mark>`);
 const mayChangeFiles = ["hermes", "bash", "mcp", "tool"];
 const launchScopes = {
   worktree: {title: "各做一版", allow: "可以，開始改", hint: "它會改自己的那一份，不會動到你的檔案。", more: "這次不會再一件一件問你。做完後，由你決定要不要用。"},
@@ -491,7 +519,7 @@ function approvalHTML(a, run) {
     row("要整理的那一版", input.source_commit?.slice(0, 10));
   } else if (["bash", "hermes", "network"].includes(a.operation_type)) {
     const command = take("command");
-    if (command) body = shown(esc(command), command, "approval-preview");
+    if (command) body = shown(plainly(command), command, "approval-preview");
   } else if (["edit", "write", "read"].includes(a.operation_type)) {
     const path = take("file_path");
     if (path) { name(fileAsks[a.operation_type], pathIn(path, ...home)); row("檔案", path); }
@@ -549,6 +577,7 @@ function approvalHTML(a, run) {
   const risk = launch ? (away ? {worktree: "它會改那台電腦上自己的那一份，不會動到你的檔案。", direct: "它會直接改那台電腦上的檔案，這次不會再一件一件問你。"}[a.operation_type] || launch.hint : launch.hint)
     : a.scratch ? "這個資料夾沒有同步到那台電腦，所以會在那邊的暫存資料夾執行，可能改到那台電腦的檔案。"
     : !mayChangeFiles.includes(a.operation_type) ? "" : away ? "會在那台電腦上執行，可能新增或修改檔案。" : "會在這台電腦上執行，可能新增或修改檔案。";
+  const danger = dangerHTML(a.danger);
   const more = launch ? launch.more : a.supported_decisions.includes("allow_run") ? "「這次都允許」只到這次做完為止，下一則訊息會重新問你。" : "";
 
   if (hermes) row("是哪一位", who);
@@ -573,7 +602,8 @@ function approvalHTML(a, run) {
     ${a.handoff_from ? `<p class="approval-place"><span class="no-i18n">${esc(a.handoff_from)}</span> 交給它的工作</p>` : ""}
     ${words ? `<p class="approval-why">它說：<span class="no-i18n">${esc(words)}</span></p>` : ""}
     ${body}
-    ${[...notes, risk].filter(Boolean).map((t) => `<p class="approval-scope">${t}</p>`).join("")}
+    ${danger}
+    ${[...notes, danger ? "" : risk].filter(Boolean).map((t) => `<p class="approval-scope">${t}</p>`).join("")}
     <div class="approval-actions">${choices.map(([k, label]) => `<button type="button" class="btn" data-decision="${k}"${held}>${launch && k === "allow_run" ? launch.allow : label}</button>`).join("")}${more ? explain(more) : ""}</div>
     <details class="approval-more"><summary>詳細資訊</summary>${rows.join("")}${raw}</details>
   </section>`;
@@ -608,35 +638,73 @@ function skippedHTML(m, done) {
   return `<div class="skipped"><span>沒有執行：</span>${left.map((s) => `<span class="no-i18n">${esc(s.name)}（${esc(s.text)}）</span>`).join("")}</div>`;
 }
 
-function agentMsgHTML(m, version) {
+/* When one request brings several replies, the long ones fold to who, what they did and what they found.
+   The newest result of work done in turn stays open. Errors, questions and short replies always show. */
+const openedReplies = new Map();  // what the person opened or closed by hand
+const replyKey = (m) => m.run_id || m.id;
+const longReply = (text) => text.length > 220 || text.split("\n").length > 6;
+function gist(text) {
+  let code = false;
+  const lines = text.split("\n").filter((l) => {
+    if (/^\s*(```|~~~)/.test(l)) { code = !code; return false; }
+    return !code && /[^\s|:*_=-]/.test(l);
+  });
+  return plainLine(lines.find((l) => !/^\s*(#|\||!\[)/.test(l)) || lines[0] || "");
+}
+const foldLabel = (open) => open ? "收起" : "看全部";
+function foldReply(card) {
+  const live = card.classList.contains("live"), shut = live ? "tail" : "folded";
+  const open = card.classList.contains(shut), button = card.querySelector("[data-fold]");
+  openedReplies.set(card.dataset.reply, open);
+  card.classList.toggle(shut, !open);
+  button.textContent = foldLabel(open);
+  button.setAttribute("aria-expanded", open);
+  if (live && !open) keepTail(card);
+}
+const keepTail = (card) => { const body = card.querySelector(".said > .body"); body.scrollTop = body.scrollHeight; };
+
+function agentMsgHTML(m, version, fold) {
   // What it said on the way: the start of its text, or kept apart when only its last words are the reply (Claude).
   const end = m.thought_end > 0 ? charsEnd(m.text, m.thought_end) : 0, said = end ? m.text.slice(0, end) : typeof m.thought === "string" ? m.thought : "";
   const reply = m.text.slice(end).trimStart();
-  const meta = [m.profile ? profileName(m.profile) : "", prettyModel(m.model), hhmm(m.ts), m.ms ? dur(m.ms) : ""].filter(Boolean).join(" · ");
-  return `<div class="m agent" style="--c:${color(speakerId(m))}">
+  const meta = [alias(m), prettyModel(m.model), hhmm(m.ts), m.ms ? dur(m.ms) : ""].filter(Boolean).join(" · ");
+  const folds = !!fold && longReply(reply), open = !folds || (openedReplies.get(replyKey(m)) ?? fold.open);
+  return `<div class="m agent${open ? "" : " folded"}"${folds ? ` data-reply="${esc(replyKey(m))}"` : ""} style="--c:${color(speakerId(m))}">
     <div class="av">${portrait(speakerId(m))}</div>
     <div class="said">
-    ${version ? "" : `<div class="who"><b class="no-i18n">${esc(speaker(m))}</b>${m.phase && !m.step && handoffPhase[m.phase] ? `<span class="phase">${handoffPhase[m.phase]}</span>` : ""}<span class="meta">${esc(meta)}</span></div>`}
+    ${version ? "" : `<div class="who"><b class="no-i18n">${esc(speaker(m))}</b>${awayTag(m.remote_target)}${folds && m.step ? `<span class="job no-i18n">${esc(m.step.text)}</span>` : ""}${m.phase && !m.step && handoffPhase[m.phase] ? `<span class="phase">${handoffPhase[m.phase]}</span>` : ""}<span class="meta">${esc(meta)}</span>${folds ? `<button type="button" class="fold" data-fold aria-expanded="${open}">${foldLabel(open)}</button>` : ""}</div>`}
+    ${folds ? `<p class="gist no-i18n">${esc(gist(reply))}</p>` : ""}
     ${stepHTML(m.step)}
     ${m.assignment ? `<details class="assignment"><summary>看它收到的交代</summary><div class="body">${esc(m.assignment)}</div></details>` : ""}
     ${version ? "" : processHTML(said, m.tools || [], (m.approvals || []).filter(settled)) + `<div class="body">${md(reply)}</div>`}
     ${waitingHTML(m.approvals || [])}
     ${m.quota === "exhausted" || m.rate_limited ? `<details class="err-box"><summary>${m.rate_limited ? "暫時受到限流" : "額度已用完"}</summary><div class="no-i18n">${esc(m.error || "")}</div></details>` :
       m.error ? `<div class="err-box">${m.error.split("\n").map((l) => `<span>${esc(l)}</span>`).join("\n")}${helpHTML(m)}</div>` : ""}
+    ${checkedHTML(m)}
     ${m.limit_reached ? `<div class="stopped">接力到上限了（${esc(m.limit)} 次），先停下來等你。</div>` : ""}
     ${m.unsent ? `<button type="button" class="btn soft sm" data-unsent="${esc(m.id)}">還原未送出的草稿</button>` : ""}
-    ${m.quota || m.rate_limited ? "" : m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
+    ${m.unread ? `<div class="stopped">你補充的 ${esc(m.unread)} 句它還沒讀到，下次跟它說話會一起送。</div>` : ""}
+    ${m.quota || m.rate_limited || m.error ? "" : m.closed ? '<div class="stopped">中途關掉了，還沒做完</div>' : m.interrupted ? '<div class="stopped">已中斷，接續這一步</div>' : m.stopped ? `<div class="stopped">已經停下來</div>` : ""}
     </div>
   </div>` + (version ? reviewHTML(version, m.agent, m, said, reply, meta) : "");
 }
 
 // Every way out is a button beside the problem, so nobody has to look for a setting.
-const HELP = { retry: "再試一次", check: "再檢查一次", pair: "重新連線", folder: "換一個資料夾" };
+const HELP = { test: "請它測一下", retry: "再試一次", continue: "繼續", check: "再檢查一次", pair: "重新連線", folder: "換一個資料夾" };
 const helpButtons = (ways, id = "") => `<div class="err-help">${ways.map((w) =>
   `<button type="button" class="btn soft sm" data-help="${w}" data-message="${esc(id)}">${HELP[w]}</button>`).join("")}</div>`;
 function helpHTML(m) {
-  const ways = { retry: ["retry"], check: ["check", "pair"], pair: ["pair", "retry"], folder: ["folder"] }[m.help];
+  const ways = { retry: ["retry"], continue: ["continue"], check: ["check", "pair"], pair: ["pair", "retry"], folder: ["folder"] }[m.help];
   return ways ? helpButtons(ways, m.id) : "";
+}
+/* What its tools reported about tests, never what it said. What is still missing only matters while it is the latest word. */
+function checkedHTML(m) {
+  const c = m.checked, last = msgs.at(-1) === m && !runs.length && !m.error;
+  if (!c) return "";
+  const n = Number.isSafeInteger(c.count) && c.count > 0 ? c.count : 0;
+  if (c.state === "passed") return `<div class="checked good"><span>✓ ${c.changed ? "改完有測過" : "測過了"}${n ? `，${n} 項都通過` : ""}</span></div>`;
+  const text = c.state === "failed" ? "測試沒有過" : !last ? "" : {stale: "測完又改了檔案，還沒再測", none: "改了程式，還沒測過"}[c.state];
+  return text ? `<div class="checked"><span>${text}</span>${last && c.state !== "failed" ? helpButtons(["test"], m.id) : ""}</div>` : "";
 }
 function helpWith(button) {
   const way = button.dataset.help;
@@ -645,16 +713,21 @@ function helpWith(button) {
   if (way === "check") return checkHost(button);
   // Put it back for a look. Sending again is the person's decision, to the agent they can see.
   const at = msgs.findIndex((m) => m.id === button.dataset.message);
+  if (LiveTask.waitsAt(msgs[at])) return LiveTask.control("retry");
+  const job = msgs[at]?.team_result && Teams.current()?.id === msgs[at].request_id && $("#teamBar [data-quick=retry]");
+  if (job) return job.click();
   const asked = msgs.slice(0, at).reverse().find((m) => m.role === "user");
   const input = $("#input");
   if (!asked) return;
-  if (input.value.trim() && input.value !== asked.text) return toast("輸入框裡還有沒送出的字，先送出或清掉再試。");
+  const text = way === "continue" ? window.I18N.t("接著做完剛才中斷的工作。先看哪些已經做好，不要重做。")
+    : way === "test" ? window.I18N.t("請把測試跑一次，沒過就修好。") : asked.text;
+  if (input.value.trim() && input.value !== text) return toast("輸入框裡還有沒送出的字，先送出或清掉再試。");
   const key = speakerId(msgs[at]);
-  if (!/^\s*@/.test(asked.text) && ORDER.includes(key)) pick(key);
-  input.value = asked.text;
+  if (!/^\s*@/.test(text) && ORDER.includes(key)) pick(key);
+  input.value = text;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.focus();
-  toast("訊息放回輸入框了，按送出就會再試一次。");
+  toast(way === "test" ? "按送出就會開始測。" : way === "continue" ? "按送出就會接著做。" : "訊息放回輸入框了，按送出就會再試一次。");
 }
 async function checkHost(button) {
   button.disabled = true;
@@ -909,6 +982,15 @@ function render() {
   // Solo handoffs have an audit entry but no numbered step results to count.
   for (const m of msgs) if (m.plan_id && m.plan?.length > 1) assigned.set(m.plan_id, {m:{id:m.plan_id, steps:m.plan}, done:0});
   for (const m of msgs) if (assigned.has(m.request_id) && m.step && !m.interrupted) assigned.get(m.request_id).done = m.step.index + 1;
+  // Who answered the same request, in order. Whoever comes last is what the person is waiting for.
+  const turns = new Map();
+  const answered = (id, key) => { if (id) turns.set(id, [...turns.get(id) || [], key]); };
+  for (const m of msgs) if (m.role !== "user") answered(m.request_id, replyKey(m));
+  for (const r of runs) if (!r.assisting) answered(r.user_id, r.run_id);
+  const foldOf = (m, open) => {
+    const all = turns.get(m.request_id) || [];
+    return all.length > 1 ? {open: open ?? all.at(-1) === replyKey(m)} : null;
+  };
   for (const m of msgs) {
     if (m.role === "user") {
       if (m.team) {
@@ -917,7 +999,7 @@ function render() {
         continue;
       }
       // one relay marker per hand-over: the message that brings in another agent (or another Hermes agent) says so
-      const who = m.name || speaker(m) + (m.profile ? ` · ${profileName(m.profile)}` : "");
+      const who = m.name || [speaker(m), alias(m)].filter(Boolean).join(" · ");
       const route = m.previous_name ? esc(m.previous_name) + " → " : "";
       const indices = m.indices || (Number.isInteger(m.index) ? [m.index] : []);
       const position = indices.length ? ` · <span>第 ${indices.map(i => i + 1).join("、")} 步</span>` : "";
@@ -938,13 +1020,13 @@ function render() {
           const done = pairedReplies.get(m.id + a);
           const live = runs.find(r => r.user_id === m.id && r.agent === a);
           const version = !live && !done?.prepare_failed && !done?.cancelled_checkout && m.worktrees?.[a];
-          h += `<div class="one">` + (done ? agentMsgHTML(done, version) : live ? liveHTML(live) : version ? reviewHTML(version, a) : "");
+          h += `<div class="one">` + (done ? agentMsgHTML(done, version, m.worktrees ? null : foldOf(done, m.direct_writer === a)) : live ? liveHTML(live) : version ? reviewHTML(version, a) : "");
           h += `</div>`;
         }
         h += `</div>`;
       }
     } else if (!pairs.has(m.request_id)) {
-      h += agentMsgHTML(m);
+      h += agentMsgHTML(m, undefined, foldOf(m));
       const task = assigned.get(m.request_id);
       if (task && !m.interrupted && m.step?.index + 1 === task.done) h += skippedHTML(task.m, task.done);
     }
@@ -956,6 +1038,7 @@ function render() {
   const fresh = !!cur && !msgs.length && !runs.length;
   document.body.classList.toggle("fresh", fresh);
   $("#resetBtn").hidden = !cur || !msgs.length;
+  Past.show(anyPast);
   if (fresh) h = `<h2 class="hello">「<span class="no-i18n">${esc(cur.name)}</span>」今天要做什麼？</h2>`;
   // A sync or another writer's review can redraw the room while someone is reading a card. Keep that card as it is.
   const expanded = [...box.querySelectorAll(".live .live-process details[open]")].map(el => el.closest(".live").id);
@@ -1006,13 +1089,13 @@ function bubbleText(t) {
 }
 
 function liveHTML(r) {
-  return `<div class="m agent live" id="live-${esc(r.run_id)}" style="--c:${color(speakerId(r))}">
+  return `<div class="m agent live" id="live-${esc(r.run_id)}" data-reply="${esc(r.run_id)}" style="--c:${color(speakerId(r))}">
     <div class="av" data-st="${liveState(r)}">${portrait(speakerId(r), liveState(r))}</div>
     <div class="said">
-    <div class="who"><b class="no-i18n">${esc(speaker(r))}</b><span class="elapsed"></span>
-    ${r.analysis ? `<button type="button" class="stop-reply" data-stop="${esc(r.run_id)}" aria-label="停止 ${esc(speaker(r))}">停止 <span class="no-i18n">${esc(speaker(r))}</span></button>` : ""}</div>
+    <div class="who"><b class="no-i18n">${esc(speaker(r))}</b>${awayTag(r.remote_target)}<span class="elapsed"></span>
+    ${r.analysis ? `<button type="button" class="fold" data-fold aria-expanded="false" hidden>${foldLabel(false)}</button><button type="button" class="stop-reply" data-stop="${esc(r.run_id)}" aria-label="停止 ${esc(speaker(r))}">停止 <span class="no-i18n">${esc(speaker(r))}</span></button>` : ""}</div>
     ${stepHTML(r.step)}
-    <div class="live-process"></div><div class="body"></div><div class="live-approvals">${waitingHTML(r.approvals || [], r)}</div>
+    <div class="live-process"></div><div class="body"></div><div class="live-stuck" role="status" hidden></div><div class="live-approvals">${waitingHTML(r.approvals || [], r)}</div>
     </div>
   </div>`;
 }
@@ -1056,7 +1139,7 @@ function renderLive() {
     const el = document.getElementById("live-" + r.run_id);
     if (!el) continue;
     const secs = Math.max(0, Math.round((Date.now() - r.started) / 1000));
-    el.querySelector(".elapsed").textContent = [r.profile && profileName(r.profile), awaitingApproval(r) ? "在等你決定" : (!r.step && handoffPhase[r.phase]) || "正在忙", dur(secs * 1000)].filter(Boolean).join(" · ");
+    el.querySelector(".elapsed").textContent = [alias(r), awaitingApproval(r) ? "在等你決定" : (!r.step && handoffPhase[r.phase]) || "正在忙", dur(secs * 1000)].filter(Boolean).join(" · ");
     const av = el.querySelector(".av");
     if (av.dataset.st !== liveState(r)) { av.dataset.st = liveState(r); av.innerHTML = portrait(speakerId(r), liveState(r)); }
     // What it did on the way is one line showing the newest. Someone who opened it keeps it open while it grows.
@@ -1073,11 +1156,28 @@ function renderLive() {
       }
       el.stepsKey = steps;
     }
+    const stuck = r.stuck ? `${r.stuck}${LiveTask.lead()?.run_id === r.run_id ? "+" : ""}` : "", note = el.querySelector(".live-stuck");
+    if (note.dataset.at !== stuck) {
+      note.dataset.at = stuck;
+      note.hidden = !stuck;
+      note.innerHTML = stuck && `<span>同樣的問題已經出現 ${r.stuck} 次，可能卡住了。</span>` +
+        (stuck.endsWith("+") ? `<button type="button" class="btn soft sm" data-relieve>換人接手</button>` : "");
+    }
     // The box below shows only its newest words.
     const key = r.text.length + ":" + end;
     if (el.liveKey !== key) {
-      el.querySelector(".said > .body").innerHTML = md(r.text.slice(end).trimStart()) + '<span class="cursor"></span>';
+      const text = r.text.slice(end).trimStart(), fold = el.querySelector("[data-fold]");
+      el.querySelector(".said > .body").innerHTML = md(text) + '<span class="cursor"></span>';
       el.liveKey = key;
+      if (fold) {
+        // Several people talk at once. Each keeps to its newest lines, so nobody pushes the others away.
+        const long = longReply(text), open = !!openedReplies.get(r.run_id);
+        fold.hidden = !long;
+        fold.textContent = foldLabel(open);
+        fold.setAttribute("aria-expanded", open);
+        el.classList.toggle("tail", long && !open);
+        if (long && !open) keepTail(el);
+      }
     }
   }
   if (nearBottom) box.scrollTop = box.scrollHeight;
@@ -1143,12 +1243,12 @@ function renderSwitch() {
     return;
   }
   // Rebuild only when the line-up changes, so the characters keep moving while you type.
-  const key = JSON.stringify(ORDER.map((a) => [a, aname(a), faceOf(a)]));
+  const key = JSON.stringify(ORDER.map((a) => [a, aname(a), faceOf(a), awayOf(a)]));
   if (sw.dataset.key !== key) {
     sw.dataset.key = key;
     bench.classList.toggle("many", ORDER.length > 5);
     bench.classList.toggle("wide", ORDER.length > 4);
-    sw.innerHTML = ORDER.map((a) => `<button type="button" class="pill" data-a="${esc(a)}"><span class="hold"></span><span class="nm">${anyName(a, aname(a))}</span></button>`).join("");
+    sw.innerHTML = ORDER.map((a) => `<button type="button" class="pill${awayOf(a) ? " far" : ""}" data-a="${esc(a)}"><span class="hold"></span><span class="nm">${anyName(a, aname(a))}${awayOf(a)}</span></button>`).join("");
     sw.querySelectorAll("[data-a]").forEach((b) => {
       hoverCard(b, b.dataset.a);
       b.onclick = () => pickFromBench(b.dataset.a, b);
@@ -1162,7 +1262,7 @@ function renderSwitch() {
     b.classList.toggle("on", on);
     b.classList.toggle("warn", !!issue);
     b.setAttribute("aria-pressed", on);
-    b.setAttribute("aria-label", [aname(a), {busy: "正在忙", ask: "在等你決定"}[pose] || issue || "準備好了"].join("，"));
+    b.setAttribute("aria-label", [aname(a), awayOf(a) && at(hostLabel(AG[a].approval.target)), {busy: "正在忙", ask: "在等你決定"}[pose] || issue || "準備好了"].filter(Boolean).join("，"));
     b.disabled = !!groupDraft && !team && !eligible(groupDraft.mode === "analysis" ? "analysis" : "worktree").includes(a);
     b.style.setProperty("--c", color(a));
     if (b.dataset.pose !== pose) { b.dataset.pose = pose; b.querySelector(".hold").innerHTML = portrait(a, pose); }
@@ -1299,11 +1399,11 @@ function renderMemberPicker() {
   const picker = $("#memberPicker");
   const choices = $("#modeBtn").hidden ? [] : memberChoices();
   picker.hidden = !choices.length;
-  const key = JSON.stringify(choices.map(a => [a, aname(a)]));
+  const key = JSON.stringify(choices.map(a => [a, aname(a), awayOf(a)]));
   if (picker.dataset.key !== key) {
     picker.dataset.key = key;
     picker.innerHTML = '<div class="member-count"><span role="status"></span><span>點角色回到單人</span></div>' + choices.map(a =>
-      `<button type="button" data-participant="${esc(a)}">${CHK_SVG}<span class="no-i18n">${esc(aname(a))}</span></button>`).join("");
+      `<button type="button" data-participant="${esc(a)}">${CHK_SVG}<span class="no-i18n">${esc(aname(a))}</span>${awayOf(a)}</button>`).join("");
   }
   if (picker.hidden) return;
   const count = choices.filter(a => participants.includes(a)).length;
@@ -1423,37 +1523,46 @@ function floatBy(el, at, end) {
 const DIRECT = "會直接執行指令，不會先問你";
 // What this folder's companions do before they act. The same names appear beside the message box and in settings.
 const POLICY_NAMES = {manual: "一律詢問", auto: "自動", allow: "一律同意"};
-// Behind ? where the setting shows but cannot be switched (the companion's card, and its settings).
+// Behind ? on the companion's card and in settings.
 const POLICY_WHY = {
   manual: "要權限時會在對話裡跳出卡片，你同意了才繼續。它本來就能做的小事不會問。",
   auto: "常見的事直接做，少見的才跳出卡片問你。",
-  allow: "要權限時都直接同意，不會跳出卡片。",
+  allow: "自動同意請求，辨識出高風險時才會問你。",
 };
 /* The folder's setting as a run feels it: a run keeps the setting it started with, and asks again once that changes. */
-const policyFor = (run) => !cur || !chatPolicy ? "" : run && run.auto_revision !== chatPolicy.revision ? "manual" : chatPolicy.mode || "manual";
+function policyFor(run, info) {
+  if (!cur || !chatPolicy || !info) return "";
+  const scope = info.mode === "ssh_interactive" && info.remote_revision && info.target === chatPolicy.ssh?.target
+    ? chatPolicy.ssh : info.mode === "interactive" && !onHost() ? chatPolicy : null;
+  if (!scope) return "";
+  return run && run.auto_revision !== chatPolicy.revision ? "manual" : scope.mode;
+}
 // The paired computer goes by the name the person gave it. An address only shows for a computer that is no longer paired.
 const hostLabel = (target) => (target && target !== HOST_SSH ? target : HN);
 const onPlace = (target) => `<span>${esc(at(hostLabel(target)))}</span>`;
 const TICK_ICON = '<path d="M5 8l2 2 4-4"/><circle cx="8" cy="8" r="6"/>';
 const WARN_ICON = '<path d="M7 2.7a1.15 1.15 0 0 1 2 0l5.3 9.2a1.15 1.15 0 0 1-1 1.7H2.7a1.15 1.15 0 0 1-1-1.7zM8 6v3m0 2v.2"/>';
+/* The other computer that anyone in this folder works on, if any. */
+const askTarget = (who = ORDER) => (onHost() ? HOST_SSH : who.includes("hermes") && AG.hermes?.approval?.mode === "ssh_interactive" ? AG.hermes.approval.target : "");
 /* How this companion asks before it acts. In the message box (short) only the label shows, and the reason waits behind ?
    Away from the chat (apart), the reason also says the setting belongs to the open folder. */
-function approvalNotice(info, {agent, name, detail, policy, short, apart} = {}) {
+function approvalNotice(info, {agent, name, detail, policy, short, apart, aside} = {}) {
   if (!info || info.mode === "parallel") return "";
   const {mode, group} = info, warn = ["legacy_hermes", "custom_cli", "ssh", "ssh_unavailable"].includes(mode);
   // The top of the chat already says so when the folder itself is on the other computer.
-  if (info.target && !(short && onHost())) name = [...new Set([name, hostLabel(info.target)])].filter(Boolean).join(" · ");
-  if (info.route?.profile && info.route.profile !== "default") name = [name, info.route.profile].filter(Boolean).join(" · ");
-  // This folder's own setting decides for a companion whose cards show in this chat. Beside the message box it can be switched.
-  const ruled = policy && mode === "interactive" && !onHost() ? (POLICY_NAMES[policy] ? policy : "manual") : "";
-  const switchable = short && ruled;
+  const place = info.target && !(short && onHost()) ? hostLabel(info.target) : "";
+  const profile = info.route?.profile !== "default" && info.route?.profile;
+  const who = [name, place, profile].filter(Boolean).map((part) => `<span${part === place ? "" : ' class="no-i18n"'}>${esc(part)}</span> · `).join("");
+  const team = mode === "team" && Teams.hasWriter();
+  const ruled = team ? Teams.ask() : POLICY_NAMES[policy] ? policy : "";
   let label = "會先問你", why = "", note = "";
   if (mode === "interactive" || mode === "ssh_interactive") {
     if (ruled) { label = POLICY_NAMES[ruled]; if (!short) why = (apart ? "目前資料夾的設定。" : "") + POLICY_WHY[ruled]; }
     else why = short ? "有些小動作它會直接做，不會每次都問。" : "對話裡會出現卡片，按了同意才會繼續。";
     if (info.route?.scratch_id) note = "這個資料夾沒有同步過去，會在那台電腦的暫存資料夾做。";
   } else if (mode === "team") {
-    label = Teams.hasWriter() ? "有改檔權限的成員會直接改原檔" : "大家只看不改";
+    label = ruled ? POLICY_NAMES[ruled] : "大家只看不改";
+    if (ruled) note = "有改檔權限的成員會直接改原檔";
   } else if (group === "analysis") label = "大家只看不改";
   else if (mode === "worktree" || group === "worktree") label = "每位動手前都會先問你";
   else if (mode === "direct" || group === "direct") label = "動手的那位會先問你";
@@ -1471,12 +1580,14 @@ function approvalNotice(info, {agent, name, detail, policy, short, apart} = {}) 
   if (detail) why = detail;
   // Beside the message box, a warning keeps its reason one tap away. In settings it is always in sight.
   if (warn && !short) { note ||= why; why = ""; }
-  const text = switchable
-    ? `<button type="button" class="ask" aria-haspopup="menu" aria-expanded="false" title="要不要先問你">${label}${DOWN_SVG}</button>` : `<strong>${label}</strong>${why ? explain(why) : ""}`;
+  const text = (ruled
+    ? `<button type="button" class="ask" data-remote="${mode === "ssh_interactive"}"${team ? " data-team" : ""} aria-haspopup="menu" aria-controls="askMenu" aria-expanded="false" title="要不要先問你">${label}${DOWN_SVG}</button>`
+    : `<strong>${label}</strong>`) + (why ? explain(why) : "");
   const loose = ruled && ruled !== "manual" ? " " + ruled : "";  // auto or allow: it may act without asking
-  return `<div class="approval-mode${mode === "team" || note || (name && info.target) ? " own-line" : ""}${loose}" data-mode="${esc(mode)}">
+  if (aside) note = aside;  // short enough to stay on the same line as the switch
+  return `<div class="approval-mode${!aside && (mode === "team" || note || (who && info.target)) ? " own-line" : ""}${aside ? " with-aside" : ""}${loose}" data-mode="${esc(mode)}">
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">${warn || mode === "legacy_handoff" || loose === " allow" ? WARN_ICON : TICK_ICON}</svg>
-    <div>${name ? `<span class="no-i18n">${esc(name)}</span> · ` : ""}${text}${note ? ` <span class="why">${note}</span>` : ""}</div></div>`;
+    <div>${who}${text}${note ? ` <span class="why">${note}</span>` : ""}</div></div>`;
 }
 
 // Resolve @Hermes exactly as send() does, including a selected local instance.
@@ -1572,9 +1683,11 @@ function renderApprovalHint(draft, running) {
   if (!hostOffline(cur)) {
     if (draft.mode === "team" && (Teams.current() || !onHost() || groupRevision)) {
       // Team members have task-specific grants. The solo shortcut does not apply.
-      html = approvalNotice({mode: "team"});
-    } else if (!running && draft.steps) {
-      // renderPlan() says how each of them asks.
+      html = approvalNotice({mode: "team"}, {short: true});
+    } else if (!running && (draft.steps || (draft.mode === "analysis" && (!onHost() || groupRevision)))) {
+      // renderPlan() says how each of them asks. The folder's setting stays in reach here too.
+      html = approvalNotice(onHost() ? {mode: "ssh_interactive", target: HOST_SSH} : {mode: "interactive"},
+        {policy: onHost() ? chatPolicy?.ssh?.mode : chatPolicy?.mode, short: true, aside: draft.mode && "大家只看不改"});
     } else if (!running && draft.mode) {
       if (onHost()) {
         html = approvalNotice({mode: groupRevision ? "ssh_group" : "ssh_unavailable", group: groupRevision && target.group, target: HOST_SSH}, {short: true});
@@ -1582,7 +1695,7 @@ function renderApprovalHint(draft, running) {
         html = approvalNotice({mode: draft.mode}, {short: true});
       }
     } else if (!running?.analysis && (running || ORDER.includes(agent))) {
-      html = approvalNotice(info, {agent, name, policy: policyFor(running), short: true});
+      html = approvalNotice(info, {agent, name, policy: policyFor(running, info), short: true});
     }
     if (!running && changedRecipient(target)) html += '<div class="approval-mode changed">' + recipientChanged + '</div>';
     else if (!running && draftApproval && draftApproval.revision !== chatPolicy?.revision) {
@@ -1598,11 +1711,10 @@ function renderApprovalHint(draft, running) {
   node.hidden = !html;
   node.innerHTML = html;
 }
-$("#approvalHint").onclick = (e) => { if (e.target.closest(".ask")) policyManager.toggleMenu(); };
 
 /* Who does what, in order, and who may change files. Shown before anything is sent. */
 const askText = {interactive: "會先問你", ssh_interactive: "會先問你", legacy_handoff: "接手前會先問你"};
-const policyAsks = {auto: "一般的事不問你", allow: "都不會先問你"};
+const policyAsks = {auto: "一般的事不問你", allow: "偵測到風險才問你"};
 const assignBox = $("#assignBox");
 let reviewing = null, editingSteps = null;
 function planRights(steps) {
@@ -1622,14 +1734,16 @@ function reviewPlan() {
   $("#assignConfirm").textContent = "確認分派";
   reviewing = reviewKey(plan);
   if (!reviewing) return;
-  let remote = false;
+  let automatic = plan.steps[0].access !== "read";
   const rows = plan.steps.map((s, i) => {
-    const own = s.mode === "interactive" && !remote ? policyAsks[chatPolicy?.mode] : "";
-    remote ||= s.mode === "ssh_interactive";
+    const remote = !!s.revision;
+    if (i && remote !== !!plan.steps[i-1].revision) automatic = false;
+    const own = automatic && (s.mode === "ssh_interactive" || s.mode === "interactive")
+      ? policyAsks[remote ? chatPolicy?.ssh?.mode : chatPolicy?.mode] : "";
     const how = s.error ? `<small class="bad">${esc(s.error)}</small>` : s.access === "read" ? ""
       : `<small${askText[s.mode] && !own ? "" : ' class="bad"'}>${own || askText[s.mode] || DIRECT}</small>`;
     return `<li style="--c:${color(s.agent)}"><span class="tiny">${portrait(s.agent)}</span>
-      <div class="job"><b class="no-i18n" id="stepName${i}">${i+1}. ${esc(s.name)}</b>
+      <div class="job"><b class="no-i18n" id="stepName${i}">${i+1}. ${esc(s.name)}</b>${awayOf(s.agent)}
       <span class="no-i18n">${esc(s.text)}</span>${how}</div>
       <select class="access" aria-labelledby="stepName${i}" data-step="${i}">
         <option value="read">只看</option><option value="write"${s.access === "write" ? " selected" : ""}>可改原檔</option>
@@ -1845,6 +1959,11 @@ function renderRunStatus() {
 }
 
 $("#approvalQueue").onclick = e => showApproval(e.target.closest("button")?.dataset.run);
+// Sending always comes back to the newest message, wherever the reader was.
+function toLatest() {
+  const box = $("#msgs");
+  box.scrollTop = box.scrollHeight;
+}
 function showApproval(rid) {
   const card = rid && document.getElementById("live-" + rid)?.querySelector(".approval");
   if (card) {
@@ -1852,6 +1971,25 @@ function showApproval(rid) {
     card.scrollIntoView({block: "center"});
   }
 }
+
+/* A guess at the next message, as grey text in the empty box. Tab or a tap takes it. Nothing is sent by itself. */
+let nextPrompt = null;
+const guessShown = () => !!nextPrompt && nextPrompt.after === msgs.at(-1)?.id && composerEmpty() && !runs.length
+  && !LiveTask.lead() && !Teams.current() && !paired && !hostOffline(cur);
+function renderGuess() {
+  const on = guessShown(), input = $("#input");
+  for (const mark of ["guess", "no-i18n"]) input.classList.toggle(mark, on);  // their own words, not a label
+  if (on) input.placeholder = nextPrompt.text;
+  $("#guessBtn").hidden = !on;
+}
+function takeGuess() {
+  const input = $("#input");
+  input.value = nextPrompt.text;
+  nextPrompt = null;
+  input.focus();
+  input.dispatchEvent(new Event("input", {bubbles: true}));
+}
+$("#guessBtn").onclick = () => { if (guessShown()) takeGuess(); };
 
 function renderComposer() {
   LiveTask.follow();
@@ -1899,8 +2037,8 @@ function renderComposer() {
   renderPlan(draft);
   if (Teams.current() || (paired === "team" && !running)) {
     btn.classList.remove("stop");
-    btn.disabled = !Teams.current() && (!written || hostOffline(cur));
-    btn.title = btn.textContent = Teams.current() ? "查看會議日誌" : "送出團隊任務";
+    btn.disabled = !written && !(Teams.current() && pending.length) || hostOffline(cur);
+    btn.title = btn.textContent = "送出團隊任務";
   } else if (running?.analysis) {
     btn.classList.remove("stop"); btn.disabled = true;
   } else if (running) { btn.textContent = running.step ? "停止這次分派" : running.hops ? "停止整條交接" : "停止 " + speaker(running); btn.title = btn.textContent; btn.classList.add("stop"); btn.disabled = false; }
@@ -1912,6 +2050,7 @@ function renderComposer() {
     btn.title = issue || (plan ? "檢查分派" : paired === "nogit" ? "先按「存一份，開始」。" : invalid ? "要選兩到四位準備好的夥伴。" : "Enter 送出，Shift+Enter 換行");
   }
   LiveTask.render(draft);
+  renderGuess();
 }
 
 /* ------------------------------------------------------------ attachments */
@@ -1990,14 +2129,19 @@ function pick(a) {
 function renderProjects() {
   const nav = $("#projects");
   const html = projects.map((p) => {
-    const state = p.running ? `，${aname(p.running)} 正在忙` : "";
+    const elsewhere = cur?.id !== p.id, asks = elsewhere && p.waiting;
+    const state = asks ? `，${aname(asks)} 在等你決定` : p.running ? `，${aname(p.running)} 正在忙` : "";
     const away = p.host === "host" ? `<em class="host">${esc(HN)}</em>` : "";
     return `<div class="proj${cur && cur.id === p.id ? " on" : ""}${p.exists === false ? " missing" : ""}" data-id="${p.id}" role="button" tabindex="0"` +
       ` aria-current="${!!(cur && cur.id === p.id)}" title="${esc(tilde(p.path) + (p.exists === false ? "（找不到這個資料夾）" : "") + state)}">` +
-      `<div class="n"><b>${esc(p.name)}</b></div>${away}` +
-      (p.running && cur?.id !== p.id ? `<span class="mini">${portrait(p.running, "busy")}</span>` : "") +
+      `<div class="n"><b>${esc(p.name)}</b>${asks ? "<small>等你決定</small>" : ""}</div>${away}` +
+      (elsewhere && (asks || p.running) ? `<span class="mini">${portrait(asks || p.running, asks ? "ask" : "busy")}</span>` : "") +
       `<button class="x" title="從清單移除（不會刪資料夾）" aria-label="移除">×</button></div>`;
   }).join("");
+  // On a phone the list is behind this button.
+  const menu = $("#menuBtn"), waiting = projects.some(p => p.waiting && cur?.id !== p.id);
+  menu.classList.toggle("asks", waiting);
+  menu.setAttribute("aria-label", waiting ? "打開專案列表，有資料夾在等你決定" : "打開專案列表");
   if (nav._html === html) return;
   nav._html = html;
   nav.innerHTML = html;
@@ -2074,13 +2218,17 @@ function profileOpts() {
 
 function profileName(id) { return agentName(id, ((AG.hermes && AG.hermes.profiles) || []).find((p) => p.id === id)?.label); }
 
-async function chooseProfile(id, lab) {
+async function chooseProfile(id) {
   if (!cur) { toast("先選一個資料夾，每個資料夾可以用不同的身分"); return; }
   if (id === hermesProfile) return;
   try {
     const j = await api(`/projects/${cur.id}/hermes-profile`, { method: "POST", body: { profile: id } });
     if (cur?.id !== j.project_id) return;
     showAgentStatus(j);
+    // The user chose who answers, so a message already in the box goes to them.
+    if (paired) { draftApproval = null; renderComposer(); }
+    else pick("hermes");
+    const lab = profileOpts().find(([key]) => key === hermesProfile)?.[1] || profileName(hermesProfile);
     toast(`下一則訊息開始由 ${lab} 接手，前面的對話會一起交給它`);
   } catch (e) { toast(e.message); renderAgentStatus(); }
 }
@@ -2166,6 +2314,8 @@ function hoverCard(el, a) {
     popClosing();
     timer = setTimeout(() => el.isConnected && openAgentPopover(a, el), 320);
   });
+  // Redrawing the character under the pointer can swallow pointerleave, so arriving starts over too.
+  el.addEventListener("pointerenter", () => { over = false; });
   el.addEventListener("pointerleave", () => { over = false; clearTimeout(timer); schedulePopoverClose(); });
   el.addEventListener("click", () => { over = true; clearTimeout(timer); });
 }
@@ -2203,7 +2353,7 @@ function renderAgentPopoverContent(a) {
     if (s.efforts?.length) body += pickList("data-pop-effort", reasoningOptions(s, "effort"), reasoningOption(s, "effort"), "想多深");
     if (s.supports_ultracode) body += pickList("data-pop-ultra", ultraOptions, reasoningOption(s, "ultracode"), "Ultracode");
   }
-  if (ok) body += approvalNotice(s.approval, {agent: a, policy: policyFor(run)});
+  if (ok) body += approvalNotice(s.approval, {agent: a, policy: policyFor(run, s.approval)});
   if ((s.approval?.mode === "ssh_unavailable" || why?.includes("重新連線")) && HOST_SSH && (onHost() || cur?.hermes_ssh_target === HOST_SSH)) {
     body += '<button type="button" class="btn soft sm" data-pop-pair>重新連線</button>';
   }
@@ -2229,7 +2379,7 @@ function renderAgentPopoverContent(a) {
   on("[data-pop-model]", (b) => { b.blur(); setAgentModel(a, b.value, picked(b)); }, "change");
   on("[data-pop-effort]", (b) => { b.blur(); setAgentReasoning(a, "effort", b.value); }, "change");
   on("[data-pop-ultra]", (b) => { b.blur(); setAgentReasoning(a, "ultracode", b.value); }, "change");
-  on("[data-pop-profile]", (b) => { b.blur(); chooseProfile(b.value, picked(b)); }, "change");
+  on("[data-pop-profile]", (b) => { b.blur(); chooseProfile(b.value); }, "change");
   on("[data-pop-rename]", () => renameHermesPrompt(a));
   on("[data-pop-settings]", () => { closeAgentPopover(); openSettings(a); });
 }
@@ -2397,16 +2547,18 @@ function settingsModelBlock(a, labelPrefix, sObj, hostMode) {
 
 /* How a companion asks in the open folder, as its settings card says it. Its card in the chat says the same.
    A Hermes routed to the other computer for this folder doesn't use the one on this Mac, so that one keeps its own words. */
-function settingsAsk(a) {
-  const st = allAgents[a] || {}, policy = policyFor(runOf(a));
-  return a === "hermes"
-    ? approvalNotice(st.local?.approval, {agent: a, name: LN, policy: st.approval?.route ? "" : policy, apart: true})
-    : approvalNotice(st.approval, {agent: a, name: onHost() ? HN : LN, policy, apart: true});
+function settingsAsk(a, remote = false) {
+  const st = allAgents[a] || {};
+  const info = a !== "hermes" ? st.approval : remote
+    ? (st.approval?.route ? st.approval : st.host_approval) : st.local?.approval;
+  const name = (a === "hermes" ? remote : onHost()) ? HN : LN;
+  return approvalNotice(info, {agent: a, name, policy: policyFor(runOf(a), info), apart: true});
 }
 /* When the folder's setting changes, only that line in settings is redrawn, so nothing half-typed there is lost. */
 function refreshSettingsAsk() {
-  const line = $("#settingsPage").hidden ? null : document.getElementById("sp-agent-" + settingsAgent)?.querySelector(".approval-mode");
-  if (line) line.outerHTML = settingsAsk(settingsAgent);
+  if ($("#settingsPage").hidden) return;
+  document.getElementById("sp-agent-" + settingsAgent)?.querySelectorAll(".approval-mode")
+    .forEach((line, i) => { line.outerHTML = settingsAsk(settingsAgent, i > 0); });
 }
 
 function renderSettingsPage() {
@@ -2460,7 +2612,7 @@ function renderSettingsPage() {
           cfgRows += `<div class="sp-subrow"><b class="no-i18n">${esc(cur.name)}</b>${hermesHostButton()}</div>`;
         }
         cfgRows += settingsAsk(a);
-        if (dual) cfgRows += approvalNotice(st.approval?.route ? st.approval : st.host_approval, {agent: a, name: HN});
+        if (dual) cfgRows += settingsAsk(a, true);
         const mod = st.model || st.local?.model || "由 Hermes 決定";
         if (dual && st.local.state !== "ok") {
           cfgRows += `<div class="sp-subrow">` +
@@ -2571,6 +2723,12 @@ function renderSettingsPage() {
 
   const behaviorHTML = `<div class="sp-card">
     <div class="sp-subrow">
+      <div class="sp-info"><b>猜下一句</b>${explain("做完後，輸入框會用灰字猜你接下來想說什麼，按 Tab 就填進去。只有單獨跟 Claude 或 Codex 對話時才有，會多用一點額度。")}</div>
+      <div class="sp-ctrl"><label class="sp-switch"><input type="checkbox" id="spGuess" aria-label="猜下一句"${gen.suggest_next ? " checked" : ""}><span></span></label></div>
+    </div>
+  </div>
+  <div class="sp-card">
+    <div class="sp-subrow">
       <div class="sp-info"><b>夥伴之間最多接力幾次</b>${explain("只適用於透過 API 明確授權的接力。交出去和交回來各算一次，設成 0 會停用。團隊協作另依會議設定。")}</div>
       <div class="sp-ctrl"><input type="number" class="sp-in num" id="spHandoffLimit" min="0" max="20" value="${gen.handoff_limit}"></div>
     </div>
@@ -2637,14 +2795,14 @@ function renderSettingsPage() {
       <div class="sp-inline"><button type="button" class="sp-btn" id="spAddPathMap">＋ 加一組</button><button type="button" class="sp-btn primary-soft" id="spSavePathMap">儲存對照</button></div>
     </div>
     <div class="sp-subrow">
-      <div class="sp-info"><b>允許連進來的網址</b>${explain("從手機或別台電腦打開 AgentRoom 時會用到，例如 Tailscale 給你的名稱。有好幾個就用逗號隔開。")}</div>
+      <div class="sp-info"><b>允許連進來的網址</b>${explain("從手機或別台電腦打開 CoMons 時會用到，例如 Tailscale 給你的名稱。有好幾個就用逗號隔開。")}</div>
       <div class="sp-ctrl sp-inline">
         <input class="sp-in mono" id="spExtraHosts" value="${esc((gen.extra_hosts || []).join(", "))}" placeholder="例如 my-mac.tailnet.ts.net">
         <button type="button" class="sp-btn" id="spSaveExtraHosts">儲存</button>
       </div>
     </div>
     <div class="sp-subrow col">
-      <div class="sp-info"><b>夥伴的程式放在哪裡</b>${explain(settingsData.can_edit_cli ? "想換成其他版本時才需要改。" : "只能在打開 AgentRoom 的那台 Mac 上改。")}</div>
+      <div class="sp-info"><b>夥伴的程式放在哪裡</b>${explain(settingsData.can_edit_cli ? "想換成其他版本時才需要改。" : "只能在打開 CoMons 的那台 Mac 上改。")}</div>
       ${programs}
     </div>
   </div>`;
@@ -2835,6 +2993,9 @@ function renderSettingsPage() {
     pvEl(".pv-auto").checked = on;
     toast(on ? "已開啟預覽自動重整" : "已關閉預覽自動重整");
   };
+  body.querySelector("#spGuess").onchange = (e) => {
+    patchSettings({ general: { suggest_next: e.target.checked } }, e.target.checked ? "會猜下一句了" : "不再猜下一句");
+  };
   body.querySelector("#spDebugRaw").onchange = (e) => {
     patchSettings({ general: { debug_raw: e.target.checked } }, e.target.checked ? "已開啟原始輸出紀錄" : "已關閉原始輸出紀錄");
   };
@@ -2892,6 +3053,10 @@ function showAgentStatus(j) {
     hermesProfile = j.hermes_profile || "";
   }
   HOST_SSH = j.host || "";
+  if (cur && j.policy && (j.policy.ssh || chatPolicy?.ssh) && j.policy.revision !== chatPolicy?.revision) {
+    chatPolicy = j.policy;
+    policyManager.sync(cur.id, chatPolicy);
+  }
   if (j.names) { HN = j.names.host || HN; LN = j.names.laptop || LN; applyNames(); }
   selectAgentStatuses();
   renderAgentStatus();
@@ -3363,7 +3528,7 @@ function skRenderFound() {
   skEl("#skCats").innerHTML = cats.map((c) => `<option value="${esc(c)}">`).join("");
   const suggested = st.skills.map((x) => x.category).find(Boolean);
   const catIn = skEl(".sk-cat input");
-  catIn.placeholder = suggested || "agentroom";
+  catIn.placeholder = suggested || "comons";
   skEl(".sk-to").hidden = false;
   skUpdateGo();
 }
@@ -3409,7 +3574,7 @@ async function skLoadList() {
     const rows = p.error ? `<div class="sk-row err">${esc(p.error)}</div>`
       : p.skills.length ? p.skills.map((x) =>
         `<div class="sk-inst" title="${esc(x.source ? "來源：" + x.source : "")}"><div class="sk-body"><b class="no-i18n">${esc(x.category ? x.category + " / " : "")}${esc(x.name)}</b>` +
-        (x.link ? `<small>連結</small>` : "") + (x.source ? `<small>AgentRoom 裝的</small>` : "") +
+        (x.link ? `<small>連結</small>` : "") + (x.source ? `<small>CoMons 裝的</small>` : "") +
         (x.synced ? `<small>Claude App 從 claude.ai 同步（到 claude.ai 管理）</small>` : "") +
         `<span class="sk-desc">${esc(x.description || "")}</span></div>` +
         (x.synced ? "" : `<button class="sk-rm" data-t="${esc(p.id)}" data-n="${esc(x.name)}" data-c="${esc(x.category || "")}">移除</button>`) + `</div>`).join("")
@@ -3457,7 +3622,7 @@ function slashSkills() {
   if (c && Date.now() - c.t < 60000) return c.p;
   const p = api(`/skills/menu?agent=${encodeURIComponent(selected)}&pid=${encodeURIComponent(cur ? cur.id : "")}`)
     .catch((e) => ({ skills: [], error: e.message === "not found"
-      ? "AgentRoom 的服務還是舊版：⌘Q 結束 AgentRoom 再打開，就會有 skill 清單" : e.message }));
+      ? "CoMons 的服務還是舊版：⌘Q 結束 CoMons 再打開，就會有 skill 清單" : e.message }));
   sl.cache[key] = { t: Date.now(), p };
   p.then((d) => { if (d.error && sl.cache[key] && sl.cache[key].p === p) delete sl.cache[key]; });  // retry next time
   return p;
@@ -3504,7 +3669,7 @@ function renderMentions(el) {
   el.setAttribute("aria-label", "點名");
   el.innerHTML = `<div class="sl-head">要交給誰？<span>↑↓ 選擇 · Enter 插入 · Esc 關閉</span></div><div class="sl-list">` + sl.items.map((x, i) =>
     `<div class="sl-opt who-opt${i === sl.idx ? " on" : ""}" role="option" aria-selected="${i === sl.idx}" data-i="${i}" style="--c:${color(x.agent)}">` +
-    `<span class="tiny">${portrait(x.agent)}</span><b class="no-i18n">@${esc(x.insert)}</b><span class="d">${esc(x.about)}</span></div>`).join("") + `</div>`;
+    `<span class="tiny">${portrait(x.agent)}</span><b class="no-i18n">@${esc(x.insert)}</b>${awayOf(x.agent)}<span class="d">${esc(x.about)}</span></div>`).join("") + `</div>`;
 }
 function chooseMention(x) {
   const inp = $("#input"), {at} = sl.mention;
@@ -3652,7 +3817,7 @@ function showEmpty() {
   ++projectRequest;
   Teams.set(null,true);
   $("#journalBtn").hidden = true;
-  $("#msgs").hidden = true; $("#empty").hidden = false; $("#composer").hidden = true; $("#resetBtn").hidden = true;
+  $("#msgs").hidden = true; $("#empty").hidden = false; $("#composer").hidden = true; $("#resetBtn").hidden = $("#pastBtn").hidden = true;
   $("#previewBtn").hidden = true; $("#preview").hidden = true; document.body.classList.remove("previewing", "pv-wide");
   $("#msgs").innerHTML = ""; $("#pname").textContent = ""; $("#ppath").textContent = ""; document.body.classList.remove("fresh");
   selectAgentStatuses();
@@ -3711,8 +3876,9 @@ async function openProject(id) {
   const changed = cur?.id !== id;
   const saved = changed && switchComposer(id);
   reviewCache.clear();
-  cur = j.project; msgs = j.messages; runs = j.runs;
+  cur = j.project; msgs = j.messages; runs = j.runs; anyPast = j.past;
   LiveTask.setPaused(j.paused);
+  nextPrompt = j.next_prompt;
   Teams.set(j.teams, changed, saved?.team);
   chatPolicy = j.policy;
   hermesProfile = j.hermes_profile || "";
@@ -3736,14 +3902,22 @@ async function openProject(id) {
   }
   fitInput();
   $("#input").focus();
+  loadProjects().catch(() => {});  // the folder just left may be busy, or waiting
 }
+
+// Events only cover the folder on screen. Look in on the others while someone works or waits there.
+setInterval(() => {
+  if (!document.hidden && projects.some(p => p.id !== cur?.id && (p.running || p.waiting))) loadProjects().catch(() => {});
+}, 3000);
 
 function connect(id) {
   es = new EventSource(`/api/projects/${id}/events?t=${encodeURIComponent(TOKEN)}`);
   es.onmessage = (e) => {
     if (!cur || cur.id !== id) return;
     const ev = JSON.parse(e.data);
-    if (ev.type === "team" || ev.type === "task") {
+    if ("next_prompt" in ev) nextPrompt = ev.next_prompt;
+    if (ev.type === "next_prompt") renderComposer();
+    else if (ev.type === "team" || ev.type === "task") {
       LiveTask.setPaused(ev.paused);
       msgs = ev.messages; runs = liveRuns(ev.runs);
       Teams.set(ev.teams);
@@ -3759,6 +3933,7 @@ function connect(id) {
       refreshAgentPopover();
       refreshSettingsAsk();
     } else if (ev.type === "policy_changed") {
+      agentStatusRevision++;
       chatPolicy = ev.policy;
       policyManager.sync(id, ev.policy);
       renderComposer();
@@ -3772,6 +3947,7 @@ function connect(id) {
       render();
     } else if (ev.type === "turn_start") {
       LiveTask.setPaused(null);
+      nextPrompt = null;
       if (!msgs.find((m) => m.id === ev.message.id)) msgs.push(ev.message);
       runs = liveRuns(ev.runs);
       render(); loadProjects();
@@ -3779,6 +3955,11 @@ function connect(id) {
       const r = runs.find(r => r.run_id === ev.run_id);
       if (!r) return;
       takeStep(r, ev);
+      queueLive();
+    } else if (ev.type === "stuck") {
+      const r = runs.find(r => r.run_id === ev.run_id);
+      if (!r) return;
+      r.stuck = ev.times;
       queueLive();
     } else if (["approval_requested", "approval_responding", "approval_resolved", "approval_cancelled"].includes(ev.type)) {
       const run = runs.find(r => r.run_id === ev.run_id);
@@ -3812,6 +3993,7 @@ function connect(id) {
       LiveTask.setPaused(null);
       Teams.set(null, true);
       paired = false;
+      if (msgs.length) anyPast = true;
       msgs = []; runs = []; render();
     }
   };
@@ -3834,6 +4016,9 @@ $("#msgs").addEventListener("click", e => {
   }
   const help = e.target.closest("[data-help]");
   if (help) return helpWith(help);
+  const card = e.target.closest("[data-fold], .folded .said")?.closest("[data-reply]");
+  if (card && (e.target.closest("[data-fold]") || (!e.target.closest("a, button, summary, .err-box") && !String(getSelection())))) return foldReply(card);
+  if (e.target.closest("[data-relieve]")) return $("#taskChange").click();
   const button = e.target.closest("[data-stop]");
   if (button) stopRun(button.dataset.stop);
 });
@@ -3962,7 +4147,7 @@ async function send(reviewed = null) {
   if (reviewed && reviewed !== reviewKey(approvedDraft)) {
     return toast("分工已變更，請確認新的步驟再送出。");
   }
-  if (Teams.current()) return Teams.show(Teams.current().id);
+  if (Teams.current()) return runs.length ? notYet() : Teams.show(Teams.current().id);
   if (runs.length) {
     if (!runs[0].analysis) {
       try { await api(`/projects/${cur.id}/stop`, {method: "POST", body: {request_id: runs[0].request_id}}); }
@@ -4035,6 +4220,7 @@ async function send(reviewed = null) {
       expected_remote_revision: destination.remoteRevision };
   }
   if (!text.trim() && !files.length) return;
+  toLatest();
   const submission = ++lastSubmission;
   const project = projectRequest;
   const saved = {pid: cur.id, raw: input.value, approval: draftApproval, assign, liveFallback: LivePlan.backup(),
@@ -4070,15 +4256,25 @@ async function send(reviewed = null) {
         if (!changedRecipient(current)) {
           saved.approval.mode = current.mode;
           saved.approval.remoteRevision = current.remoteRevision;
+          // A new pairing changes both revisions. The retry already asks for a second look.
+          if (e.recheck && onHost() && chatPolicy?.mode === "manual") saved.approval.revision = chatPolicy.revision;
         }
       }
     }
   }
 }
 
+// Parallel work can't take in a message halfway. It stays in the box, and this says what to do.
+function notYet() {
+  if (composerEmpty()) return;
+  const waiting = runs.filter(awaitingApproval);
+  toast(waiting.length ? `還沒送出。${waiting.map(speaker).join("、")} 在等你決定，請先按卡片上的按鈕。`
+    : `還沒送出。${runs.map(speaker).join("、")} 做完後再按一次 Enter，或先按停止。`, 5000);
+}
+
 async function resetChat() {
   if (!cur || runs.length) return;
-  if (!confirm("開始新對話？\n目前的對話會封存起來，夥伴都從頭開始。")) return;
+  if (!confirm("開始新對話？\n目前的對話會收進「以前的對話」，夥伴都從頭開始。")) return;
   try { await api(`/projects/${cur.id}/reset`, { method: "POST" }); msgs = []; render(); } catch (e) { toast(e.message); }
 }
 
@@ -4095,7 +4291,7 @@ function autosize() {
 
 /* ------------------------------------------------------------ browser preview
    Project pages come from the service's preview port (a separate origin: the page can't reach the
-   AgentRoom token or API); dev servers and other sites load by their own URL. */
+   CoMons token or API); dev servers and other sites load by their own URL. */
 const pv = { info: null, url: "" };
 const pvEl = (s) => $("#preview").querySelector(s);
 const isDevURL = (u) => {
@@ -4362,17 +4558,18 @@ $("#input").addEventListener("click", () => updateSlash());
 $("#input").addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== $("#input")) closeSlash(); }, 120));
 $("#input").addEventListener("keydown", (e) => {
   if (slashKey(e)) return;
+  if (guessShown() && !e.isComposing && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && ["Tab", "Escape"].includes(e.key)) {
+    e.preventDefault();
+    if (e.key === "Tab") return takeGuess();
+    nextPrompt = null;
+    return renderComposer();
+  }
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
     if (e.repeat) return;
     if (LiveTask.lead()) return LiveTask.submit();
     // Parallel copies and teams have their own controls.
-    if (runs.length) {
-      if (!$("#input").value.trim() && !pending.length) return;
-      const waiting = runs.filter(awaitingApproval);
-      return toast(waiting.length ? `還沒送出。${waiting.map(speaker).join("、")} 在等你決定，請先按卡片上的按鈕。`
-        : `還沒送出。${runs.map(speaker).join("、")} 做完後再按一次 Enter，或先按停止。`, 5000);
-    }
+    if (runs.length) return notYet();
     send();
   }
 });
@@ -4387,7 +4584,7 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     return;
   }
-  if (assignBox.open || $("#teamBox").open || locationBox.open || $("#cliEditor").open || $("#policyConfirm").open) return;
+  if (assignBox.open || $("#teamBox").open || locationBox.open || $("#cliEditor").open || $("#policyConfirm").open || Past.isOpen || Notes.isOpen) return;
   if (e.key === "Escape" && popState.agent) { e.preventDefault(); const at = popState.at; closeAgentPopover(); at?.focus(); return; }
   if (e.key === "Escape" && document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); return; }
   if (e.key === "Escape" && !$("#lightbox").hidden) { $("#lightbox").hidden = true; return; }
@@ -4449,7 +4646,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { re
     }, stateOf("codex") === "checking" ? 1500 : 60000);
   }
   pollAgents();
-  try { await loadProjects(); } catch (e) { toast("連不到 AgentRoom，請重新打開 App"); }
+  try { await loadProjects(); } catch (e) { toast("連不到 CoMons，請重新打開 App"); }
   const last = store.get("project", null);
   if (last && projects.find((p) => p.id === last)) openProject(last);
   else if (projects.length) openProject(projects[0].id);

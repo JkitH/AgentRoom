@@ -5,6 +5,7 @@ import time
 import uuid
 
 from agent_capabilities import AUTO_OPERATIONS, LAUNCH_APPROVALS
+import danger
 
 
 class DecisionError(ValueError):
@@ -58,6 +59,12 @@ class RunApprovals:
                     if aid in self.deferred or (aid in self.waiters and self.waiters[aid].done()) else record
                     for aid, record in self.records.items()]
 
+    def waiting(self):
+        """The question the person has left open the longest, without its full input."""
+        with self.lock:
+            return next((summary(self.records[aid]) for aid, waiter in self.waiters.items()
+                         if not waiter.done() and aid not in self.deferred), None)
+
     def request(self, tool_name, operation_type, tool_input, description, *, decisions=None, scope=None, native=None,
                 require_confirmation=False):
         """The adapter can await the future or multiplex it with other protocol traffic."""
@@ -65,6 +72,10 @@ class RunApprovals:
             choices = self.decisions if decisions is None else tuple(decisions)
             if self.closed or not choices or not set(choices).issubset(self.decisions):
                 raise DecisionError("這件事已經過期，不用再按。")
+            risks = [] if operation_type in LAUNCH_APPROVALS else danger.reasons(
+                operation_type, tool_input, self.context.get("project_root") or self.context["cwd"], self.context["cwd"])
+            if risks and {"allow_once", "allow_permissions"}.intersection(choices):
+                choices = tuple(d for d in choices if d != "allow_run")
             aid = uuid.uuid4().hex
             record = dict(self.context, approval_id=aid, tool_name=tool_name, operation_type=operation_type,
                           tool_input=tool_input, description=description, supported_decisions=choices,
@@ -73,9 +84,11 @@ class RunApprovals:
                 record["scope"] = scope
             if native:
                 record["native"] = native
+            if risks:
+                record["danger"] = risks
             self.records[aid] = record
             future = self.waiters[aid] = Future()
-            eligible = "allow_run" in choices and not require_confirmation
+            eligible = "allow_run" in choices and not require_confirmation and not risks
             # Manual grants retain their original semantics, including delivery races.
             if self.allow_run and eligible:
                 future.set_result("allow_run")
@@ -92,9 +105,10 @@ class RunApprovals:
 
     def policy_answer(self, record, choices, eligible):
         """The folder's setting answers this one request, or None asks the person.
-        It never says yes for the rest of the run, and never starts a writer by itself."""
+        It never says yes for the rest of the run, never starts a writer by itself, and never
+        agrees to what cannot be taken back."""
         operation = record["operation_type"]
-        policy = self.policy() if self.policy and operation not in LAUNCH_APPROVALS else None
+        policy = self.policy() if self.policy and operation not in LAUNCH_APPROVALS and "danger" not in record else None
         if not policy:
             return None
         if policy["mode"] == "allow":

@@ -32,7 +32,7 @@ class SiteBrowser(unittest.TestCase):
             for section in (".hero", "#start"):
                 link = page.locator(section).get_by_role("link", name=label)
                 self.assertEqual(link.get_attribute("href"),
-                                 "https://github.com/JkitH/AgentRoom/releases/latest/download/AgentRoom-universal.dmg")
+                                 "https://github.com/JkitH/AgentRoom/releases/latest")
             self.assertTrue(page.locator("#readme").get_attribute("href").endswith("/" + guide))
             page.locator('[data-v="run"]').click()
             self.assertIn(verdict, page.locator("#verdict").inner_text())

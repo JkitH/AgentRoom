@@ -419,7 +419,7 @@ class RemoteHermes(RemoteService):
         self.api("settings", {"general":{"path_map": [[str(self.project), str(synced)]]}})
         policy = self.api(self.base + "approval-policy")
         row = next(a for a in policy["agents"] if a["id"] == "hermes")
-        self.assertEqual((row["mode"], row["operations"]), ("ssh_interactive", []))
+        self.assertEqual((row["mode"], row["operations"]), ("ssh_interactive", ["hermes"]))
         policy = self.api(self.base + "approval-policy",
                           dict(mode="auto", expected_revision=policy["revision"], confirmed=True))
         (self.project / "d3-mode").write_text("one")
@@ -432,6 +432,7 @@ class RemoteHermes(RemoteService):
         self.assertEqual(self.wait_done(self.pid)["text"], "session.create")
         self.api("settings", {"general":{"path_map":[]}})
         self.refused(self.base + "send", self.send)
+        policy = self.api(self.base + "approval-policy")
         self.send = dict(self.destination(), expected_policy_revision=policy["revision"])
         scratch = self.gate / "scratch" / self.pid
         scratch.mkdir(parents=True)
@@ -442,6 +443,28 @@ class RemoteHermes(RemoteService):
         self.assertEqual(card["cwd"], str(scratch))
         self.decide(card, "allow_once")
         self.assertEqual(self.wait_done(self.pid)["text"], "session.create")
+        self.assertTrue((scratch / "allowed-a").exists())
+        self.assertFalse((self.project / "allowed-a").exists())
+
+    def test_mixed_folder_keeps_remote_hermes_policy_separate(self):
+        self.pid = self.api("projects", {"path": str(self.project), "host": "local"})["project"]["id"]
+        self.base = f"projects/{self.pid}/"
+        self.api(self.base + "hermes-host", dict(previous="", target=self.target))
+        scratch = self.gate / "scratch" / self.pid
+        scratch.mkdir(parents=True)
+        self.mode = scratch / "d3-mode"
+        self.send = self.destination(refresh=True)
+        route = self.base + "approval-policy"
+        policy = self.api(route)
+        self.assertEqual((policy["mode"], policy["ssh"]["mode"]), ("manual", "manual"))
+        remote = self.api(route, dict(mode="allow", remote=True, confirmed=True, expected_revision=policy["revision"]))
+        self.assertEqual((remote["mode"], remote["ssh"]["mode"]), ("manual", "allow"))
+        local = self.api(route, dict(mode="auto", remote=False, confirmed=True, expected_revision=remote["revision"]))
+        self.assertEqual((local["mode"], local["ssh"]["mode"]), ("auto", "allow"))
+        self.send.update(expected_policy_revision=local["revision"])
+        self.start_hermes("one")
+        receipt, = self.wait_done(self.pid)["approvals"]
+        self.assertEqual(receipt["policy_mode"], "allow")
         self.assertTrue((scratch / "allowed-a").exists())
         self.assertFalse((self.project / "allowed-a").exists())
 
@@ -464,7 +487,7 @@ class RemoteHermes(RemoteService):
         policy = self.api(self.base + "approval-policy")
         self.assertTrue(policy["local"])
         row = next(a for a in policy["agents"] if a["id"] == "hermes")
-        self.assertEqual((row["mode"], row["operations"]), ("ssh_interactive", []))
+        self.assertEqual((row["mode"], row["operations"]), ("ssh_interactive", ["hermes"]))
         scratch = self.gate / "scratch" / self.pid
         scratch.mkdir(parents=True)
         self.mode = scratch / "d3-mode"
@@ -532,6 +555,27 @@ class RemoteHermes(RemoteService):
         self.api(self.base + "hermes-host", dict(previous=self.target, target=""))
         self.assertEqual(self.api(self.base + "messages")["hermes_profile"], "")
 
+    def test_a_folder_can_go_back_to_the_default_profile(self):
+        profile = self.home_dir / "profiles/editor"
+        profile.mkdir(parents=True)
+        (profile / "config.yaml").write_text("model: example\n")
+        self.refresh()
+        self.api("settings", {"agents": {"hermes": {"profile": "editor"}}})
+        self.assertEqual(self.api("agents?pid=" + self.pid)["hermes_profile"], "editor")
+        changed = self.api(self.base + "hermes-profile", {"profile": ""})
+        self.assertEqual(changed["hermes_profile"], "")
+        self.send = self.destination()
+        self.start_hermes("one")
+        card, = self.cards()
+        self.assertEqual(card["profile"], "default")
+        self.decide(card, "deny")
+        self.assertNotIn("error", self.wait_done(self.pid))
+        # A folder where nobody chose still follows the everyday one.
+        other = self.mini.parent / "other"
+        other.mkdir()
+        pid = self.api("projects", {"host": "host", "path": str(other)})["project"]["id"]
+        self.assertEqual(self.api("agents?pid=" + pid)["hermes_profile"], "editor")
+
     def test_mixed_handoff_never_inherits_local_auto_approval(self):
         self.pid = "cefa22446688"
         self.base = f"projects/{self.pid}/"
@@ -551,6 +595,26 @@ class RemoteHermes(RemoteService):
         msg = self.wait_done(self.pid)
         self.assertEqual((msg["agent"], msg["phase"]), ("claude", "nickname_review"))
         self.assertFalse((scratch / "allowed-a").exists())
+
+    def test_the_setting_reaches_hermes_on_the_other_computer_only_when_agreed(self):
+        self.pid = "cefa22446699"
+        self.base = f"projects/{self.pid}/"
+        (self.data / "projects.json").write_text(json.dumps([dict(id=self.pid, name="legacy", path=str(self.project))]))
+        scratch = self.gate / "scratch" / self.pid
+        scratch.mkdir(parents=True)
+        self.mode = scratch / "d3-mode"
+        for remote, asks in ((False, True), (True, False)):
+            policy = self.api(self.base + "approval-policy")
+            policy = self.api(self.base + "approval-policy", dict(mode="auto", expected_revision=policy["revision"],
+                                                                   confirmed=True, remote=remote))
+            self.send = dict(self.destination(), expected_policy_revision=policy["revision"])
+            self.start_hermes("one")
+            if asks:
+                self.decide(self.cards()[0], "deny")
+            msg = self.wait_done(self.pid)
+            self.assertEqual(msg["approvals"][0]["decision_source"], "manual" if asks else "project_policy")
+            self.assertEqual(msg["remote_target"], self.target)  # It worked on another computer than the folder.
+        self.assertTrue((scratch / "allowed-a").exists())
 
     def test_mixed_disconnect_during_local_step_never_redirects_to_local_hermes(self):
         self.pid = "cefa00442288"
@@ -676,7 +740,7 @@ class RemoteAntigravity(RemoteService):
         verb = "run " + base64.urlsafe_b64encode(json.dumps(legacy).encode()).decode()
         result = subprocess.run([self.ssh, verb], input="old client", text=True, capture_output=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("requires an updated AgentRoom client", result.stderr)
+        self.assertIn("requires an updated CoMons client", result.stderr)
         self.assertFalse(self.peer.with_name("agy.turn-args").exists())
         self.refused(self.base + "send", {"agent": "gemini", "text": "old"})
         self.refused(self.base + "send", dict(self.send, expected_remote_revision=self.info["remote_revision"]))
@@ -1087,15 +1151,106 @@ class RemoteApprovals(RemoteService):
         self.assertEqual(msg["approvals"][0]["status"], "expired")
         self.assertFalse((self.mini / "file-1").exists())
 
+    def ask(self, mode, **fields):
+        now = self.api(self.base + "approval-policy")
+        body = dict(mode=mode, expected_revision=now["revision"], confirmed=mode != "manual", **fields)
+        policy = self.api(self.base + "approval-policy", body)
+        self.body["expected_policy_revision"] = policy["revision"]
+        return policy
+
+    def test_the_setting_switches_between_messages_of_one_conversation(self):
+        self.begin("one")
+        self.decide(self.cards()[0], "deny")
+        self.assertEqual(self.wait_done(self.pid)["approvals"][0]["decision_source"], "manual")
+        now = self.api(self.base + "approval-policy")
+        self.refused(self.base + "approval-policy", dict(mode="auto", expected_revision=now["revision"],
+                                                       confirmed=True, remote="other@example"), (400,))
+        policy = self.ask("auto", remote=True)
+        self.assertEqual((policy["mode"], policy["ssh"]["target"], policy["editable"]), ("auto", self.target, True))
+        self.assertTrue(next(a for a in policy["agents"] if a["id"] == "claude")["operations"])
+        self.begin("one")
+        msg = self.wait_done(self.pid)
+        self.assertEqual([(a["status"], a["decision_source"]) for a in msg["approvals"]], [("allowed", "project_policy")])
+        self.assertTrue((self.mini / "file-1").exists())
+        self.ask("manual")
+        self.begin("one")
+        self.decide(self.cards()[0], "deny")
+        self.assertEqual(self.wait_done(self.pid)["approvals"][0]["decision_source"], "manual")
+        # Agreeing to one computer never covers the next one.
+        self.ask("allow", remote=True)
+        stored = json.loads((self.data / "projects.json").read_text())
+        next(p for p in stored if p["id"] == self.pid)["ssh_target"] = "other@example"
+        (self.data / "projects.json").write_text(json.dumps(stored))
+        self.assertEqual(self.api(self.base + "messages")["policy"]["mode"], "manual")
+
+    def test_remote_allow_is_scoped_to_pairing_and_each_request(self):
+        route = self.base + "approval-policy"
+        policy = self.api(route)
+        self.refused(route, dict(mode="allow", remote=False, confirmed=True, expected_revision=policy["revision"]), (403,))
+        change = dict(mode="allow", remote=True, confirmed=True, expected_revision=policy["revision"])
+        allowed = self.api(route, change)
+        self.assertEqual(allowed["mode"], "allow")
+        self.refused(route, change)
+        self.refused(self.base + "send", self.body)
+        self.stop_service()
+        self.start_service()
+        self.body.update(expected_remote_revision=self.refresh()["remote_revision"])
+        self.assertEqual(self.api(route)["mode"], "allow")
+        self.body.update(expected_policy_revision=allowed["revision"])
+        self.begin("mixed")
+        approvals = self.wait_done(self.pid)["approvals"]
+        self.assertEqual(len(approvals), 4)
+        for record in approvals:
+            self.assertEqual((record["decision_source"], record["decision"], record["policy_mode"]),
+                             ("project_policy", "allow_once", "allow"))
+        stamp = self.gate / "approval-id"
+        stamp.unlink()
+        stamp.write_text("b" * 32)
+        self.refresh()
+        now = self.api(route)
+        self.assertEqual(now["mode"], "manual")
+        self.assertNotEqual(now["revision"], allowed["revision"])
+        self.refused(route, dict(change, expected_revision=allowed["revision"]))
+
+    def test_remote_auto_still_asks_for_external_and_unknown_tools(self):
+        route = self.base + "approval-policy"
+        policy = self.api(route, dict(mode="auto", confirmed=True, expected_revision=self.api(route)["revision"]))
+        self.body.update(expected_policy_revision=policy["revision"])
+        self.begin("mixed")
+        for op in ("mcp", "tool"):
+            card, = self.cards()
+            self.assertEqual(card["operation_type"], op)
+            self.decide(card, "deny")
+        records = self.wait_done(self.pid)["approvals"]
+        self.assertEqual([a["decision_source"] for a in records], ["project_policy"] * 2 + ["manual"] * 2)
+
+    def test_remote_automatic_stops_mid_run(self):
+        route = self.base + "approval-policy"
+        original = self.api(route)
+        policy = self.api(route, dict(mode="auto", confirmed=True, expected_revision=original["revision"]))
+        self.body.update(expected_policy_revision=policy["revision"])
+        self.begin("wait_between")
+        for _ in range(200):
+            if (self.mini / "file-1").exists():
+                break
+            time.sleep(.05)
+        self.assertTrue((self.mini / "file-1").exists())
+        self.api(route, dict(mode="manual", expected_revision=policy["revision"]))
+        (self.mini / "release").touch()
+        self.decide(self.cards()[0], "deny")
+        first, second = self.wait_done(self.pid)["approvals"]
+        self.assertEqual((first["policy_mode"], second["decision_source"]), ("auto", "manual"))
+        self.assertFalse((self.mini / "file-2").exists())
+
     def test_policy_is_manual_and_incompatible_cli_blocks_new_message(self):
         local = self.api("projects", {"host": "local", "path": str(self.project)})["project"]["id"]
         route = f"projects/{local}/approval-policy"
         policy = self.api(route)
         self.api(route, dict(mode="auto", confirmed=True, expected_revision=policy["revision"]))
         remote = self.api(self.base + "approval-policy")
-        self.assertFalse(remote["editable"])
-        self.refused(self.base + "approval-policy", dict(mode="auto", expected_revision=remote["revision"],
-                                                        confirmed=True), (403,))
+        self.assertTrue(remote["editable"])
+        self.assertEqual(remote["mode"], "manual")
+        self.refused(self.base + "approval-policy", dict(mode="auto", expected_revision=remote["revision"]), (400,))
         self.begin("one")
         a, = self.cards()
         self.decide(a, "deny")

@@ -246,7 +246,7 @@ class Channel(rpc_stdio.Channel):
             if method == "mcpServer/elicitation/request":
                 self.enqueue({"id": rid, "result": {"action": "decline", "content": None}})
             else:
-                self.enqueue({"id": rid, "error": {"code": -32601, "message": "AgentRoom does not support this interaction"}})
+                self.enqueue({"id": rid, "error": {"code": -32601, "message": "CoMons does not support this interaction"}})
             return
         self.open_approval(rid, method, p)
 
@@ -297,6 +297,10 @@ class Channel(rpc_stdio.Channel):
             self.response(rid, event)
         elif rid is not None:
             self.native_request(rid, method, p)
+        elif method == "account/rateLimits/updated":
+            # About the account, so it names no thread. The installed gate only forwards; the laptop reads it.
+            if getattr(self.acc, "account_limits", None):
+                self.acc.account_limits(p.get("rateLimits"))
         elif not self.thread or p.get("threadId") != self.thread:
             return
         elif method == "serverRequest/resolved":
@@ -358,6 +362,10 @@ class Channel(rpc_stdio.Channel):
 
     def item(self, item, done):
         iid, kind = item["id"], item["type"]
+        if kind == "userMessage" and getattr(self.inbox, "input_read", None):
+            # Accepting an added message only queues it. This is where the model gets to see it.
+            self.inbox.input_read(iid, item.get("clientId"), "".join(
+                part["text"] for part in item.get("content") or [] if part.get("type") == "text"))
         if not done and kind == "fileChange" and getattr(self.acc, "before_change", None):
             for change in item.get("changes") or []:
                 self.acc.before_change(change.get("path"))
@@ -375,6 +383,17 @@ class Channel(rpc_stdio.Channel):
             self.update_patch(iid, item["changes"])
         elif kind in ("commandExecution", "fileChange", "agentMessage"):
             self.items[iid] = item
+        checked = getattr(self.acc, "checked", None) if done else None
+        if checked and kind == "commandExecution":
+            checked.ran(item["command"], item.get("exitCode"), item.get("aggregatedOutput"))
+        elif checked and kind == "fileChange":
+            for change in item["changes"]:
+                if item["status"] == "completed":
+                    checked.edited(change["path"])
+                if item["status"] != "declined":
+                    checked.tried(change["path"], item["status"] == "failed")
+        elif checked and kind == "mcpToolCall":
+            checked.elsewhere()
         if kind == "commandExecution":
             if not done:
                 self.acc.tool("執行指令", item["command"][:160])
@@ -396,7 +415,7 @@ class Channel(rpc_stdio.Channel):
                 rid, text, done = update
                 self.steering = rid, done
                 self.enqueue({"method": "turn/steer", "id": rid,
-                              "params": {"threadId": self.thread, "expectedTurnId": self.turn,
+                              "params": {"threadId": self.thread, "expectedTurnId": self.turn, "clientUserMessageId": rid,
                                          "input": [{"type": "text", "text": text}]}})
         for rid, request in self.requests.items():
             future = request.future
@@ -432,4 +451,5 @@ class Channel(rpc_stdio.Channel):
 
 def run(proc, prompt, inbox, acc, parse, limit, stopped, stderr_tail, raw_log, *, session, model, effort):
     channel = Channel(proc, inbox, acc, prompt, session, model, effort)
+    channel.linger = getattr(inbox, "linger", None)  # a plain local chat may ask for a guess at the next message
     rpc_stdio.drive(channel, "Codex App Server", limit, stopped, stderr_tail)

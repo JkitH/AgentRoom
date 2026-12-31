@@ -140,7 +140,7 @@ class CustomManagementBrowser(ProjectService):
         expect(hint).to_contain_text("阿紫")
         expect(hint.locator(".explain")).to_have_attribute("data-tip", re.compile("Hermes"))
         text.fill("@claude @gemini compare")
-        expect(hint).to_be_hidden()
+        expect(hint).to_contain_text("大家只看不改")
         text.fill("@hermes keep this literal")
         page.locator('[data-a="plain"]').click()
         expect(hint).to_contain_text("不会先问你")
@@ -242,7 +242,7 @@ class CustomManagementBrowser(ProjectService):
         page.locator('[data-participant="gemini"]').click()
         page.keyboard.press("Escape")
         expect(page.locator('[data-a="gemini"]')).to_have_attribute("aria-pressed", "true")
-        expect(page.locator("#approvalHint")).to_be_hidden()
+        expect(page.locator("#approvalHint")).to_contain_text("大家只看不改")
         expect(page.locator("#sendBtn")).to_be_enabled()
         self.check_renamed_group(pid, "native")
         draft.fill("@claude @小藍 ANALYSIS_TEST")
@@ -257,7 +257,8 @@ class CustomManagementBrowser(ProjectService):
         page = self.page
         draft = page.locator("#input")
         draft.fill("@claude @小紫 check")
-        expect(page.locator("#approvalHint")).to_be_hidden()
+        expect(page.locator("#approvalHint")).to_contain_text("大家只看不改")
+        expect(page.locator("#approvalHint .changed")).to_have_count(0)
         self.api("agents/hermes/nickname", {"key": key, "nickname": "小藍"})
         page.evaluate('window.dispatchEvent(new Event("focus"))')
         expect(page.locator("#approvalHint")).to_contain_text("收件的夥伴變了", timeout=20_000)
@@ -269,7 +270,7 @@ class CustomManagementBrowser(ProjectService):
         expect(draft).to_have_value("@claude @小紫 check again")
         self.assertEqual(self.api(f"projects/{pid}/messages")["messages"], [])
         draft.fill("@claude @小藍 check")
-        expect(page.locator("#approvalHint")).to_be_hidden()
+        expect(page.locator("#approvalHint .changed")).to_have_count(0)
 
     def test_late_rejection_preserves_new_draft_and_recovers_old_attachments(self):
         pid = setup_hermes(self)

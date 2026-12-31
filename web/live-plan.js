@@ -9,7 +9,7 @@ const LivePlan = (() => {
   const person = a => `<b class="no-i18n">${esc(a.name || speaker(a))}</b>`;
   const number = i => `第 ${i + 1} 步`;
   const access = s => s.readonly ? "只看" : "可以改檔案";
-  const waiting = "等我指示";
+  const waiting = "恢復後接著做";
   const changed = "工作已切換，請確認目前的夥伴再送出。";
   const stage = (live, i) => i < live.index ? "已完成" : i === live.index ? "目前步驟" : "尚未開始";
   const available = () => ORDER.filter(a => !AG[a].custom);
@@ -85,7 +85,8 @@ const LivePlan = (() => {
     const locked = r.switching && !view.blocked;
     $("#taskChange").disabled = $("#taskQuota").disabled = locked;
     const messages = [];
-    if (view.reason) messages.push(view.reason);
+    if (view.resume_at) messages.push(`${view.reason.replace(/。$/, "")}，${soon(view.resume_at)} 會自己接著做`);
+    else if (view.reason) messages.push(view.reason);
     if (view.notes?.length) {
       const n = view.notes.filter(note => note.pending).length;
       messages.push(n ? `已暫存 ${n} 則補充，接續時送出` : `已交給目前夥伴 ${view.notes.length} 則補充`);
@@ -96,7 +97,7 @@ const LivePlan = (() => {
       state._line = line;
       state.innerHTML = messages.map(m => `<span>${esc(m)}</span>`).join(" · ");
     }
-    state.classList.toggle("blocked", !!view.blocked);
+    state.classList.toggle("blocked", !!view.blocked && !view.resume_at);
   }
   function summary() {
     const {steps, index, notes, r, blocked} = view;
@@ -135,6 +136,7 @@ const LivePlan = (() => {
     $("#livePlanTitle").textContent = held ? "改派排隊訊息" : quota ? "額度用完時" : current ? "換人接手" : "改派";
     const note = held ? "這則訊息會另開任務，沿用排隊時的權限。"
       : immediate() ? "立即交給備援，包含原夥伴尚未完成的步驟。只限這次任務。"
+      : quota && !chosen ? "只限這次任務。時間到了，同一位夥伴會自己接著做。不知道幾點恢復的話，會停下來等你。"
       : quota ? "只限這次任務。本機確認額度用完後，備援會接手這位夥伴所有未完成的步驟，沿用各步權限。無法接手時會停下等你。"
       : !current ? "只調整後續分工，目前工作繼續。"
       : view.blocked ? "從這一步接續，保留進度與補充需求。" : "先停止原夥伴，再交接進度與補充需求。";
@@ -145,7 +147,7 @@ const LivePlan = (() => {
     const grid = candidates.map(c => {
       const problem = unavailable(c, affectedSteps);
       return `<button type="button" data-pick="${esc(c.key)}" aria-pressed="${c === chosen}" ${problem ? "disabled" : ""}>
-        <span class="plan-face">${portrait(c.id)}</span>${person(c)}${problem ? `<small>${problem}</small>` : ""}</button>`;
+        <span class="plan-face">${portrait(c.id)}</span>${person(c)}${awayOf(c.id)}${problem ? `<small>${problem}</small>` : ""}</button>`;
     }).join("");
     body.innerHTML = intro + (grid ? `<div class="plan-people">${grid}</div>` : "<p>沒有其他夥伴可以接手。</p>") +
       (!quota && more.length ? `<label class="plan-more"><input type="checkbox" ${remaining ? "checked" : ""}><span>連同這位夥伴的第 ${more.join("、")} 步一起換</span></label>` : "") +
@@ -198,7 +200,12 @@ const LivePlan = (() => {
     }
   }
   function wire() {
-    $("#taskLead").onclick = () => open("summary");
+    $("#taskLead").onclick = () => {
+      const r = LiveTask.lead();
+      if (r && awaitingApproval(r)) showApproval(r.run_id);
+      else open("summary");
+    };
+    $("#taskSummary").onclick = () => open("summary");
     $("#taskChange").onclick = () => open("reassign");
     $("#taskQuota").onclick = $("#draftQuota").onclick = $("#quotaOption").onclick = () => open("fallback");
     box.onclose = () => { if (!box.open) editing = null; };

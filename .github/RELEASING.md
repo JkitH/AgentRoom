@@ -1,11 +1,11 @@
-# 發布 AgentRoom 的 macOS 版本
+# 發布 CoMons 的 macOS 版本
 
 合併到 `main` 及送往 `main` 的 PR 都會自動製作 DMG，並在無法使用系統 Git 和 Python 的環境測試安裝副本。只有 `main` 的建置會在 Actions 保留安裝檔和 SHA-256 校驗檔，期限為 7 天。推送標籤不會啟動新版發布流程。
 
 ## 確認發布
 
 1. 在 `mac/Info.plist` 更新版本號和建置編號，合併到 `main`。請保留版本標籤給發布流程建立。
-2. 打開 [macOS build and test](https://github.com/JkitH/AgentRoom/actions/workflows/macos-build.yml)，選擇最新一次成功的 `main` 建置。確認提交內容和版本，下載 `macos` 成品檢查。可在解壓後的資料夾執行 `shasum -a 256 -c AgentRoom-universal.dmg.sha256`。
+2. 打開 [macOS build and test](https://github.com/JkitH/AgentRoom/actions/workflows/macos-build.yml)，選擇最新一次成功的 `main` 建置。確認提交內容和版本，下載 `macos` 成品檢查。可在解壓後的資料夾執行 `shasum -a 256 -c CoMons-universal.dmg.sha256`。
 3. 複製建置摘要的完整確認字串 `v版本@執行編號:SHA256`。這行文字用來指定安裝檔，任何人都能看見。
 4. 以 **SnorlaxGotcha** 登入，打開 [Publish macOS release](https://github.com/JkitH/AgentRoom/actions/workflows/macos-publish.yml)，選擇 **Run workflow** 和 `main`，貼上確認字串。**按下 Run workflow 即表示同意公開發布這份 DMG。** 如果 `release` 環境已要求審核，請在同一次執行的 **Review deployments** 再確認一次。
 5. 確認 [最新 Release](https://github.com/JkitH/AgentRoom/releases/latest) 有 DMG 和校驗檔。README 會自動指向最新版本。

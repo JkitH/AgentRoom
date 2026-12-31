@@ -1,14 +1,14 @@
 # D2 本機 Codex 對話內核准驗收紀錄
 
-2026-12-15 在 macOS 以 Codex CLI **0.177.4**、Claude Code **2.1.153** 和 Google Chrome 驗證。基準為 `main` 的 `5628fd6`。實機測試使用獨立專案、額外測試資料夾及 AgentRoom 資料目錄，依 JSON-RPC 事件、HTTP 回應、程序結束狀態與實際檔案核對結果。
+2026-12-15 在 macOS 以 Codex CLI **0.177.4**、Claude Code **2.1.153** 和 Google Chrome 驗證。基準為 `main` 的 `5628fd6`。實機測試使用獨立專案、額外測試資料夾及 CoMons 資料目錄，依 JSON-RPC 事件、HTTP 回應、程序結束狀態與實際檔案核對結果。
 
 審查修復後完整自動化測試共 **98 項通過、0 項失敗、0 項略過**，耗時 397.770 秒，涵蓋原有 82 項、D2 初版新增 8 項及審查後補上的 8 項回歸測試。實機測試另外使用已登入的 CLI 驗證。
 
 ## 通訊與授權
 
-本機 Codex 單人對話與接手任務會啟動一個 `codex app-server` 子程序。AgentRoom 在 stdio 上初始化，建立或恢復 thread，核對回傳的工作目錄、`workspaceWrite` 沙盒、`on-request` 政策和 `user` 審查者，再送出 prompt 與推理強度。模型在建立或恢復 thread 時傳入。額外權限工具使用該 thread 的設定。App Server CLI 可以產生目前版本的 schema。[官方協議與核准文件](https://learn.chatgpt.com/docs/app-server#approvals)
+本機 Codex 單人對話與接手任務會啟動一個 `codex app-server` 子程序。CoMons 在 stdio 上初始化，建立或恢復 thread，核對回傳的工作目錄、`workspaceWrite` 沙盒、`on-request` 政策和 `user` 審查者，再送出 prompt 與推理強度。模型在建立或恢復 thread 時傳入。額外權限工具使用該 thread 的設定。App Server CLI 可以產生目前版本的 schema。[官方協議與核准文件](https://learn.chatgpt.com/docs/app-server#approvals)
 
-每個 AgentRoom run 建立獨立的 `RunApprovals`。Codex 通訊模組保存 thread、turn、item、JSON-RPC request ID 及可取得的原生 approval ID。收到原生核准請求後，既有 SSE 將卡片送到聊天室。分頁透過 `POST /api/projects/{project_id}/runs/{run_id}/approvals/{approval_id}` 送出決策。服務驗證專案、run、approval ID 及該筆支援的選項，再以原 request ID 回覆 Codex，由 Codex 執行操作。重新整理、開第二個分頁或切回專案，都會讀取該 run 的現況。每次接手都會建立新 run。
+每個 CoMons run 建立獨立的 `RunApprovals`。Codex 通訊模組保存 thread、turn、item、JSON-RPC request ID 及可取得的原生 approval ID。收到原生核准請求後，既有 SSE 將卡片送到聊天室。分頁透過 `POST /api/projects/{project_id}/runs/{run_id}/approvals/{approval_id}` 送出決策。服務驗證專案、run、approval ID 及該筆支援的選項，再以原 request ID 回覆 Codex，由 Codex 執行操作。重新整理、開第二個分頁或切回專案，都會讀取該 run 的現況。每次接手都會建立新 run。
 
 | 原生請求 | 核准回覆與有效範圍 |
 | --- | --- |
@@ -103,7 +103,7 @@ codex --version
 codex app-server generate-json-schema --experimental --out /tmp/agentroom-codex-schema
 ```
 
-實機使用已登入的 CLI，將 AgentRoom 指向獨立的 `AGENTROOM_DATA` 和空白專案。另準備一個在工作區、系統暫存目錄以外的空資料夾。可依下列方式再次觸發測試。
+實機使用已登入的 CLI，將 CoMons 指向獨立的 `AGENTROOM_DATA` 和空白專案。另準備一個在工作區、系統暫存目錄以外的空資料夾。可依下列方式再次觸發測試。
 
 1. 在 Codex 對話要求「請用 exec_command 分兩次執行 touch one.txt 與 touch two.txt，每次明確要求操作核准，拒絕後停止」。每次點選前、後檢查兩個檔案。另開兩輪測試「這次都允許」及同一 thread 再度詢問。
 2. 要求 Codex 只用 apply_patch 在額外測試資料夾新增檔案。分別允許與拒絕，檢查檔案內容。再要求透過 request_permissions 只取得一個檔案的寫入權，接著嘗試修改相鄰檔案，確認另一次詢問。

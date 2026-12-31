@@ -89,6 +89,10 @@ class RemoteGroup(RemoteService):
         self.assertFalse(any(Path(c["cwd"]).exists() for c in fresh.values()))
 
     def test_direct_reader_can_finish_before_writer_approval(self):
+        # A folder's automatic approvals must never start a parallel writer.
+        route = self.base + "approval-policy"
+        policy = self.api(route, dict(mode="allow", confirmed=True, expected_revision=self.api(route)["revision"]))
+        self.direct["expected_policy_revision"] = policy["revision"]
         (self.mini / "release").touch()
         msg = self.api(self.base + "send", self.direct)["message"]
         card = self.pending_writers(self.pid, ["claude"])["claude"]

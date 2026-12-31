@@ -1,4 +1,6 @@
 """Exercise the live composer against a private service and offline CLI peers."""
+from datetime import datetime, timedelta
+import re
 import unittest
 
 from test_assign import BROWSER, step, sync_playwright
@@ -8,8 +10,7 @@ if sync_playwright:
     from playwright.sync_api import expect
 
 
-@BROWSER
-class LivePlanBrowser(ProjectService):
+class RoomBrowser(ProjectService):
     @classmethod
     def setUpClass(cls):
         driver = sync_playwright().start()
@@ -38,11 +39,14 @@ class LivePlanBrowser(ProjectService):
         expect(self.page.locator("#pname")).to_have_text("demo", timeout=20000)
 
     def click(self, selector, endpoint="live"):
-        with self.page.expect_response(self.url + "/api/" + self.base + endpoint) as response:
-            self.page.locator(selector).click()
+        with self.page.expect_response(self.url + "/api/" + self.base + endpoint, timeout=20_000) as response:
+            self.page.locator(selector).click(timeout=20_000)
         self.assertEqual(response.value.status, 200, response.value.text())
         return response.value.request.post_data_json
 
+
+@BROWSER
+class LivePlanBrowser(RoomBrowser):
     def test_switch_with_empty_composer_and_update_only_matching_steps(self):
         (self.project / "d4-mode").write_text("stop")
         self.api(self.base + "send", {"text":"build", "steps":[
@@ -184,7 +188,7 @@ class LivePlanBrowser(ProjectService):
         expect(self.page.locator("#quotaOption")).to_be_hidden()
         expect(self.page.locator("#draftQuota")).to_be_hidden()
         self.page.get_by_role("button", name="More options").click()
-        expect(self.page.locator("#quotaOption")).to_contain_text("Wait for me")
+        expect(self.page.locator("#quotaOption")).to_contain_text("Resume when it resets")
         self.page.locator("#quotaOption").click()
         self.dialog.locator('[data-pick="codex"]').click()
         expect(self.dialog).to_contain_text("For this task only")
@@ -203,7 +207,53 @@ class LivePlanBrowser(ProjectService):
         self.draft.fill("new task")
         expect(self.page.locator("#draftQuota")).to_be_hidden()
         self.page.locator("#composerMore").click()
-        expect(self.page.locator("#quotaOption")).to_contain_text("Wait for me")
+        expect(self.page.locator("#quotaOption")).to_contain_text("Resume when it resets")
+
+    def test_it_says_when_it_goes_on_and_can_be_told_to_wait(self):
+        at = datetime.now() + timedelta(hours=2)
+        (self.project / "d4-when").write_text(at.strftime("%I:%M %p"))
+        (self.project / "d4-mode").write_text("quota")
+        self.api(self.base + "send", {"text": "build", "steps": [step("gemini", "implement"), step("claude", "check")]})
+        self.wait_done(self.pid, 15)
+        self.open("en")
+        shown = at + timedelta(minutes=1)
+        expect(self.page.locator("#taskState")).to_have_text(
+            "Quota reached. Resumes " + ("" if shown.date() == datetime.now().date() else "tomorrow ") + shown.strftime("at %H:%M"))
+        self.assertEqual(self.click("#taskWait")["action"], "wait")
+        expect(self.page.locator("#taskWait")).to_be_hidden()
+        expect(self.page.locator("#taskState")).to_contain_text("Switch agents or retry once quota resets")
+        expect(self.page.locator("#taskResume")).to_be_visible()
+
+    def test_the_next_message_is_offered_as_grey_text_and_never_sent_by_itself(self):
+        guess = "幫這個功能補上測試"
+        (self.project / "d2-guess").write_text(guess)
+        self.open("en")
+        self.api(self.base + "send", {"agent": "codex", "text": "add search"})
+        expect(self.draft).to_have_attribute("placeholder", guess)
+        self.draft.focus()
+        self.page.keyboard.press("Escape")
+        expect(self.page.locator("#guessBtn")).to_be_hidden()
+        expect(self.draft).to_have_attribute("placeholder", re.compile("^Message "))
+        self.page.reload()  # Dismissing it is for this moment. Another look at the chat may offer it again.
+        expect(self.page.locator("#guessBtn")).to_be_visible(timeout=20000)
+        self.draft.fill("my own words")
+        expect(self.page.locator("#guessBtn")).to_be_hidden()
+        self.draft.fill("")
+        self.page.keyboard.press("Tab")
+        expect(self.draft).to_have_value(guess)
+        expect(self.draft).to_be_focused()
+        expect(self.page.locator("#guessBtn")).to_be_hidden()
+        self.assertEqual(len(self.api(self.base + "messages")["messages"]), 2)
+        self.draft.fill("")
+        expect(self.draft).to_have_attribute("placeholder", re.compile("^Message "))
+        # The switch in settings, and a tap instead of Tab.
+        self.page.reload()
+        self.page.locator("#guessBtn").click()
+        expect(self.draft).to_have_value(guess)
+        self.page.evaluate("openSettings('sp-behavior')")
+        with self.page.expect_response(self.url + "/api/settings*"):
+            self.page.locator(".sp-switch:has(#spGuess)").click()
+        self.assertFalse(self.api("settings")["general"]["suggest_next"])
 
     def test_change_future_job_and_backup_without_interrupting_current_work(self):
         (self.project / "d4-mode").write_text("stop")
@@ -229,7 +279,7 @@ class LivePlanBrowser(ProjectService):
         self.page.locator("#taskQuota").click()
         self.dialog.locator(".plan-wait").click()
         self.assertTrue(self.click("#livePlanFoot [data-apply]")["clear"])
-        expect(self.page.locator("#taskQuota")).to_contain_text("等我指示")
+        expect(self.page.locator("#taskQuota")).to_contain_text("恢復後接著做")
         self.assertFalse((self.project / "cancel-received").exists())
         expect(self.draft).to_have_value("draft to preserve")
         self.click("#sendBtn")

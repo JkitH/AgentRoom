@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""AgentRoom service: one shared conversation per project folder; Claude, Hermes or
+"""CoMons service: one shared conversation per project folder; Claude, Hermes or
 Antigravity can take any turn. When the user switches agents, the new agent is handed what
 was said since it last spoke, so nobody starts from zero.
 
-Runs on the laptop inside AgentRoom.app, 127.0.0.1:8790 only.
+Runs on the laptop inside CoMons.app, 127.0.0.1:8790 only.
 Claude and Antigravity run on the laptop; Hermes runs on the host over SSH with a dedicated
 key (see remote/). Projects inside ~/Documents/GitHub are Resilio-synced between the two
 machines, so Hermes works on the host's copy; each Hermes turn waits for the sync both ways.
@@ -34,6 +34,7 @@ import uuid
 from concurrent.futures import CancelledError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -54,8 +55,12 @@ import hermes_instances
 import hermes_worktree
 import handoff
 import live_plan
+import folder_notes
+import next_prompt
+import past_chats
 import quota
 import team_room
+import reminders
 import team_files
 import pairing
 import project_folders as folders
@@ -72,7 +77,7 @@ PORT = int(os.environ.get("AGENTROOM_PORT", "8790"))
 DEFAULT_CONFIG = {
     "agents": {
         "claude": {"enabled": True, "bin": "claude", "model": ""},
-        # remote = "user@host": run Hermes on that machine through its AgentRoom gate
+        # remote = "user@host": run Hermes on that machine through its CoMons gate
         "hermes": {"enabled": True, "bin": "hermes", "profile": "", "model": "",
                    "remote": "", "ssh_key": "~/.ssh/agentroom_host"},
         "gemini": {"enabled": True, "bin": "agy", "model": ""},
@@ -88,6 +93,7 @@ DEFAULT_CONFIG = {
     "handoff_limit": 3,
     "context_chars": 24000,       # how much earlier conversation a joining agent gets
     "per_message_chars": 6000,    # cap for any single earlier message in that hand-over
+    "suggest_next": True,         # grey text in an empty message box: what the person may say next
     "extra_hosts": [],            # e.g. a Tailscale name, for the iPhone app later
     "debug_raw": False,
     # what the app calls the two machines (shown everywhere in the page; renamable in the app)
@@ -249,6 +255,7 @@ def settings_payload(can_edit_cli: bool) -> dict:
             "context_chars": int(cfg.get("context_chars", 24000)),
             "per_message_chars": int(cfg.get("per_message_chars", 6000)),
             "debug_raw": bool(cfg.get("debug_raw", False)),
+            "suggest_next": cfg.get("suggest_next") is not False,
             "path_map": [list(pair) for pair in (cfg.get("path_map") or [])
                          if isinstance(pair, (list, tuple)) and len(pair) == 2],
             "extra_hosts": [str(h) for h in (cfg.get("extra_hosts") or []) if isinstance(h, str) and h.strip()],
@@ -345,6 +352,10 @@ def save_settings(b: dict, project, *, can_edit_cli: bool) -> dict:
                 if not isinstance(gen["debug_raw"], bool):
                     raise ValueError("除錯開關必須是布林值")
                 user["debug_raw"] = gen["debug_raw"]
+            if "suggest_next" in gen:
+                if not isinstance(gen["suggest_next"], bool):
+                    raise ValueError("「猜下一句」只能開或關")
+                user["suggest_next"] = gen["suggest_next"]
             if "path_map" in gen:
                 pm = gen["path_map"]
                 if not isinstance(pm, list):
@@ -449,7 +460,10 @@ def hermes_profile(pr: dict | None, cfg: dict) -> str:
     """The Hermes profile this project works with ("" = the host's default one)."""
     if native_hermes_project(pr):
         return (pr.get("hermes_profile") or "").strip()  # otherwise use the local CLI's active profile
-    want = ((pr or {}).get(hermes_profile_field(pr)) or cfg["agents"].get("hermes", {}).get("profile") or "").strip()
+    want = (pr or {}).get(hermes_profile_field(pr))
+    if want is None:  # never chosen here. "" is a choice too: the host's default one
+        want = cfg["agents"].get("hermes", {}).get("profile") or ""
+    want = want.strip()
     known = profile_choices()
     available = [p["id"] for p in known if remote_hermes_key(cfg, p["name"]) not in unbound_hermes(cfg)]
     if known and want not in available:
@@ -492,7 +506,7 @@ def set_hermes_binding(key, bound):
         cfg = load_config()
         removed = dict(unbound_hermes(cfg))
         if key in removed and removed[key] is None:
-            raise ValueError("這個 Hermes 已從 AgentRoom 永久刪除。")
+            raise ValueError("這個 Hermes 已從 CoMons 永久刪除。")
         if bound:
             removed.pop(key, None)
         else:
@@ -783,6 +797,7 @@ def agents_payload(project=None, *, include_operations=True) -> dict:
         elif key in SSH_APPROVAL_AGENTS and remote and project:
             item["approval"] = ssh_capability(key, project, hermes_remote(cfg, project), item.get("enabled", True))
     return {"order": list(out), "agents": out, "custom_agent_errors": errors + invalid,
+            "policy": project_policy(project, cfg) if project else None,
             "hermes_ssh_target": (project or {}).get("hermes_ssh_target", ""),
             "hermes_profile": hermes_profile(project, cfg),
             "group_revision": ssh_group_info(project, cfg)["remote_revision"] if is_host(project or {}) else None,
@@ -863,7 +878,7 @@ GATE_ERRORS = {
 
 
 def gate_call(cmd: str, req=None, data: bytes | None = None, timeout: int = 30, *, project=None) -> bytes:
-    """One request to the host's AgentRoom gate (remote/host_gate.py) over the dedicated key."""
+    """One request to the host's CoMons gate (remote/host_gate.py) over the dedicated key."""
     h = hermes_remote(load_config(), project)
     if not h:
         raise GateError("請先在「加入專案資料夾」配對這個專案的遠端主機。")
@@ -905,7 +920,7 @@ def setup_public_key() -> str:
                                   text=True, stdin=subprocess.DEVNULL, timeout=15).stdout.strip()
     fields = line.split()
     if len(fields) < 2 or fields[0] != "ssh-ed25519" or not re.fullmatch(r"[A-Za-z0-9+/]+=*", fields[1]):
-        raise GateError("AgentRoom 的公鑰格式有誤，請確認 SSH 金鑰設定")
+        raise GateError("CoMons 的公鑰格式有誤，請確認 SSH 金鑰設定")
     return " ".join(fields[:2])
 
 
@@ -1078,11 +1093,11 @@ def host_local(pr: dict, cfg: dict) -> str:
 
 
 HOST_LOGIN = {  # "{host}" = the host's name, filled in when shown
-    "codex": "請在 {host} 上執行 codex login 完成登入，回到 AgentRoom 按「重新檢查」。",
+    "codex": "請在 {host} 上執行 codex login 完成登入，回到 CoMons 按「重新檢查」。",
     "claude": "{host} 上的 Claude 還沒登入。點左下角 Claude 那一行的「{host} 登入」：在打開的網頁用訂閱帳號登入，"
-              "把網頁顯示的授權碼貼回 AgentRoom 的登入視窗。好了再送一次。",
+              "把網頁顯示的授權碼貼回 CoMons 的登入視窗。好了再送一次。",
     "gemini": "{host} 上的 Antigravity 還沒登入。點左下角 Antigravity 那一行的「{host} 登入」：在打開的網頁用 Google 帳號登入，"
-              "把網頁顯示的授權碼貼回 AgentRoom 的登入視窗。好了再送一次。",
+              "把網頁顯示的授權碼貼回 CoMons 的登入視窗。好了再送一次。",
 }
 
 
@@ -1182,7 +1197,7 @@ GATE_OLD = "{host} 需要更新才能安裝技能，請按「重新連線」。"
 
 
 def http_get(url: str, limit: int = sp.MAX_TOTAL) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "AgentRoom-skills"})
+    req = urllib.request.Request(url, headers={"User-Agent": "CoMons-skills"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             data = r.read(limit + 1)
@@ -1373,7 +1388,7 @@ SLASH_SKILL = re.compile(r"^/([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?=\s|$)")
 
 def skill_directive(agent: str, pr: dict, text: str) -> str:
     """A message that starts with /<skill> tells the agent plainly to load that skill. (The agents' own
-    slash commands can't be relied on: the message usually sits inside AgentRoom's hand-over prompt.)"""
+    slash commands can't be relied on: the message usually sits inside CoMons's hand-over prompt.)"""
     m = SLASH_SKILL.match(text or "")
     if not m:
         return text
@@ -1406,7 +1421,7 @@ def skills_install(b: dict) -> dict:
     for i in picks:
         sk = st["skills"][i]
         files = sp.subset(st["files"], sk["root"])
-        cat = category or sk.get("category") or "agentroom"
+        cat = category or sk.get("category") or sp.CATEGORY
         for t in targets:
             p = places[t]
             row = {"skill": sk["name"], "target": t, "label": p["label"]}
@@ -1530,24 +1545,60 @@ def fold_thought(text, thought, said, whole=None):
 
 
 def policy_local(project):
-    # Older laptop projects have no host field. Their remote Hermes route
-    # is excluded independently when resolving a turn.
+    # Older laptop projects have no host field. Remote Hermes has its own setting.
     return project.get("host", "local") == "local" and not project.get("ssh_target")
 
 
-def project_policy(project):
+def remote_policy_scope(project, cfg):
+    """Only a verified SSH destination can restore a saved remote choice."""
+    host = hermes_remote(cfg, project)
+    if not host:
+        return None
+    if is_host(project):
+        caps = [s["ssh_approval"] for a in SSH_APPROVAL_AGENTS
+                if (s := STATUS.get(a, {}).get("host")) and s.get("state") == "ok" and s.get("ssh_approval")]
+        if not caps or any(c != caps[0] for c in caps):
+            return None
+        info, cwd = caps[0], project["path"]
+    elif policy_local(project):
+        cap = hermes_ssh_capability(project, cfg, hermes_profile(project, cfg))
+        info, cwd = cap["capability"], cap["route"]["cwd"]
+        if not cap["enabled"] or not cap["remote_revision"]:
+            return None
+    else:
+        return None
+    if ssh_approvals.supported(info):
+        return dict(target=host["remote"], account=info["account"], binding=info["binding"], cwd=cwd)
+
+
+def stored_policy(project):
     raw = project.get("approval_policy")
     if (isinstance(raw, dict) and raw.get("mode") in POLICY_MODES
             and isinstance(raw.get("revision"), str) and re.fullmatch("[0-9a-f]{32}", raw["revision"])):
-        return {"mode": raw["mode"] if policy_local(project) else "manual", "revision": raw["revision"]}
-    # Old entries need no write on read. Newly added folders always get a
-    # random revision, even when they reuse a former path-derived project ID.
+        return raw
     return {"mode": "manual", "revision": "default-" + project["id"]}
+
+
+def project_policy(project, cfg=None):
+    raw = stored_policy(project)
+    policy = dict(mode=raw["mode"] if policy_local(project) else "manual", revision=raw["revision"])
+    if not native_hermes_project(project):
+        scope = remote_policy_scope(project, cfg or load_config())
+        if scope:
+            # A stale confirmation or draft must not authorize a different account, pairing or mapped folder.
+            key = json.dumps([raw["revision"], scope], sort_keys=True)
+            policy["revision"] = hashlib.sha256(key.encode()).hexdigest()
+            remote = raw.get("ssh_mode") if raw.get("scope") == scope else None
+            policy["ssh"] = dict(scope, mode=remote if remote in POLICY_MODES else "manual")
+            if is_host(project):
+                policy["mode"] = policy["ssh"]["mode"]
+    return policy
 
 
 def policy_details(project, can_edit):
     # Don't probe worktree isolation (including Docker) to inspect chat policies.
     catalog = agents_payload(project, include_operations=False)
+    policy = catalog["policy"]
     local = policy_local(project)
     rows = []
 
@@ -1558,9 +1609,10 @@ def policy_details(project, can_edit):
             state = "off"
         elif is_host(project) and agent != "hermes":
             state = (item.get("host") or {}).get("state", "unknown")
-        eligible = local and state == "ok" and info["mode"] == "interactive" and info["enabled"]
+        eligible = (state == "ok" and info["enabled"] and
+                    ((local and info["mode"] == "interactive") or ("ssh" in policy and info["mode"] == "ssh_interactive")))
         rows.append(dict(id=key, agent=agent, name=name, kind=item.get("kind"), mode=info["mode"],
-                         protocol=info["protocol"], state=state,
+                         protocol=info["protocol"], state=state, target=info.get("target") or "",
                          operations=AUTO_OPERATIONS.get(agent, ()) if eligible else ()))
 
     for key, item in catalog["agents"].items():
@@ -1584,8 +1636,8 @@ def policy_details(project, can_edit):
             available = custom_agents.executable(item["command"], child_env()["PATH"])["available"]
             add(key, key, item["name"], dict(approval=approval_capabilities(key),
                                            enabled=item.get("enabled", True), state="ok" if available else "cli_missing"))
-    return dict(project_id=project["id"], local=local, editable=local and can_edit,
-                **project_policy(project), agents=rows)
+    return dict(project_id=project["id"], local=local, editable=can_edit and (local or "ssh" in policy),
+                **policy, agents=rows)
 
 
 def room(pid: str) -> Path:
@@ -1693,7 +1745,7 @@ def unsubscribe(pid: str, q):
 
 # ------------------------------------------------------------------ hand-over prompt
 
-ENGLISH_REPLIES = ("[AgentRoom] The interface is in English. Use English for progress updates and the final reply "
+ENGLISH_REPLIES = ("[CoMons] The interface is in English. Use English for progress updates and the final reply "
                    "on this turn, even if the message, history or handoff uses another language. "
                    "Honor explicit requests from the user for another language or a translation.")
 
@@ -1715,7 +1767,7 @@ def render_history(msgs: list, budget: int, per_msg: int, root: str = "") -> str
     for m in reversed(msgs):
         # The plan supplies scoped requirements and inserted jobs explicitly.
         # Preserve the original message offsets used by the session cursor.
-        if m.get("scope") == "step" or m.get("action") in ("insert", "stash", "reassign", "auto_takeover"):
+        if m.get("scope") == "step" or m.get("action") in ("insert", "stash", "reassign", "auto_takeover", "auto_resume"):
             continue
         text = m.get("text") or ""
         if m.get("error"):
@@ -1733,9 +1785,12 @@ def render_history(msgs: list, budget: int, per_msg: int, root: str = "") -> str
     return "\n\n".join(reversed(blocks))
 
 
+CARRY_ON = "接續剛才中斷的任務。先確認現有檔案與已完成的操作，避免重做。"
+
+
 def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str, cfg: dict, fresh: bool,
                  folder_note: str | None = None, automatic: bool = False, instance_key="", instance_name="",
-                 analysis=False, worktree=False, direct=False, english_replies=False) -> str:
+                 analysis=False, worktree=False, direct=False, english_replies=False, notes=()) -> str:
     name = instance_name or AGENTS[agent]["name"]
     others = "、".join(AGENTS[a]["name"] for a in ORDER if a != agent)
     if agent == "hermes" and instance_name:
@@ -1743,11 +1798,23 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
     # The last message is the current request, or the previous agent's output which
     # is supplied explicitly in the work order/review prompt.
     prior = msgs[:-1]
+    mine = next((m for m in reversed(prior) if m.get("role") == "agent" and
+                 ("hermes:" + m["instance"] if m.get("instance") else m.get("agent")) == (instance_key or agent)), {})
+    if mine.get("closed") and not user_text.startswith(CARRY_ON):
+        user_text = "（你上一次的工作因為程式關閉而中斷，還沒做完。動手前先確認檔案現況。）\n\n" + user_text
+    missed = st.get("unread", {}).get(instance_key or agent) or []
+    missed = [m for m in prior if m.get("id") in missed]
+    if missed and not analysis:
+        user_text = ("（你上次還沒讀到這些補充就停下來了，這次一起處理。）\n"
+                     + "\n".join("- " + (m.get("text") or "請看附件。")
+                                 + ("\n" + att.history_note(m["files"], project["path"]) if m.get("files") else "")
+                                 for m in missed) + "\n\n" + user_text)
     # The interface can change mid-session. Keep the current preference after
     # all history, handoff instructions and reminders, outside the saved message.
     if not fresh and not analysis:
         user_text += "\n\n" + TURN_REMINDER
     user_text += "\n\n" + (ENGLISH_REPLIES if english_replies else "請用使用者的語言回覆。")
+    remember = folder_notes.told(notes, None if fresh or analysis else st.get("notes", {}).get(instance_key or agent, ""))
     if analysis:
         history = render_history(prior, cfg["context_chars"], cfg["per_message_chars"], project["path"])
         instruction = ("你是本輪唯一的寫入者，請直接修改這個專案。" if direct else
@@ -1757,6 +1824,7 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
             instruction += ("若有改檔且使用者沒有指定回覆格式，請在最後回覆開頭用一到三個短句條列實際完成的改動，"
                             "每項用動詞開頭，以使用者看得懂的方式說明效果。測試、限制和後續建議請另外寫。")
         return (f"你是 {name}，{instruction}請獨立作答。\n"
+                + (remember + "\n\n" if remember else "")
                 + (f"【之前的對話紀錄】\n{history}\n\n" if history else "")
                 + "【本次問題】\n" + user_text)
     parts = []
@@ -1765,12 +1833,15 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
             f"專案資料夾：{project['path']}（你的工作目錄）。可以讀寫這個資料夾裡的檔案；"
             "刪除檔案、安裝套件、對外發送或付費之前，先問使用者。\n")
         parts.append(
-            "【AgentRoom 協作說明】\n"
-            f"你正在 AgentRoom 裡工作。使用者在同一段對話中可以隨時改叫 Claude、Hermes、Antigravity 或 Codex 接手，這一輪輪到你（{name}）。\n"
+            "【CoMons 協作說明】\n"
+            f"你正在 CoMons 裡工作。使用者在同一段對話中可以隨時改叫 Claude、Hermes、Antigravity 或 Codex 接手，這一輪輪到你（{name}）。\n"
             + folder +
             f"對話紀錄裡 {others} 說的話與做的事是他們的，不是你的；需要時可直接看專案資料夾裡的實際檔案確認。\n"
-            "要給使用者看圖片時，把圖存在專案資料夾裡，用 Markdown 圖片語法 ![說明](圖片完整路徑)，AgentRoom 會直接顯示。\n"
+            "要給使用者看圖片時，把圖存在專案資料夾裡，用 Markdown 圖片語法 ![說明](圖片完整路徑)，CoMons 會直接顯示。\n"
             + WORK_STANDARD)
+    if remember:
+        parts.append(remember)
+    if fresh:
         history = prior
     else:
         history = prior[st["seen"].get(instance_key or agent, 0):]
@@ -1781,7 +1852,7 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
         parts.append(title + "\n" + render_history(history, cfg["context_chars"], cfg["per_message_chars"],
                                                     project["path"]))
     if parts:
-        parts.append(("【AgentRoom 自動交接】\n" if automatic else "【使用者現在對你說】\n") + user_text)
+        parts.append(("【CoMons 自動交接】\n" if automatic else "【使用者現在對你說】\n") + user_text)
         return "\n\n".join(parts)
     return user_text
 
@@ -1789,8 +1860,13 @@ def build_prompt(project: dict, agent: str, msgs: list, st: dict, user_text: str
 # ------------------------------------------------------------------ turns
 
 RUNNING: dict = {}  # run_id -> Turn
-PAUSED: dict = {}  # explicit pauses or blocked handoffs; never restart a writer on service startup
+PAUSED: dict = {}  # explicit pauses, blocked handoffs and work a restart cut off; never restart a writer on service startup
+QUITTING = threading.Event()  # what stops from here on was not the person's decision
 STOP_GRACE_SECONDS = 3
+RESET_MARGIN_SECONDS = 60  # clocks differ, and a quota may come back a moment after the minute it names
+QUIT_SECONDS = 3.5  # the Mac app gives the service four seconds
+RESUME_RETRY_MS = 5 * 60_000
+RESUME_TRIES = 12
 FILES_ONLY_GRACE_SECONDS = 12  # Longer than hermes_gateway.py waits for an edit that is being written.
 
 
@@ -1803,13 +1879,83 @@ def live_state(pid):
     runs = [turn.snapshot() for turn in project_turns(pid)]
     paused = PAUSED.get(pid)
     return {"runs": runs, "running": runs[0] if runs else None, "teams": team_state(pid),
-            "paused": paused.snapshot() if paused and not runs else None}
+            "paused": paused.snapshot() if paused and not runs else None,
+            "next_prompt": None if runs or paused else shown_guess(pid)}
+
+
+TEAM_WAITS: dict = {}  # pid -> (version of meetings.json, its open decision), so polling does not read every team again
+
+
+def team_waiting(pid):
+    """A team's open decision. Its last reply was already announced, so only the reminders are left to say."""
+    try:
+        version = (room(pid) / "meetings.json").stat().st_mtime_ns
+    except OSError:
+        return None
+    known = TEAM_WAITS.get(pid)
+    if known and known[0] == version:
+        return known[1]
+    with LOCK:
+        task = next(iter(team_state(pid)["tasks"][-1:]), None)
+    found = None
+    if task and task["status"] == "decision":
+        members = task["members"]
+        lead = next((k for k in members if members[k]["pm"]), next(iter(members)))
+        asked = next((e["ts"] for e in reversed(task["events"]) if e["kind"] == "decision_needed"), now_ms())
+        found = {"id": f"{task['id']}-{asked}", "agent": lead.partition(":")[0], "name": members[lead]["name"],
+                 "kind": "team", "target": "", "asked": asked, "said": True}
+    TEAM_WAITS[pid] = (version, found)
+    return found
+
+
+def waiting_list(pid):
+    """Everyone in this folder who waits for the person: a card nobody has pressed, or a team's open decision."""
+    found = []
+    for turn in project_turns(pid):
+        card = turn.approvals.waiting() if turn.approvals else None
+        if card:
+            found.append({"id": card["approval_id"], "agent": turn.agent,
+                          "name": turn.identity.get("instance_name") or AGENTS[turn.agent]["name"],
+                          "kind": card["operation_type"], "target": card.get("target", ""),
+                          "asked": card["created_at"], "said": False})
+    team = team_waiting(pid)
+    return found + ([team] if team else [])
+
+
+def stuck_list(pid):
+    """Everyone in this folder who keeps failing at the same thing. They go on by themselves, so nothing is asked."""
+    return [{"id": turn.run_id + "-stuck", "name": turn.identity.get("instance_name") or AGENTS[turn.agent]["name"], "kind": "stuck"}
+            for turn in project_turns(pid) if turn.agent in AGENTS and turn.acc and turn.acc.checked.stuck]
+
+
+def waiting_agent(pid):
+    return next((w["agent"] for w in waiting_list(pid)), None)
 
 
 def activity_state(pid):
     turns = project_turns(pid)
     return {"running": turns[0].agent if turns else None, "started": turns[0].started if turns else None,
-            "running_agents": [t.agent for t in turns]}
+            "running_agents": [t.agent for t in turns],
+            # The Mac app stays awake for these. A question left open must not keep it awake all night.
+            "busy": any(not (t.approvals and t.approvals.waiters) for t in turns)}
+
+
+GUESSES: dict = {}  # pid -> {"guess": the process that is thinking, or None, "after": message id, "text": grey text}
+
+
+def drop_guess(pid, wait=True):
+    """Whatever was guessed for this folder is out of date. Its process may still hold the session for a moment."""
+    with LOCK:
+        entry = GUESSES.pop(pid, None)
+    if entry and entry["guess"]:
+        entry["guess"].cancelled.set()
+        if wait:
+            entry["guess"].gone.wait(next_prompt.LEAVE_SECONDS + 2)
+
+
+def shown_guess(pid):
+    entry = GUESSES.get(pid)
+    return {"after": entry["after"], "text": entry["text"]} if entry and entry["text"] else None
 
 
 def child_env() -> dict:
@@ -1860,6 +2006,7 @@ class Turn:
         self.live_text = ""
         self.live_thought_end = 0  # live_text[:live_thought_end] is what it said on the way
         self.acc = None  # the accumulator of the attempt that is streaming now
+        self.notes = []  # what the person wants remembered here, as this run was told
         self.tools = []
         self.user_msg = None
         self.run_id = uuid.uuid4().hex[:16]
@@ -1870,7 +2017,11 @@ class Turn:
         self.replacement = None
         self.correction = None
         self.pause_requested = False
+        self.confirmed_stopped = False  # the other computer said that nothing of this run is left
         self.live_message = None
+        self.unread = []  # added messages Codex accepted, until it says that the model has them
+        self.inputs_read = None  # what it has read so far. Stays None with a version that does not say.
+        self.guess = None
         self.step = 0
         self.team_item = None
         self.team_files = None
@@ -1887,6 +2038,8 @@ class Turn:
             self.ssh_capability = ssh_capability(agent, project, self.remote)
         if agent == "hermes" and not instance and not self.remote and not self.host:
             self.identity = {"instance_name": "Hermes"}
+        if self.remote and not self.host:
+            self.identity["remote_target"] = self.remote.get("remote", "")  # it works on another computer than the folder
         self.profile = hermes_profile(project, self.cfg) if agent == "hermes" and not instance else ""
         self.gateway = None
         if agent == "hermes" and not self.remote and not self.host:
@@ -1964,26 +2117,44 @@ class Turn:
                                      hermes_gateway=bool(self.gateway), handoff=bool(self.phase),
                                      writer="worktree" if self.worktree else "direct" if self.direct_write else None)
 
+    def capture_policy(self, policy):
+        mode = policy.get("ssh", {}).get("mode", "manual") if self.controlled else policy["mode"]
+        if mode != "manual" and not self.parallel:
+            self.auto_revision = policy["revision"]
+
     def active_policy(self):
         # Called under LOCK, immediately before settling each request.
         # Re-read the persisted revision so turning auto off then back on cannot
         # re-enable an old run, even when it hands off to a different agent.
-        if not self.auto_revision or self.host or self.remote or self.parallel or self.stopped or self.custom:
+        if not self.auto_revision or self.parallel or self.stopped or self.custom:
             return None
         try:
+            if self.controlled and not self.ssh_current():
+                return None
+            if self.team_item:
+                ask = next(iter(team_state(self.pid)["tasks"][-1:]), {}).get("ask", {})
+                return ask if ask.get("mode") != "manual" and ask.get("revision") == self.auto_revision else None
             current = find_project(self.pid)
+            if not current or current.get("path") != self.project["path"] or is_host(current) != self.host:
+                return None
+            policy = project_policy(current)
+            if policy["revision"] != self.auto_revision:
+                return None
+            if self.controlled:
+                if not policy.get("ssh"):
+                    return None
+                policy["mode"] = policy["ssh"]["mode"]
+            elif not policy_local(current):
+                return None
+            if policy["mode"] != "manual":
+                return policy
         except ConfigError:
             return None
-        if current and current.get("path") == self.project["path"] and policy_local(current):
-            policy = project_policy(current)
-            if policy["mode"] != "manual" and policy["revision"] == self.auto_revision:
-                return policy
-        return None
 
     def new_inbox(self, capability):
         inbox = RunApprovals(self.pid, self.run_id, self.agent, self.key, self.cwd,
                              capability["decisions"], self.approval_event, LOCK,
-                             policy=self.active_policy if capability["interactive"] and not self.remote else None)
+                             policy=self.active_policy if capability["interactive"] else None)
         inbox.context["request_id"] = self.user_msg["id"]
         if self.controlled:
             info = capability["capability"]
@@ -2004,7 +2175,59 @@ class Turn:
         self.approvals = inbox
         if self.task and self.agent == "codex" and not self.controlled and not self.parallel:
             inbox.take_steer = self.take_steer
+            inbox.input_read = self.input_read
+        if self.guesses_next():
+            inbox.linger = self.keep_for_guess
         return inbox
+
+    def guesses_next(self):
+        """Only a plain chat with one companion on this computer. A plan already says what comes next."""
+        return bool(self.agent in ("claude", "codex") and self.task and not (
+            self.controlled or self.parallel or self.steps or self.phase or self.assisting or self.team_item)
+            and self.cfg.get("suggest_next") is not False)
+
+    def keep_for_guess(self, proc, rest, thread=None, turn=None):
+        """The reply is complete, and this turn ends as if its process had. See next_prompt.py."""
+        if self.agent == "codex":
+            self.guess = next_prompt.Guess(proc, next_prompt.codex_guess, rest=rest,
+                                           ask=next_prompt.codex_frame(thread, turn))
+        else:
+            self.guess = next_prompt.Guess(proc, next_prompt.claude_guess, rest=rest)
+        threading.Thread(target=self.offer_guess, daemon=True).start()
+
+    def offer_guess(self):
+        """Runs beside everything else. A guess shows only while the reply it follows is still the last word."""
+        text = self.guess.collect()
+        self.finished.wait()
+        with LOCK:
+            entry = GUESSES.get(self.pid)
+            if not entry or entry["guess"] is not self.guess:
+                return
+            last = next(iter(messages(self.pid)[-1:]), {})
+            if not text or self.guess.cancelled.is_set() or last.get("id") != entry["after"] or project_turns(self.pid) or self.pid in PAUSED:
+                GUESSES.pop(self.pid)
+                return
+            entry.update(guess=None, text=text)
+            publish(self.pid, {"type": "next_prompt", "next_prompt": shown_guess(self.pid)})
+
+    def input_read(self, item_id, client_id, text):
+        """Codex reports every message once the model gets it: first the request, then each added one."""
+        with LOCK:
+            self.inputs_read = self.inputs_read or {}
+            if item_id in self.inputs_read:
+                return  # started and completed are the same message
+            self.inputs_read[item_id] = (client_id, text)
+            waiting = len(self.unread)
+            self.unread = [update for update in self.unread if not self.has_read(update)]
+            if len(self.unread) == waiting and waiting and len(self.inputs_read) > 1 and not client_id:
+                self.unread.pop(0)  # A version that words it differently. They are read in the order they were sent.
+
+    def has_read(self, update):
+        for item_id, (client_id, text) in (self.inputs_read or {}).items():
+            if client_id == update.message["id"] or (not client_id and text == update.prompt):
+                self.inputs_read[item_id] = (None, None)  # one report covers one message
+                return True
+        return False
 
     def take_steer(self):
         with LOCK:
@@ -2022,6 +2245,8 @@ class Turn:
                         self.task.plan.remember(update.message)
                         self.files = self.files + update.message.get("files", [])
                         update.accepted = True
+                        if not self.has_read(update):
+                            self.unread.append(update)
                     elif unsupported and not self.stopped:
                         # The peer explicitly rejected the method. Never replay
                         # an unacknowledged instruction on a transport error.
@@ -2090,6 +2315,7 @@ class Turn:
                 "approval": self.approval(), "auto_revision": self.auto_revision,
                 "readonly": self.parallel and not (self.worktree or self.direct_write),
                 "step": self.step_info(), "run_id": self.run_id, "team": bool(self.team_item), "analysis": self.parallel and not self.steps and not self.team_item and not self.task, "worktree": self.worktree, "direct_writer": self.direct_write, "hops": self.hops, "limit": self.limit, "request_id": self.user_msg["id"], "agent": self.agent, "profile": self.profile, "phase": self.phase, "text": self.live_text, "thought_end": self.live_thought_end, "tools": list(self.tools),
+                "stuck": self.acc.checked.stuck if self.acc else 0,
                 "started": self.started, "user_id": self.user_msg["id"] if self.user_msg else None}
 
     @property
@@ -2142,10 +2368,17 @@ class Turn:
         publish(self.pid, {"type": kind, "run_id": self.run_id, "approval": record, "thought_end": self.live_thought_end})
 
     def new_acc(self):
+        if self.acc and self.acc.checked.stuck:
+            self.emit_stuck(0)  # a new attempt starts with a clean slate
         self.acc = Acc(self.emit_text, self.emit_tool, self.mark_thought)
         if self.worktree and not self.host:
             self.acc.test_snapshot = lambda: wt.test_tree(self.cwd)
+        self.acc.checked.on_stuck = self.emit_stuck
         return self.acc
+
+    def emit_stuck(self, times):
+        with LOCK:
+            publish(self.pid, {"type": "stuck", "run_id": self.run_id, "times": times})
 
     def mark_thought(self):
         """Everything it said so far was on the way. Its next words start a new message."""
@@ -2166,7 +2399,7 @@ class Turn:
         if self.remote and not self.host and t.get("detail"):
             t = {**t, "detail": to_local(t["detail"], self.cfg)}
         with LOCK:
-            if self.live_text.strip() and t["name"] != "同步":  # a sync notice is AgentRoom's own, not a step of the agent
+            if self.live_text.strip() and t["name"] != "同步":  # a sync notice is CoMons's own, not a step of the agent
                 self.live_thought_end = len(self.live_text)  # what it said before this step was on the way
             self.tools.append(t)
             publish(self.pid, {"type": "tool", "run_id": self.run_id, "tool": t, "thought_end": self.live_thought_end})
@@ -2207,7 +2440,7 @@ class Turn:
 
     def stop(self, *, replacing=False):
         with LOCK:
-            if not replacing:
+            if not replacing and not QUITTING.is_set():  # Closing the app is not a decision to drop the task.
                 self.replacement = None
                 if self.task and not self.assisting:
                     self.task.cancel()
@@ -2275,6 +2508,7 @@ class Turn:
             argv = [self.custom["command"], *self.custom["args"]]
             return self.run_process(argv, user_text, user_text, None, env)
 
+        self.notes = folder_notes.load(room(self.pid))
         msgs = [] if self.team_item else self.shared_history if self.parallel else messages(self.pid)
         st = state(self.pid)
         session = None if fresh else st["sessions"].get(self.key)
@@ -2317,9 +2551,9 @@ class Turn:
             handles = ["@" + AGENTS[a]["name"] for a in ORDER if a != self.agent and cfg["agents"][a].get("enabled", True)]
             handles += ["@" + name for name, (key, _, _) in self.calls.items() if key != self.nickname_key]
             if handles:
-                user_text += ("\n\n【AgentRoom 點名】這個專案可以呼叫：" + "、".join(handles) +
+                user_text += ("\n\n【CoMons 點名】這個專案可以呼叫：" + "、".join(handles) +
                               "。若本次使用者請你協作，可以在最終答覆第一行單獨寫 @對象，下一行寫明要交辦的工作。"
-                              "AgentRoom 會交給對方，再將結果交回你。普通提及、引文和工具輸出不會派工。")
+                              "CoMons 會交給對方，再將結果交回你。普通提及、引文和工具輸出不會派工。")
         if self.host or self.remote:
             acc = self.new_acc()
             if self.agent in HOST_LOGIN:
@@ -2337,7 +2571,7 @@ class Turn:
                 note = (f"這個專案資料夾在使用者的 {LN()} 上（{self.project['path']}），不在你這台機器上，"
                         "你這一輪看不到也改不了裡面的檔案；請根據對話內容協助，需要檔案內容時請使用者或其他 agent 提供。\n")
             prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None,
-                                  folder_note=note, automatic=bool(self.phase), analysis=self.parallel,
+                                  folder_note=note, automatic=bool(self.phase), analysis=self.parallel, notes=self.notes,
                                   worktree=self.worktree, direct=self.direct_write, english_replies=self.english_replies)
             if not self.host:
                 prompt = to_remote(prompt, cfg)
@@ -2375,7 +2609,7 @@ class Turn:
             return self.run_process(argv, prompt, None, session, env, driver_request=req)
         else:
             prompt = build_prompt(self.project, self.agent, msgs, st, user_text, cfg, fresh=session is None,
-                                  automatic=bool(self.phase), instance_key=self.key,
+                                  automatic=bool(self.phase), instance_key=self.key, notes=self.notes,
                                   instance_name=self.identity.get("instance_name", ""), analysis=self.parallel,
                                   worktree=self.worktree, direct=self.direct_write, english_replies=self.english_replies)
             ac = dict(cfg["agents"].get(self.agent, {}), analysis=self.parallel, worktree=self.worktree or self.direct_write)
@@ -2437,6 +2671,7 @@ class Turn:
                 return acc, session, stderr_tail
         log(f"turn {self.pid} {self.agent} resume={bool(session)} prompt_chars={len(prompt)}"
             + (f" profile={self.profile}" if self.profile else ""))
+        drop_guess(self.pid)  # Two processes must not share a saved session.
         try:
             with LOCK:
                 if self.stopped:
@@ -2512,6 +2747,9 @@ class Turn:
                 options.update(session=session, model=ac.get("model"), effort=ac.get("effort"))
             driver(proc, prompt, self.approvals, acc, ADAPTERS[self.agent][1],
                    cfg["first_output_seconds"], lambda: self.stopped, stderr_tail, raw_log, **options)
+            if self.guess:
+                # Its reply is final. What the process does from here on belongs to the guess, not to this turn.
+                self.proc = proc = SimpleNamespace(pid=proc.pid, returncode=0, poll=lambda: 0, wait=lambda timeout=None: 0)
         elif self.custom:
             custom_agents.read_output(proc, self.custom["output"], acc, got_output, raw_log,
                                       stderr_tail, lambda: self.stop_deadline)
@@ -2655,6 +2893,9 @@ class Turn:
         msg.update(fold_thought(msg["text"], thought, said, whole))
         if self.worktree and acc.test_runs:
             msg["test_runs"] = acc.test_runs
+        elif not (self.worktree or self.custom or self.stopped):
+            if checked := acc.checked.verdict(self.project["path"] if not self.host and not self.remote else None):
+                msg["checked"] = checked
         chosen = self.configured.get("model", "") if self.agent == "hermes" else cfg["agents"].get(self.agent, {}).get("model") or ""
         if self.agent == "gemini" and self.parallel and self.proc and not acc.model and not self.host:
             acc.model = gemini_model_from_log(self.started / 1000)
@@ -2667,6 +2908,8 @@ class Turn:
             msg["error"] = str(acc.error)[:2000]
             if help_ := acc.help or ssh_approvals.HELP.get(acc.error):
                 msg["help"] = help_
+            elif acc.activity and not (self.custom or self.parallel or self.steps or self.team_item):
+                msg["help"] = "continue"
         if self.phase and not msg["text"] and not msg.get("error"):
             msg["error"] = f"{self.custom['name'] if self.custom else AGENTS[self.agent]['name']} 沒有回傳結果，自動交接已停止。"
         return msg, acc
@@ -2693,6 +2936,29 @@ class Turn:
             return None
         following.user_msg = self.user_msg
         return following
+
+    def late_messages(self):
+        """What the person added that this run accepted and never read."""
+        if not self.task or self.inputs_read is None:
+            return []
+        late, self.unread = self.unread, []
+        ids = {update.message["id"] for update in late}
+        for note in self.task.plan.notes:
+            if note["id"] in ids:
+                note["pending"] = True  # If the task goes on later, it is still to be said.
+        return late
+
+    def back_at(self, acc):
+        """When its provider lets it go on, in ms, or None to wait for the person."""
+        if self.live_message and self.live_message["action"] == "auto_resume":
+            return None  # One automatic attempt per step, even if the CLI reported partial progress.
+        at = quota.resets_at(self.agent, acc, time.time())
+        return int((at + RESET_MARGIN_SECONDS) * 1000) if at else None
+
+    def broke_off(self, msg):
+        """An assigned step failed by itself. Its plan waits, so one lost connection can't throw the rest away."""
+        return bool(self.task and self.steps and msg.get("error")
+                    and not (self.stopped or self.assisting or self.custom))
 
     def followup(self, msg, acc):
         if self.team_item:
@@ -2785,6 +3051,7 @@ class Turn:
                 self.correction = None
             if self.assisting:
                 msg["assisting"] = True
+            late = self.late_messages()
             if self.task and not self.stopped and not self.assisting:
                 confirmed = quota.exhausted(self.agent, acc)
                 if confirmed or quota.suspected(self.agent, acc):
@@ -2799,6 +3066,17 @@ class Turn:
                     and not msg.get("quota") and not msg.get("rate_limited")
                     and (self.live_message.get("text") or self.live_message.get("files"))):
                 msg["unsent"] = self.live_message
+            if self.stopped and QUITTING.is_set() and not (self.task and self.task.ended):
+                msg["closed"] = True  # The app closed on it. The person did not stop it.
+            if self.task and not self.assisting and QUITTING.is_set():
+                self.task.changed = True  # What is left waits for the person. Nothing new starts now.
+            if msg.get("quota"):
+                msg["resets_at"] = self.back_at(acc)
+            if late and acc.completed and not self.stopped and not msg.get("error"):
+                # It finished without seeing what the person added. Hand that over now, on top of this reply.
+                self.replacement, self.task.changed = late[-1].order, True
+            elif late and self.task.ended and not self.pause_requested:
+                msg["unread"] = len(late)  # The person pressed stop. It goes along with whatever they say next.
             if self.phase:
                 msg["phase"] = self.phase
             msg.update(self.identity)
@@ -2824,13 +3102,16 @@ class Turn:
                     following.hops, following.limit = self.hops + 1, self.limit
                     following.allow_handoff = self.allow_handoff
                     following.english_replies = self.english_replies
-                    following.auto_revision = None if self.controlled or following.controlled else self.auto_revision
+                    if self.controlled == following.controlled:
+                        following.auto_revision = self.auto_revision
                     following.handoff_from = self.identity.get("instance_name") or AGENTS[self.agent]["name"]
             if self.steps:
                 msg["step"] = self.step_info()
                 if self.task and (msg.get("handoff_blocked") or (assigned and not following)):
                     self.task.changed = True
                     msg["handoff_blocked"] = True
+                elif self.broke_off(msg):
+                    self.task.changed = msg["interrupted"] = True
             if following or self.phase or msg.get("limit_reached"):
                 msg.update(hops=self.hops, limit=self.limit)
             if self.approvals:
@@ -2839,7 +3120,8 @@ class Turn:
             msg["run_id"] = self.run_id
             if self.parallel or self.steps or msg.get("phase") or msg.get("limit_reached"):
                 msg["request_id"] = self.user_msg["id"]
-            if self.replacement or msg.get("quota") or msg.get("rate_limited"):
+            if ((self.replacement and not (late and acc.completed)) or msg.get("quota") or msg.get("rate_limited")
+                    or (msg.get("closed") and self.task)):
                 msg["interrupted"] = True
             append_message(self.pid, msg)
             if following and following.parallel:
@@ -2862,6 +3144,10 @@ class Turn:
                 st.setdefault("session_models", {})[self.key] = self.session_route
             if st["sessions"].get(self.key) and worked:
                 st["seen"][self.key] = len(messages(self.pid))
+                st.setdefault("notes", {})[self.key] = folder_notes.mark(self.notes)
+                st.setdefault("unread", {}).pop(self.key, None)  # This run was given them.
+            if msg.get("unread"):
+                st.setdefault("unread", {})[self.key] = [update.message["id"] for update in late]
             save_state(self.pid, st)
             touch_project(self.pid)
             RUNNING.pop(self.run_id, None)
@@ -2874,6 +3160,11 @@ class Turn:
                 RUNNING[following.run_id] = following
             elif not self.assisting and not self.replacement:
                 record_activity(self.pid, msg)
+            save_unfinished(self.pid)
+            if self.guess:
+                GUESSES[self.pid] = {"guess": self.guess, "after": msg["id"], "text": ""}
+                if following or self.stopped or QUITTING.is_set():
+                    self.guess.cancelled.set()  # Nobody will see it. The next run still waits until it has left.
             publish(self.pid, {"type": "turn_end", "run_id": self.run_id, "message": msg, "next": following.snapshot() if following else None})
             if self.task and self.task.changed:
                 task_sync(self.pid)
@@ -2885,7 +3176,7 @@ CLI_TESTS = {}  # test ID -> private output buffer, outside rooms and activity
 
 
 def test_dir_prefix():
-    return str(Path(tempfile.gettempdir()).resolve() / "AgentRoom-test-")
+    return str(Path(tempfile.gettempdir()).resolve() / "CoMons-test-")
 
 
 class CliTest(Turn):
@@ -3114,7 +3405,7 @@ def live_order(project, current, body, action, *, readonly=None):
             or scope not in ("all", "step")):
         raise ValueError("訊息或附件格式錯誤。")
     files = att.valid(project["path"], raw, local=not is_host(project))
-    control = action in ("reassign", "fallback", "auto_takeover")
+    control = action in ("reassign", "fallback", "auto_takeover", "auto_resume")
     if (len(files) != len(raw) or (control and (text.strip() or files))
             or (not text.strip() and not files and not control and action not in ("takeover", "resume"))):
         raise ValueError("請再確認訊息和附件。")
@@ -3164,8 +3455,7 @@ def resolve_order(pid, order, previous=None):
         turn.steps = []
         turn.text = step["text"]
     turn.english_replies = order["english"]
-    if not turn.remote and policy["mode"] != "manual" and not turn.parallel:
-        turn.auto_revision = policy["revision"]
+    turn.capture_policy(policy)
     order["message"].update(turn.identity, agent=turn.agent, recipient=turn.nickname_key or turn.agent)
     turn.live_message = order["message"]
     if turn.profile:
@@ -3188,6 +3478,10 @@ def check_live_step(project, steps, index):
     return turn
 
 
+QUOTA_WAITS = "額度已用完，請換人接手或等額度恢復後重試。"
+CLOSED = "剛才中途關掉了，這一步還沒做完。"
+
+
 class LiveTask:
     """One ordered request, with at most one writer. All transitions hold LOCK."""
     def __init__(self, first):
@@ -3199,6 +3493,23 @@ class LiveTask:
         self.helpers = {}
         self.plan = live_plan.Plan(first)
         self.reports = {}
+        self.resume_policy = None
+        self.tries = 0  # automatic resumes in a row that could not even start
+
+    @classmethod
+    def restored(cls, project, saved):
+        """The task as it was written down, resting. Only the person or a known quota reset starts it again."""
+        task = cls.__new__(cls)
+        task.plan = live_plan.Plan.restored(saved["plan"])
+        task.pid, task.request, task.queue = project["id"], task.plan.request, saved["queue"]
+        task.changed, task.ended, task.helpers, task.tries = True, False, {}, 0
+        task.reports = saved["reports"]
+        task.resume_policy = saved.get("resume_policy")
+        return task, live_plan.InterruptedStep(project, task, saved["run"])
+
+    def written(self, current):
+        return {"run": live_plan.written(current), "plan": self.plan.written(), "queue": self.queue,
+                "reports": self.reports, "resume_policy": self.resume_policy}
 
     def snapshot(self):
         queue = self.queue
@@ -3294,25 +3605,31 @@ class LiveTask:
         if from_queue:
             self.queue = None
 
-    def pause(self, current, kind, reason):
+    def pause(self, current, kind, reason, resume_at=None):
         self.ended = False
-        self.plan.block(kind, reason)
+        self.plan.block(kind, reason, resume_at)
         current.replacement = None
         for key in list(self.helpers):
             self.leave(key)
         PAUSED[self.pid] = current
 
     def on_quota(self, current, msg):
-        plan = self.plan
+        plan, back = self.plan, msg.get("resets_at")
         if msg["quota"] != "exhausted":
             return self.pause(current, "quota", "無法確認是否額度用完，請決定要重試或換人。")
+        if back:
+            policy = project_policy(current.project)
+            self.resume_policy = policy["revision"]
+            mode = policy.get("ssh", {}).get("mode") if current.controlled else policy["mode"]
+            if mode != "manual" and current.auto_revision != self.resume_policy and not current.parallel:
+                back = None  # A handoff that lost its grant must not regain it on an automatic resume.
         plan.exhausted.add(current.nickname_key or current.agent)
         backup = plan.fallback
         if not backup:
-            return self.pause(current, "quota", "額度已用完，請換人接手或等額度恢復後重試。")
+            return self.pause(current, "quota", "額度用完了。" if back else QUOTA_WAITS, back)
         if backup["step"]["expected_recipient"] in plan.exhausted:
             plan.fallback = None
-            return self.pause(current, "quota", "備援夥伴也沒有可用額度，請選擇其他夥伴。")
+            return self.pause(current, "quota", "備援夥伴的額度也用完了。" if back else "備援夥伴也沒有可用額度，請選擇其他夥伴。", back)
         # Never infer a safe shutdown from a disconnected remote transport.
         if current.controlled or current.remote or not current.proc or current.proc.returncode is None:
             return self.pause(current, "quota", "無法確認原工作已停止，請先確認再接續。")
@@ -3347,6 +3664,8 @@ class LiveTask:
     def assist(self, key, progress, prepared=None):
         # Coalesce updates while the reviewer is busy. Reviews use the same
         # isolated read-only route as group analysis, never the writer session.
+        if QUITTING.is_set():
+            return
         item = self.helpers[key]
         if item.get("run"):
             item["pending"] = progress
@@ -3374,7 +3693,7 @@ class LiveTask:
             self.assist(key, progress)
 
     def restart(self, current, order, partial):
-        if current.controlled and current.proc and current.proc.returncode != 0:
+        if current.controlled and current.proc and current.proc.returncode != 0 and not current.confirmed_stopped:
             raise ValueError("無法確認遠端工作已停止，請檢查後再接續。")
         turn = resolve_order(self.pid, order, current)
         if not turn.parallel and turn.approval()["mode"] in ("legacy_hermes", "legacy_handoff"):
@@ -3384,18 +3703,20 @@ class LiveTask:
         self.ended = False
         self.leave(turn.nickname_key or turn.agent)
         message = order["message"]
-        if message["action"] in ("reassign", "auto_takeover", "takeover", "resume"):
+        if message["action"] in ("reassign", "auto_takeover", "takeover", "resume", "auto_resume"):
             if self.queue and (current.nickname_key or current.agent) in (
                     self.queue["step"]["expected_recipient"], self.queue.get("suggested")):
                 self.queue["suggested"] = turn.nickname_key or turn.agent
             self.plan.apply(turn, turn.steps or [live_plan.single_step(turn)], message)
             self.plan.exhausted.discard(turn.nickname_key or turn.agent)
-        self.plan.remember(message, position=order.get("note_position"))
+        known = any(note["id"] == message["id"] for note in self.plan.notes)
+        if not known:
+            self.plan.remember(message, position=order.get("note_position"))
         original = turn.text if turn.steps else self.request["text"]
-        turn.text = ("接續剛才中斷的任務。先確認現有檔案與已完成的操作，避免重做。"
-                     "\n【原本工作】\n" + original + "\n【中斷前的回覆】\n" + partial[-6000:])
+        turn.text = (CARRY_ON + "\n【原本工作】\n" + original + "\n【中斷前的回覆】\n" + partial[-6000:])
         self.plan.prepare(turn)
-        append_message(self.pid, message)
+        if not known:
+            append_message(self.pid, message)
         return turn
 
     def resume(self, current, order):
@@ -3406,6 +3727,7 @@ class LiveTask:
             following.shared_history = messages(self.pid)
         PAUSED.pop(self.pid)
         RUNNING[following.run_id] = following
+        self.tries = 0
         threading.Thread(target=run_chain, args=(following,), daemon=True).start()
 
     def send_queue(self, current, body):
@@ -3429,6 +3751,20 @@ class LiveTask:
         self.queue = None
         self.start_paused(following)
 
+    def close(self, current, msg, following):
+        """The app is closing. Whatever is not done yet is there again next time."""
+        if following:
+            waiting = live_plan.WaitingStep(current, msg["text"])
+            self.plan.move(waiting.step)
+            return self.pause(waiting, "closed", "後面的分工還沒開始。")
+        order = current.replacement
+        known = {note["id"] for note in self.plan.notes}
+        if order and order["message"]["id"] not in known and (order["message"]["text"] or order["message"]["files"]):
+            message = dict(order["message"], action="stash")
+            append_message(self.pid, message)
+            self.plan.remember(message, pending=True, position=order.get("note_position"))
+        self.pause(current, "closed", CLOSED)
+
     def advance(self, current, msg, following, completed):
         # The old CLI has exited and its approval inbox has closed by now.
         if current.assisting:
@@ -3442,6 +3778,9 @@ class LiveTask:
                     self.reports[key] = msg["text"][-3000:]
                     if "pending" in item:
                         self.assist(key, item.pop("pending"))
+        elif (QUITTING.is_set() and not self.ended and not current.pause_requested
+              and (current.stopped or current.replacement or following)):
+            following = self.close(current, msg, following)
         elif msg.get("quota"):
             following = self.on_quota(current, msg)
         elif msg.get("rate_limited"):
@@ -3457,16 +3796,19 @@ class LiveTask:
                 following = self.restart(current, current.replacement, msg["text"])
                 self.update_helpers(current.replacement["step"]["text"] or following.text)
             except (ValueError, OSError) as exc:
-                if current.replacement["message"]["text"] or current.replacement["message"]["files"]:
+                if ((current.replacement["message"]["text"] or current.replacement["message"]["files"])
+                        and current.replacement["message"]["id"] not in {note["id"] for note in self.plan.notes}):
                     self.discard(current.replacement, str(exc))
                 self.pause(current, "handoff", str(exc))
         elif current.pause_requested:
             self.pause(current, "paused", "")
         elif (msg.get("error") or current.stopped or not completed or not current.proc
               or current.proc.returncode or not msg["text"].strip()):
-            if not current.stopped and (self.plan.fallback or
+            if current.broke_off(msg):
+                self.pause(current, "failed", "這一步沒做完，後面的分工還在。")
+            elif not current.stopped and (self.plan.fallback or
                     (current.live_message and current.live_message["action"] in (
-                        "auto_takeover", "reassign", "resume", "takeover"))):
+                        "auto_takeover", "auto_resume", "reassign", "resume", "takeover"))):
                 self.pause(current, "handoff", msg.get("error") or "接手未完成，請確認後再接續。")
             else:
                 self.cancel()
@@ -3477,7 +3819,7 @@ class LiveTask:
                 if (following.nickname_key or following.agent) in self.plan.exhausted:
                     following.task = self
                     self.plan.move(following.step)
-                    return self.pause(following, "quota", "額度已用完，請換人接手或等額度恢復後重試。")
+                    return self.pause(following, "quota", QUOTA_WAITS)
                 self.plan.prepare(following)
             self.update_helpers(msg["text"])
         if following:
@@ -3489,14 +3831,15 @@ class LiveTask:
                 following.shared_history = messages(self.pid)
         elif self.ended and not project_turns(self.pid) and self.queue:
             order, self.queue = self.queue, None
-            if order["step"]["expected_recipient"] in self.plan.exhausted:
+            if order["step"]["expected_recipient"] in self.plan.exhausted or QUITTING.is_set():
                 # A backup only covers the finished request. Do not launch or
                 # publish the queued request until its destination is confirmed.
                 pending = live_plan.WaitingStep(current, queued=order)
                 pending.task = waiting = LiveTask(pending)
                 waiting.queue = order
                 waiting.plan.exhausted.update(self.plan.exhausted)
-                waiting.pause(pending, "queue", "排隊訊息的原夥伴已用完額度。請確認要交給誰。")
+                waiting.pause(pending, "queue", "這則訊息還沒送出。請確認要交給誰。" if QUITTING.is_set()
+                              else "排隊訊息的原夥伴已用完額度。請確認要交給誰。")
                 return None
             try:
                 following = resolve_order(self.pid, order)
@@ -3511,12 +3854,149 @@ class LiveTask:
         return following
 
 
+def end_remote_run(project, run_id, parallel):
+    """Two writers must never share a folder. End what a lost connection may have left, outside LOCK."""
+    try:
+        gate_call(("stop-analysis " if parallel else "stop ") + run_id, project=project)
+    except GateError:
+        raise ValueError("還連不上另一台電腦。請確認它開著並連上網路，再試一次。") from None
+
+
+def end_lost_run(project, lost):
+    if lost.controlled and lost.proc and lost.proc.returncode and not lost.confirmed_stopped:
+        end_remote_run(project, lost.run_id, lost.parallel)
+        lost.confirmed_stopped = True
+
+
+def unfinished_path(pid):
+    return room(pid) / "unfinished.json"
+
+
+UNFINISHED_LOCK = None
+
+
+def own_unfinished():
+    """Two services can share one data folder. Only the first may write these files, restore them and go on from them."""
+    global UNFINISHED_LOCK
+    lock = (DATA / "unfinished.lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return False
+    UNFINISHED_LOCK = lock  # held until this process ends, however it ends
+    return True
+
+
+def save_unfinished(pid):
+    """Write down the task that is running or resting here, so that closing the app, or a crash, can't lose it."""
+    if not UNFINISHED_LOCK:
+        return
+    with LOCK:
+        current = PAUSED.get(pid) or next((t for t in project_turns(pid) if t.task and not t.assisting), None)
+        path = unfinished_path(pid)
+        try:
+            if current and not (current.task.ended and pid not in PAUSED):
+                write_json(path, {**current.task.written(current), "running": pid not in PAUSED})
+            else:
+                path.unlink(missing_ok=True)
+        except OSError as exc:
+            log(f"could not save the unfinished task in {pid}: {type(exc).__name__}")
+
+
+def restore_unfinished():
+    """Offer again what was cut off or resting. Nothing starts here: the files may have changed meanwhile."""
+    for project in projects():
+        pid, path = project["id"], unfinished_path(project["id"])
+        try:
+            saved = json.loads(path.read_text("utf-8"))
+            task, current = LiveTask.restored(project, saved)
+            plan = task.plan
+            shown = current.snapshot()  # Everything the page needs is there.
+            if saved["running"]:
+                plan.block("closed", CLOSED)
+                current.proc.returncode = -1  # Nobody saw it end.
+                if not any(m.get("run_id") == current.run_id for m in messages(pid)):
+                    append_message(pid, {**current.identity, "id": "m_" + current.run_id, "ts": now_ms(), "role": "agent",
+                                         "agent": current.agent, "text": "", "run_id": current.run_id, "closed": True,
+                                         "request_id": current.user_msg["id"], "interrupted": True,
+                                         **({"step": shown["step"]} if len(plan.steps) > 1 else {})})
+            elif plan.resume_at and plan.resume_at <= now_ms():
+                plan.block("quota", "額度應該恢復了，可以接著做。")
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+            log(f"could not restore the unfinished task in {pid}: {type(exc).__name__}")
+            continue
+        PAUSED[pid] = current
+
+
+def resume_after_quota(pid, run_id):
+    """The time its provider gave has come. Go on with the same step, the same companion and the same rights."""
+    with LOCK:
+        project, current = find_project(pid), PAUSED.get(pid)
+        if not project or not current or current.run_id != run_id or project_turns(pid) or team_busy(pid):
+            return
+    try:
+        end_lost_run(project, current)
+        with LOCK:
+            task = current.task
+            plan = task.plan
+            if (PAUSED.get(pid) is not current or project_turns(pid) or team_busy(pid)
+                    or not plan.resume_at or plan.resume_at > now_ms()):
+                return  # The person was quicker.
+            if task.resume_policy != project_policy(project)["revision"]:
+                plan.block("quota", POLICY_CHANGED)
+                save_unfinished(pid)
+                task_sync(pid)
+                return
+            step = plan.steps[plan.index]
+            order = live_order(project, current, dict(
+                {k: step[k] for k in ("agent", "instance", "mention", "expected_recipient", "expected_approval",
+                                      "expected_remote_revision")},
+                expected_policy_revision=task.resume_policy), "auto_resume")
+            task.resume(current, order)
+            task.changed = True
+            save_unfinished(pid)
+            task_sync(pid)
+    except (ValueError, OSError) as exc:
+        # A Mac that just woke up may not be online yet. Try for an hour, then ask the person.
+        with LOCK:
+            if PAUSED.get(pid) is not current:
+                return
+            task = current.task
+            task.tries += 1
+            again = task.tries < RESUME_TRIES
+            task.plan.block("quota", "剛才還接不上。" if again else str(exc), now_ms() + RESUME_RETRY_MS if again else None)
+            if not again:
+                record_activity(pid, {"agent": current.agent, "error": str(exc)})
+            save_unfinished(pid)
+            task_sync(pid)
+
+
+def resume_loop():
+    # Look at the clock instead of setting a timer: timers stand still while the Mac sleeps.
+    while not QUITTING.wait(5):
+        with LOCK:
+            due = [(pid, current.run_id) for pid, current in PAUSED.items()
+                   if current.task.plan.resume_at and current.task.plan.resume_at <= now_ms()]
+        for pid, run_id in due:
+            try:
+                resume_after_quota(pid, run_id)
+            except Exception as exc:
+                log("could not resume after a quota reset", exc)
+
+
 def update_task(project, body):
     pid, action = project["id"], body.get("action")
     stale = "工作已切換，請確認目前的夥伴再送出。"
     if not isinstance(body.get("run_id"), str):
         raise ValueError(stale)
     correction = None
+    with LOCK:
+        lost = PAUSED.get(pid)
+    if action in ("resume", "reassign", "fallback") and lost and lost.run_id == body["run_id"]:
+        end_lost_run(project, lost)
     with LOCK:
         resting = pid in PAUSED
         current = PAUSED.get(pid) if resting else RUNNING.get(body["run_id"])
@@ -3532,9 +4012,9 @@ def update_task(project, body):
         if action in edits and body.get("expected_policy_revision") != project_policy(project)["revision"]:
             raise ValueError(POLICY_CHANGED)
         if resting:
-            if project_turns(pid) or action not in (*edits, "resume", "dismiss", "cancel_queue"):
+            if project_turns(pid) or action not in (*edits, "resume", "dismiss", "cancel_queue", "wait"):
                 raise ValueError(stale)
-        elif (action in ("resume", "dismiss") or (task.ended and not current.pause_requested) or
+        elif (action in ("resume", "dismiss", "wait") or (task.ended and not current.pause_requested) or
               (current.stopped and not (action == "stash" and (current.replacement or current.pause_requested)))):
             raise ValueError(stale)
         if current.correction and action in edits:
@@ -3548,6 +4028,10 @@ def update_task(project, body):
         elif action == "dismiss":
             task.cancel()
             PAUSED.pop(pid)
+        elif action == "wait":
+            if not plan.resume_at:
+                raise ValueError(stale)
+            plan.block("quota", QUOTA_WAITS)
         elif action == "pause":
             current.pause_requested = True
             current.stop()
@@ -3632,6 +4116,7 @@ def update_task(project, body):
                     current.replacement = order
                     current.stop(replacing=True)
         task.changed = True
+        save_unfinished(pid)
         task_sync(pid)
     if not correction:
         return {"ok": True}
@@ -3724,7 +4209,8 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         if not project:
             return None, "專案已移除，請重新選擇。"
         policy = project_policy(project)
-        if (not source and (expected_policy_revision is not None or policy["mode"] != "manual")
+        automatic = policy["mode"] != "manual" or policy.get("ssh", {}).get("mode", "manual") != "manual"
+        if (not source and (expected_policy_revision is not None or automatic)
                 and expected_policy_revision != policy["revision"]):
             return None, POLICY_CHANGED
         cfg = load_config()
@@ -3836,12 +4322,13 @@ def start_turn(project, agent, text, files=None, instance_id="", mention="", ana
         append_message(pid, user_msg)
         history = messages(pid) if analysis or first.parallel else None
         for turn in turns:
-            if policy["mode"] != "manual" and not analysis and not turn.remote:
-                turn.auto_revision = policy["revision"]
+            if not analysis:
+                turn.capture_policy(policy)
             turn.direct_write = turn.agent == direct_writer
             turn.worktree = worktree
             turn.shared_history = history
             RUNNING[turn.run_id] = turn
+        save_unfinished(pid)
         publish(pid, {"type": "turn_start", "message": user_msg, "agent": first.agent,
                       "started": first.started, "runs": [turn.snapshot() for turn in turns]})
 
@@ -3882,9 +4369,15 @@ def team_state(pid):
         task = book["tasks"][-1]
         if task["active"] and not any(rid in RUNNING for rid in task["active"]):
             # Never replay an interrupted tool or an unconfirmed decision after a restart.
+            broken = []
+            for rid, item in task["active"].items():
+                member = task["members"][item["actor"]]
+                writing = item["kind"] == "work" and member["write"]
+                remote = member["write_revision" if writing else "revision"]
+                broken.append(dict(item, lost=[rid, not writing]) if remote else item)
             task["active"] = {}
             if not task.get("ended"):
-                team_room.Team(task).close("error", "服務中斷，未重播原有工作。請檢查後重新指派。")
+                team_room.Team(task).hold(broken, "CoMons 中途關閉過，請先看看檔案，再決定要不要繼續。")
             save_team(pid, book)
     return book
 
@@ -3921,7 +4414,7 @@ def plan_team_batch(project, task):
     team.advance()
     if task["status"] != "active" or task["active"]:
         return []
-    team_room.require(task["policy"] == project_policy(project)["revision"], POLICY_CHANGED)
+    ask = task.get("ask", {})
     pending = task["pending"]
     # Independent proposals and votes use a common snapshot. Work items run in
     # order so two writers never touch the same project at the same time.
@@ -3936,6 +4429,7 @@ def plan_team_batch(project, task):
         turn.text = team.prompt(item)
         cost += team_room.estimate(turn.text)
         turn.team_item = item
+        turn.auto_revision = ask.get("revision")
         turn.team_previous = tuple(task.get("protected", {}))
         turn.user_msg = {"id": task["id"], "text": task["goal"]}
         turn.english_replies = task["english"]
@@ -3985,17 +4479,22 @@ def finish_team(turn, msg, acc):
         if guard.stale:
             failure = "等待核准時檔案已變更，已拒絕過期的修改。請重新確認。"
     if not failure and any(a["status"] in ("denied", "expired", "unknown") for a in msg.get("approvals", [])):
-        failure = "有操作未取得核准，已停止後續分工。"
+        failure = "有操作未取得核准，先停下來等你決定。"
     if not failure and (not turn.proc or turn.proc.returncode or not acc.completed):
         failure = "本輪未正常完成。"
+    stopped = turn.stopped
+    if stopped and QUITTING.is_set():
+        stopped, failure = False, "CoMons 關閉時還沒做完。請先看看檔案，再決定要不要繼續。"
     team = team_room.Team(task)
-    team.complete(item, msg["text"], failure, turn.stopped, run_id=turn.run_id, ms=msg.get("ms"),
+    if turn.controlled and turn.proc and turn.proc.returncode:
+        item = dict(item, lost=[turn.run_id, turn.parallel])
+    team.complete(item, msg["text"], failure, stopped, run_id=turn.run_id, ms=msg.get("ms"),
                   changed=changes, conflicts=conflicts)
     if guard and guard.skipped:
         team.log("limit", "room", "部分檔案無法檢查改檔衝突，請自行核對。", unchecked=sorted(guard.skipped))
     if item["kind"] in ("work", "return") or failure:
         msg.update(turn.identity, request_id=task["id"], run_id=turn.run_id, team_result=True)
-        if turn.stopped:
+        if stopped:
             msg["stopped"] = True
         elif failure:
             msg["error"] = failure
@@ -4011,12 +4510,19 @@ def finish_team(turn, msg, acc):
             turn.receipt_file.close()
     RUNNING.pop(turn.run_id, None)
     drive_team(turn.project, book)
-    if task.get("ended") and not task["active"]:
+    if not task["active"] and task["status"] != "active":
+        # Finished, or waiting for the person. Either way nothing moves until they look.
         record_activity(pid, msg)
     turn.finished.set()
 
 
 def team_request(project, body):
+    if body.get("action") in ("retry", "assign", "skip", "choose"):
+        with LOCK:
+            task = next(iter(team_state(project["id"])["tasks"][-1:]), {})
+            lost = [item["lost"] for item in task.get("failed", ()) if item.get("lost")]
+        for run_id, parallel in lost:
+            end_remote_run(project, run_id, parallel)
     with LOCK:
         pid = project["id"]
         project = find_project(pid)
@@ -4053,7 +4559,9 @@ def team_request(project, body):
             mid = "m_" + uuid.uuid4().hex[:12]
             task = team_room.create(mid, goal, members, options)
             files = att.valid(project["path"], body.get("files"), local=not is_host(project))
-            task.update(policy=policy, english=body.get("ui_language") == "en", files=files)
+            task.update(english=body.get("ui_language") == "en", files=files)
+            if "ask" in body:
+                team_room.Team(task).ask(body["ask"], body.get("confirmed"))
             book["tasks"].append(task)
             # Only remember explicitly scoped roles. Never carry forward work or write consent.
             defaults = {**options, "members": {k: {f: m[f] for f in ("pm", "work", "area", "scope", "key")}
@@ -4113,7 +4621,7 @@ def run_chain(turn):
                 acc = Acc(turn.emit_text, turn.emit_tool)
                 acc.error = str(e)
                 msg = {"id": "m_" + uuid.uuid4().hex[:12], "ts": now_ms(), "role": "agent", "agent": turn.agent,
-                       "text": turn.live_text.strip(), "tools": turn.tools, "error": f"AgentRoom 內部錯誤：{e}"}
+                       "text": turn.live_text.strip(), "tools": turn.tools, "error": f"CoMons 內部錯誤：{e}"}
             if turn.worktree:
                 # The SSH client starts before the gate asks permission. Only
                 # a confirmed grant can release the task to the remote writer.
@@ -4310,7 +4818,7 @@ TOKEN = token()
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "AgentRoom/1"
+    server_version = "CoMons/1"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
@@ -4418,7 +4926,7 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, method, p, qs):
         if p[:1] == ["custom-agents"]:
             if not self.local_cli_authorized():
-                return self.send_json({"error": "請從這台 Mac 的 AgentRoom 視窗或本機網址管理自訂 Agent。"}, 403)
+                return self.send_json({"error": "請從這台 Mac 的 CoMons 視窗或本機網址管理自訂 Agent。"}, 403)
             try:
                 return self.custom_api(method, p[1:], qs)
             except custom_agents.Conflict as exc:
@@ -4440,7 +4948,7 @@ class Handler(BaseHTTPRequestHandler):
             agents = body.get("agents")
             if not can_edit_cli and isinstance(agents, dict) and any(
                     isinstance(fields, dict) and "bin" in fields for fields in agents.values()):
-                return self.send_json({"error": "請在這台 Mac 的 AgentRoom 視窗或本機網址變更 CLI 執行檔。"}, 403)
+                return self.send_json({"error": "請在這台 Mac 的 CoMons 視窗或本機網址變更 CLI 執行檔。"}, 403)
             try:
                 return self.send_json(save_settings(body, project, can_edit_cli=can_edit_cli))
             except ValueError as e:
@@ -4519,6 +5027,10 @@ class Handler(BaseHTTPRequestHandler):
                 "events": [e for e in ACTIVITY if e["seq"] > since],
                 "projects": [{"id": x["id"], "name": x["name"], **activity_state(x["id"])}
                              for x in ps],
+                # The Mac app says each one once, then again whenever its step grows. An answer takes it off the list.
+                "waiting": [{**w, "pid": x["id"], "project": x["name"], "step": reminders.step(w["asked"], now_ms())}
+                            for x in ps for w in waiting_list(x["id"])],
+                "stuck": [{**s, "pid": x["id"], "project": x["name"]} for x in ps for s in stuck_list(x["id"])],
                 "agents": {a: AGENTS[a] for a in ORDER}})
         if p == ["host", "setup", "pair"] and method == "GET":
             with LOCK:
@@ -4534,7 +5046,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(agents_payload(project))
                 if p[2:] == ["pair"]:
                     if self.client_address[0] not in ("127.0.0.1", "::1"):
-                        return self.send_json({"error": "請在筆電上開啟 AgentRoom 進行配對"}, 403)
+                        return self.send_json({"error": "請在筆電上開啟 CoMons 進行配對"}, 403)
                     return self.send_json(begin_pairing(str(b.get("target") or "").strip()))
                 if p[2:] == ["key"]:
                     return self.send_json({"public_key": setup_public_key()})
@@ -4587,7 +5099,7 @@ class Handler(BaseHTTPRequestHandler):
             ps = sorted(projects(), key=lambda x: -(x.get("updated") or x.get("created") or 0))
             cfg = load_config()
             for x in ps:
-                x.update(activity_state(x["id"]))
+                x.update(activity_state(x["id"]), waiting=waiting_agent(x["id"]))
                 if is_host(x):
                     x["exists"] = True  # checked on the host when an agent starts
                     x["local"] = host_local(x, cfg)
@@ -4616,7 +5128,8 @@ class Handler(BaseHTTPRequestHandler):
                 existing = next((x for x in ps if x["id"] == pid), None)
                 if not existing:
                     existing = {"id": pid, "name": (str(b.get("name") or "")[:80] or os.path.basename(path)).strip(),
-                                "path": path, "host": "host", "ssh_target": target, "created": now_ms(), "updated": now_ms()}
+                                "path": path, "host": "host", "ssh_target": target, "created": now_ms(), "updated": now_ms(),
+                                "approval_policy": {"mode": "manual", "revision": uuid.uuid4().hex}}
                     ps.append(existing)
                     save_projects(ps)
             log(f"project {pid} on {HN()}: {path}")
@@ -4656,11 +5169,14 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json({"error": "有 agent 正在工作"}, 409)
                     save_projects([x for x in projects() if x["id"] != pid])
                     PAUSED.pop(pid, None)
+                    save_unfinished(pid)
+                    drop_guess(pid, wait=False)
                 return self.send_json({"ok": True})
             if rest == ["messages"] and method == "GET":
                 st = state(pid)
                 with LOCK:
-                    snapshot = {"messages": messages(pid), **live_state(pid), "policy": project_policy(pr)}
+                    snapshot = {"messages": messages(pid), **live_state(pid), "policy": project_policy(pr),
+                                "past": past_chats.any_kept(room(pid))}
                 cfg = load_config()
                 if is_host(pr):
                     pr = {**pr, "local": host_local(pr, cfg)}
@@ -4732,7 +5248,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": str(exc)}, 409)
             if rest == ["team"] and method == "POST":
                 try:
-                    return self.send_json(team_request(pr, self.body_json()))
+                    body = self.body_json()
+                    if (body.get("action") == "ask" or "ask" in body) and not self.local_cli_authorized():
+                        return self.send_json({"error": "這個設定要在打開 CoMons 的那台 Mac 上改。"}, 403)
+                    return self.send_json(team_request(pr, body))
                 except team_room.Invalid as exc:
                     return self.send_json({"error": str(exc)}, 409)
             if rest == ["live"] and method == "POST":
@@ -4901,12 +5420,9 @@ class Handler(BaseHTTPRequestHandler):
                         if x["id"] == pid:
                             if x.get("hermes_ssh_target") != pr.get("hermes_ssh_target"):
                                 return self.send_json({"error": ssh_approvals.CHANGED}, 409)
-                            field = hermes_profile_field(x)
-                            if want:
-                                x[field] = want
-                            else:
-                                x.pop(field, None)
+                            x[hermes_profile_field(x)] = want
                     save_projects(ps)
+                    publish(pid, {"type": "agents_changed"})  # the same chat may be open on a phone
                 log(f"hermes profile {pid} -> {want or 'default'}")
                 return self.send_json(agents_payload(find_project(pid)))
             if rest == ["stop"] and method == "POST":
@@ -4934,15 +5450,48 @@ class Handler(BaseHTTPRequestHandler):
                     if project_turns(pid) or team_busy(pid):
                         return self.send_json({"error": "有 agent 正在工作"}, 409)
                     PAUSED.pop(pid, None)
-                    d = room(pid)
-                    if d.exists() and any((d / n).exists() for n in ("chat.jsonl", "state.json")):
-                        arc = d / "archive" / time.strftime("%Y%m%d-%H%M%S")
-                        arc.mkdir(parents=True, exist_ok=True)
-                        for n in ("chat.jsonl", "state.json", "meetings.json"):
-                            if (d / n).exists():
-                                os.replace(d / n, arc / n)
+                    save_unfinished(pid)
+                    drop_guess(pid, wait=False)
+                    past_chats.put_away(room(pid))
                 publish(pid, {"type": "reset"})
                 return self.send_json({"ok": True})
+            if rest == ["past"] and method == "GET":
+                query = (qs.get("q") or [""])[0][:200]
+                return self.send_json({"chats": past_chats.listing(room(pid), query)})
+            if len(rest) == 2 and rest[0] == "past" and method in ("GET", "POST"):
+                folder = past_chats.folder_of(room(pid), rest[1])
+                if not folder:
+                    return self.send_json({"error": "找不到這段對話"}, 404)
+                if method == "GET":
+                    return self.send_json({"messages": past_chats.load(folder / "chat.jsonl")})
+                with LOCK:
+                    if project_turns(pid) or team_busy(pid):
+                        return self.send_json({"error": "夥伴還在忙，做完再換回這段對話。"}, 409)
+                    if PAUSED.get(pid):
+                        return self.send_json({"error": "還有一件工作停在一半，先按「繼續」做完，或按「另開任務」。"}, 409)
+                    drop_guess(pid, wait=False)
+                    if not past_chats.take_back(room(pid), rest[1]):
+                        return self.send_json({"error": "找不到這段對話"}, 404)
+                    publish(pid, {"type": "reset"})
+                    publish(pid, {"type": "sync", "policy": project_policy(pr), "messages": messages(pid), **live_state(pid)})
+                touch_project(pid)
+                return self.send_json({"ok": True})
+            if rest == ["notes"] and method in ("GET", "POST"):
+                with LOCK:
+                    kept = folder_notes.load(room(pid))
+                    if method == "POST":
+                        body = self.body_json()
+                        if set(body) != {"notes", "revision"}:
+                            return self.send_json({"error": "格式不對"}, 400)
+                        if body["revision"] != folder_notes.mark(kept):
+                            return self.send_json({"error": "別的地方剛改過，請看一下再存。", "notes": kept,
+                                                   "revision": folder_notes.mark(kept)}, 409)
+                        try:
+                            kept = folder_notes.checked(body["notes"])
+                        except ValueError as exc:
+                            return self.send_json({"error": str(exc)}, 400)
+                        write_json(room(pid) / "notes.json", {"notes": kept})
+                return self.send_json({"notes": kept, "revision": folder_notes.mark(kept)})
             if rest == ["events"] and method == "GET":
                 return self.sse(pid)
             if rest == ["approval-policy", "events"] and method == "GET":
@@ -4954,9 +5503,10 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST":
             body = self.body_json()
             if not can_edit:
-                return self.send_json({"error": "這個設定要在打開 AgentRoom 的那台 Mac 上改。"}, 403)
+                return self.send_json({"error": "這個設定要在打開 CoMons 的那台 Mac 上改。"}, 403)
             mode = body.get("mode")
-            if (set(body) - {"mode", "expected_revision", "confirmed"} or mode not in POLICY_MODES
+            if (set(body) - {"mode", "expected_revision", "confirmed", "remote"} or mode not in POLICY_MODES
+                    or type(body.get("remote", False)) is not bool
                     or not isinstance(body.get("expected_revision"), str)
                     or (mode != "manual" and body.get("confirmed") is not True)):
                 return self.send_json({"error": "請再選一次要不要先問你。"}, 400)
@@ -4966,19 +5516,26 @@ class Handler(BaseHTTPRequestHandler):
             if not project:
                 return self.send_json({"error": "沒有這個專案"}, 404)
             if method == "POST":
-                if not policy_local(project):
-                    return self.send_json({"error": "這個資料夾在另一台電腦上，不能改成不用問。"}, 403)
                 old = project_policy(project)
+                remote = body.get("remote", is_host(project))
+                if (remote and "ssh" not in old) or (not remote and not policy_local(project)):
+                    return self.send_json({"error": ssh_approvals.CHANGED}, 403)
                 if body["expected_revision"] != old["revision"]:
                     return self.send_json({"error": "這個設定剛剛在別的地方改過，請再選一次。"}, 409)
-                if mode != old["mode"]:
-                    policy = {"mode": mode, "revision": uuid.uuid4().hex}
-                    project["approval_policy"] = policy
+                if mode != (old["ssh"] if remote else old)["mode"]:
+                    # A local change must not erase the SSH choice while the paired computer is offline.
+                    saved = dict(stored_policy(project), revision=uuid.uuid4().hex)
+                    if remote:
+                        scope = {k: v for k, v in old["ssh"].items() if k != "mode"}
+                        saved.update(ssh_mode=mode, scope=scope)
+                    else:
+                        saved["mode"] = mode
+                    project["approval_policy"] = saved
                     try:
                         save_projects(rows)
                     except OSError:
                         return self.send_json({"error": "沒辦法存下這個設定，請看一下磁碟還有沒有空間。"}, 500)
-                    publish(pid, {"type": "policy_changed", "policy": policy})
+                    publish(pid, {"type": "policy_changed", "policy": project_policy(project)})
         return self.send_json(policy_details(project, can_edit))
 
     def custom_api(self, method, p, qs):
@@ -5098,7 +5655,7 @@ class QuietServer(ThreadingHTTPServer):
 
 # ------------------------------------------------------------------ preview
 # Project files are served for the in-app browser preview on their own port, so a previewed page
-# is a different origin from the AgentRoom page: it can't read the token or call /api.
+# is a different origin from the CoMons page: it can't read the token or call /api.
 
 PREVIEW_PORT = int(os.environ.get("AGENTROOM_PREVIEW_PORT", PORT + 1))
 PREVIEW_OK = False  # the preview port is listening
@@ -5131,7 +5688,7 @@ def preview_pages(root: str, limit: int = 60) -> list:
 
 
 class PreviewHandler(BaseHTTPRequestHandler):
-    server_version = "AgentRoomPreview/1"
+    server_version = "CoMonsPreview/1"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
@@ -5265,18 +5822,20 @@ def start_preview_server():
 def shutdown(signum, frame):
     """The app is quitting: stop agents that are still working, then exit."""
     with LOCK:
+        QUITTING.set()
         turns = list(RUNNING.values()) + [t for t in CLI_TESTS.values() if not t.finished.is_set()]
         for t in turns:
-            if t.task:
-                t.task.cancel()
             t.stop()
-    if any(not t.custom for t in turns):
-        time.sleep(2)
+        guesses = [entry["guess"] for entry in GUESSES.values() if entry["guess"]]
+    for guess in guesses:
+        guess.cancelled.set()
+    deadline = time.monotonic() + QUIT_SECONDS
     for t in turns:
-        if t.custom:
-            # Process cleanup and pipe reads share the stop deadline. Let the runner
-            # persist the partial reply and stopped marker before exiting the service.
-            t.finished.wait()
+        # Process cleanup and pipe reads share the stop deadline. Let the runner persist the partial
+        # reply before exiting. A built-in agent that takes longer is on file already (save_unfinished).
+        t.finished.wait(None if t.custom else max(0, deadline - time.monotonic()))
+    for guess in guesses:
+        guess.gone.wait(max(0, deadline - time.monotonic()))
     log("shutting down")
     os._exit(0)
 
@@ -5284,6 +5843,10 @@ def shutdown(signum, frame):
 def recover_interrupted_approvals():
     for project in projects():
         pid = project["id"]
+        try:  # This run is about to be offered again, so nobody has to send it again.
+            kept = json.loads(unfinished_path(pid).read_text("utf-8"))["run"]["run_id"]
+        except (OSError, ValueError, KeyError, TypeError):
+            kept = None
         for path in room(pid).glob("approval-*.json"):
             try:
                 with path.open(encoding="utf-8") as stream:
@@ -5309,8 +5872,10 @@ def recover_interrupted_approvals():
                             if a["status"] in ("pending", "responding"):
                                 a["status"] = "unknown" if a.get("remote_target") and a["status"] == "responding" else "expired"
                         receipt.pop("owner", None)  # legacy PID-only receipt
+                        ending = ({"interrupted": True, "closed": True} if rid == kept else
+                                  {"error": "CoMons 中途關掉了，這次沒有做完。請再送一次。"})
                         append_message(pid, {**receipt, "id": "m_" + rid, "ts": now_ms(),
-                                             "role": "agent", "text": "", "error": "AgentRoom 中途關掉了，這次沒有做完。請再送一次。"})
+                                             "role": "agent", "text": "", **ending})
                     path.unlink()
             except (BlockingIOError, FileNotFoundError):
                 continue  # active owner, or another service already recovered it
@@ -5335,8 +5900,11 @@ def main():
     start_preview_server()
     srv = QuietServer((HOST, PORT), Handler)
     recover_interrupted_approvals()
+    if own_unfinished():
+        restore_unfinished()
+        threading.Thread(target=resume_loop, daemon=True).start()
     srv.daemon_threads = True
-    log(f"AgentRoom listening on http://{HOST}:{PORT}  data={DATA}")
+    log(f"CoMons listening on http://{HOST}:{PORT}  data={DATA}")
     srv.serve_forever()
 
 

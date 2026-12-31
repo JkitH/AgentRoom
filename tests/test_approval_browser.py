@@ -497,8 +497,9 @@ class ApprovalBrowser(ProjectService):
             self.api(f"projects/{pid}/send", {"agent":"claude", "text":"test"})
             for name in ("mcp__docs__read_file", "mcp__docs__archive_file", "Lookup"):
                 card = page.locator(".approval").filter(has_text=name)
-                expect(card.locator(".approval-preview")).to_have_text(f"{name} file_path: shared.txt label: A & B")
+                expect(card.locator(".approval-preview")).to_have_text(f"{name} file_path: shared.txt label: A & B", timeout=20_000)
                 card.get_by_role("button", name="拒絕").click()
+                expect(card).to_have_count(0)  # The other cards hold for a second once this one is answered.
             self.assertEqual([a["status"] for a in self.wait_done(pid)["approvals"]], ["denied"] * 3)
             browser.close()
 

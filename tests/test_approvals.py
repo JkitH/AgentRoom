@@ -379,10 +379,14 @@ class ApprovalService(ProjectService):
         msg = self.wait_done(self.pid)
         self.assertEqual(msg["run_id"], a["run_id"])
         self.assertEqual(msg["approvals"][0]["status"], "expired")
-        self.assertIn("中途關掉了", msg["error"])
+        self.assertTrue(msg["closed"])
         self.assertFalse(receipts[0].exists())
         with self.assertRaises(HTTPError):
             self.decide(a, "allow_run")
+        # The task is offered again. It does not go on by itself, and the person can let it go.
+        paused = self.api(f"projects/{self.pid}/messages")["paused"]
+        self.assertEqual((paused["run_id"], paused["live"]["blocked"]), (a["run_id"], "closed"))
+        self.api(f"projects/{self.pid}/live", dict(run_id=paused["run_id"], request_id=paused["request_id"], action="dismiss"))
         self.start("one")
         fresh, = self.pending()
         self.decide(fresh, "deny")

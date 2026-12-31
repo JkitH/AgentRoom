@@ -1,9 +1,9 @@
 #!/bin/zsh
-# Prints the SHA-1 of a stable local code-signing identity for AgentRoom, creating it on first use.
+# Prints the SHA-1 of a stable local code-signing identity for CoMons, creating it on first use.
 # Why: macOS remembers the "Documents folder" permission per signature. An ad-hoc signature changes
 # on every rebuild (so macOS asks again); a fixed self-signed identity keeps the permission.
 # The identity lives in its own keychain file (not your login keychain), unlocked with a random
-# password stored next to AgentRoom's data. It can only sign; nothing trusts it for anything else.
+# password stored next to CoMons's data. It can only sign; nothing trusts it for anything else.
 set -euo pipefail
 DATA=~/Library/Application\ Support/AgentRoom
 KC=~/Library/Keychains/agentroom-signing.keychain-db

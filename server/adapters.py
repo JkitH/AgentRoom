@@ -1,4 +1,4 @@
-"""How AgentRoom talks to each agent's command-line tool.
+"""How CoMons talks to each agent's command-line tool.
 
 Each adapter turns (prompt, previous session id) into a command line, and turns the
 tool's JSON event stream back into three things the room cares about:
@@ -15,24 +15,26 @@ import codex_stdio
 import handoff
 import hermes_stdio
 import quota
+from checked import Checked
 from review_evidence import passed_count, test_runner
 
 import base64
 import json
 import os
 import re
+import time
 
 from agent_capabilities import AGENTS, ORDER
 
 # How hard Claude and Antigravity think (low|medium|high|xhigh|max). The CLIs' headless default is lighter
-# than their own apps, which made AgentRoom answers quick but shallow. Override per agent: config "effort".
+# than their own apps, which made CoMons answers quick but shallow. Override per agent: config "effort".
 DEFAULT_EFFORT = "high"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# How AgentRoom wants every agent to work. Claude gets it as part of its system prompt on every turn
+# How CoMons wants every agent to work. Claude gets it as part of its system prompt on every turn
 # (--append-system-prompt); Antigravity and Hermes have no such switch, so the room's prompt carries it
 # in full on a fresh session and as TURN_REMINDER on every later turn.
 # Keep WORK_STANDARD identical to the one in remote/host_gate.py.
-WORK_STANDARD = ("你在 AgentRoom 裡替使用者做正式工作，不是快問快答。用你在自己 App 裡的標準做事："
+WORK_STANDARD = ("你在 CoMons 裡替使用者做正式工作，不是快問快答。用你在自己 App 裡的標準做事："
                  "先看懂相關檔案與脈絡再動手；需要時用你的 skills、子代理、搜尋與工具；"
                  "改完要實際執行、測試或截圖驗證，確認做完才回報；做不到或沒驗證的部分直接說明。"
                  "不要因為在背景（非互動）模式就縮短思考或省略步驟。")
@@ -75,11 +77,13 @@ class Acc:
         self.test_tools = {}
         self.test_snapshot = None
         self.test_revision = 0
+        self.checked = Checked()
         self.handoff_rejected = False
         self.delegation = None
         self.error = None
         self.quota_error = None
         self.rate_error = None
+        self.resets_at = None  # when a used-up subscription works again, if its provider said so
         self.text = ""
         self.streamed = False
         self.need_sep = False
@@ -98,6 +102,7 @@ class Acc:
             run["stale"] = True
 
     def test_start(self, tid, name, params):
+        self.checked.start(tid, name, params)
         shell = name in ("Bash", "terminal", "run_command", "run_shell_command", "command")
         runner = test_runner(params.get("command") or params.get("CommandLine")) if shell and isinstance(params, dict) else None
         # Local worktrees also compare Git trees, so a later status command is harmless.
@@ -110,6 +115,7 @@ class Acc:
                 self.test_tools[tid] = (runner, self.test_revision)
 
     def test_end(self, tid, result):
+        self.checked.end(tid, result)
         pending = self.test_tools.pop(tid, None) if isinstance(tid, str) else None
         if not pending or not isinstance(result, dict) or result.get("interrupted"):
             return
@@ -138,6 +144,13 @@ class Acc:
         # host keeps its existing protocol and never forwards raw RPC frames.
         self.quota_error = (agent, message) if quota.is_limit(agent, error) else None
         self.rate_error = (agent, message) if not self.quota_error and quota.is_rate_limit(error) else None
+        if self.quota_error and self.resets_at is None:
+            # Read it now: the message that is kept may be only a code.
+            self.resets_at = quota.stated_reset(error, time.time())
+
+    def account_limits(self, limits):
+        # Updates are sparse. One without a used-up window says nothing about the last one.
+        self.resets_at = quota.codex_reset(limits) or self.resets_at
 
     def text_delta(self, s: str):
         if not s:
@@ -198,6 +211,8 @@ def claude_parse(ev: dict, acc: Acc):
                 else:
                     if not ev.get("parent_tool_use_id"):
                         acc.test_start(b.get("id"), b.get("name"), b.get("input"))
+                    elif b.get("name") in ("Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"):
+                        acc.checked.elsewhere()
                     acc.tool(b.get("name", "tool"), summarize_input(b.get("input")))
             elif b.get("type") == "text" and not acc.streamed:
                 acc.text_delta(b.get("text", ""))
@@ -217,6 +232,8 @@ def claude_parse(ev: dict, acc: Acc):
                 txt = c if isinstance(c, str) else json.dumps(c, ensure_ascii=False)
                 if _looks_blocked(txt):
                     acc.tool("被擋下", txt[:200], error=True)
+    elif t == "rate_limit_event":
+        acc.resets_at = quota.claude_reset(ev.get("rate_limit_info"))
     elif t == "result":
         acc.session_id = ev.get("session_id") or acc.session_id
         res = ev.get("result")
@@ -254,7 +271,7 @@ def known_hosts_option(data_dir) -> str:
 
 
 def ssh_base(cfg: dict, data_dir, *, strict=False) -> list:
-    """ssh to the host with the dedicated AgentRoom key (the host forces its gate script for this key)."""
+    """ssh to the host with the dedicated CoMons key (the host forces its gate script for this key)."""
     key = os.path.expanduser(cfg.get("ssh_key") or "~/.ssh/agentroom_host")
     return [os.environ.get("AGENTROOM_SSH", "ssh"), "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=10",
             "-o", "ControlPath=none", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3",
@@ -479,6 +496,8 @@ def codex_parse(ev: dict, acc: Acc):
                 if not runner and not acc.test_snapshot:
                     acc.files_changed()
                 code = item.get("exit_code")
+                acc.checked.open.pop(tid, None)
+                acc.checked.ran(item.get("command"), code, item.get("aggregated_output"))
                 if runner and type(code) is int and item.get("status") in ("completed", "failed"):
                     if code != 0 or item["status"] == "completed":
                         acc.record_test(runner, code, item.get("passed") or
@@ -490,9 +509,12 @@ def codex_parse(ev: dict, acc: Acc):
             if item.get("status") not in ("declined", "cancelled"):
                 acc.files_changed()
             for change in item.get("changes") or []:
+                if item.get("status") not in ("declined", "cancelled", "failed"):
+                    acc.checked.edited(change.get("path", ""))
                 acc.tool("修改檔案", change.get("path", ""))
         elif kind == "item.started" and item_type == "mcp_tool_call":
             acc.files_changed()
+            acc.checked.elsewhere()
             acc.tool(item.get("tool") or "MCP", item.get("server") or "")
 
 

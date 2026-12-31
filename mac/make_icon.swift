@@ -1,4 +1,4 @@
-// Draws the AgentRoom icon (white rounded square, three agent dots) to a 1024px PNG.
+// Draws the CoMons icon (white rounded square, three agent dots) to a 1024px PNG.
 import Cocoa
 
 let size: CGFloat = 1024

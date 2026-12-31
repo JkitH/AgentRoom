@@ -1,4 +1,4 @@
-"""Executed by the selected Hermes Python. It serves one AgentRoom turn over stdio.
+"""Executed by the selected Hermes Python. It serves one CoMons turn over stdio.
 
 Newer Hermes runs every turn in the profile's shared gateway, which numbers each
 approval and confirms exactly the one it settled. `Attached` connects to it and
@@ -149,7 +149,7 @@ class Refused(Exception):
 
 
 class Attached:
-    """One turn in the running gateway, spoken to AgentRoom as the older stdio protocol."""
+    """One turn in the running gateway, spoken to CoMons as the older stdio protocol."""
 
     patience = 1.2  # Seconds a withdrawn turn gets to settle before this process leaves it.
     gap = "和 Hermes 的連線漏了一段內容，已停止本輪。請再試一次。"
@@ -160,7 +160,7 @@ class Attached:
         self.submitted = self.finished = False
         self.settled = asyncio.Event()
         self.held = []
-        self.open = {}  # AgentRoom token -> (Hermes prompt id, generation)
+        self.open = {}  # CoMons token -> (Hermes prompt id, generation)
 
     def event(self, kind, payload):
         self.emit({"jsonrpc": "2.0", "method": "event",
@@ -175,7 +175,7 @@ class Attached:
     async def start(self, method, params):
         described = await self.describe()
         if (await self.client.rpc("config.get", key="approvals.mode")).get("value") in (None, "", "off", False):
-            raise Refused("這個 Hermes 設定成不詢問就直接執行，AgentRoom 沒辦法先讓你決定。"
+            raise Refused("這個 Hermes 設定成不詢問就直接執行，CoMons 沒辦法先讓你決定。"
                           "請在 Hermes 把 approvals.mode 改成 manual，再試一次。")
         cwd = params["cwd"]
         if method == "session.resume":
@@ -197,10 +197,10 @@ class Attached:
             opened = await self.client.rpc(method, request_id=uuid.uuid4().hex, source="tool", cwd=cwd, **chosen)
         info = opened["info"]
         if info.get("yolo") is not False:
-            raise Refused("這段 Hermes 對話開了自動核准（yolo），AgentRoom 沒辦法先讓你決定。請按「新對話」再試一次。")
+            raise Refused("這段 Hermes 對話開了自動核准（yolo），CoMons 沒辦法先讓你決定。請按「新對話」再試一次。")
         if not info.get("cwd") or os.path.realpath(info["cwd"]) != os.path.realpath(cwd):
             if method == "session.resume":
-                raise LookupError  # Another folder's conversation. AgentRoom starts a new one.
+                raise LookupError  # Another folder's conversation. CoMons starts a new one.
             raise Refused("Hermes 沒有使用指定的專案資料夾，已停止。")
         return self.opened(opened)
 
@@ -534,7 +534,7 @@ class FilesOnly(Attached):
         # its own rewritten text, and an odd link leads it somewhere else by then.
         if not file.is_relative_to(self.root) or os.path.realpath(file) != str(file):
             return None
-        # AgentRoom runs Git here afterwards, so the agent must not choose Git's settings.
+        # CoMons runs Git here afterwards, so the agent must not choose Git's settings.
         if ".git" in (part.casefold() for part in file.relative_to(self.root).parts):
             return None
         try:
@@ -558,14 +558,14 @@ class FilesOnly(Attached):
 SILENT = "Hermes 現在沒有回應（{}）。請重新啟動 Hermes，再試一次。"
 OUTDATED = "這個版本的 Hermes 還不能和其他夥伴一起工作。請更新 Hermes，或單獨和它對話。"
 ELSEWHERE = "這個 Hermes 設定成在別的環境裡讀寫檔案，看不到這台電腦上的專案，不能和其他夥伴一起工作。請單獨和它對話。"
-OWN_TOOLS = ("這個 Hermes 設定的模型裡，有一個交給別的程式執行（{}），AgentRoom 無法確保它只改自己的副本。"
+OWN_TOOLS = ("這個 Hermes 設定的模型裡，有一個交給別的程式執行（{}），CoMons 無法確保它只改自己的副本。"
              "請在 Hermes 換掉那個模型，或單獨和它對話。")
-EXTRA_TOOLS = ("這個 Hermes 多裝了會自己動作的工具（{}），AgentRoom 無法確保它只改自己的副本。"
+EXTRA_TOOLS = ("這個 Hermes 多裝了會自己動作的工具（{}），CoMons 無法確保它只改自己的副本。"
                "請在 Hermes 關掉那個工具，或單獨和它對話。")
-UNCLEAR = ("AgentRoom 看不懂這個 Hermes 的設定（{}），無法確保它只改自己的副本，所以沒有讓它參加。"
-           "請單獨和它對話，或更新 AgentRoom 再試。")
+UNCLEAR = ("CoMons 看不懂這個 Hermes 的設定（{}），無法確保它只改自己的副本，所以沒有讓它參加。"
+           "請單獨和它對話，或更新 CoMons 再試。")
 NO_WAIT = "這個 Hermes 設定成不等回答就拒絕（approvals.timeout 是 0），沒辦法改檔。請在 Hermes 把它改成 300，再試一次。"
-OVERRULED = ("這個 Hermes 沒有等 AgentRoom 回答，就自己決定了能不能改檔，所以這一輪已停止。"
+OVERRULED = ("這個 Hermes 沒有等 CoMons 回答，就自己決定了能不能改檔，所以這一輪已停止。"
              "請檢查 Hermes 的 approvals.timeout 設定，並確認沒有別的程式在操作這段對話。")
 NO_FILE_TOOLS = "這個 Hermes 關掉了讀寫檔案的工具，不能和其他夥伴一起工作。請在 Hermes 打開檔案工具（file），或單獨和它對話。"
 
@@ -583,7 +583,7 @@ def attached_home(profile=""):
 
 
 def gateway_ready(home):
-    """Hermes may start a missing gateway, but AgentRoom must not replace one that is running."""
+    """Hermes may start a missing gateway, but CoMons must not replace one that is running."""
     from hermes_cli.gateway_runtime import attachable, discover_gateway_endpoint
     found = discover_gateway_endpoint(home)
     if not (attachable(found) or found.state in ("absent", "starting")):

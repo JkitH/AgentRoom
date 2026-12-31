@@ -30,7 +30,8 @@ MAX_FILES = 3000
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 CATEGORY_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 HERMES_SKILL_LIMIT = 5000      # Hermes prunes a SKILL.md longer than this when it compresses its context
-MARK = ".agentroom-skill.json"  # where AgentRoom notes the source of a skill it installed
+CATEGORY = "comons"  # for Hermes skills that name none ("agentroom" before the rename)
+MARK = ".agentroom-skill.json"  # where CoMons notes the source of a skill it installed
 SKIP_PARTS = {"__MACOSX", ".git", "node_modules", "__pycache__", ".DS_Store"}
 
 AGENT_DIRS = {
@@ -255,7 +256,7 @@ def target_dir(agent: str, home: str, name: str, category: str = "") -> str:
         raise SkillError(f"skill 名稱不行：{name!r}")
     root = skills_root(agent, home)
     if agent == "hermes":
-        category = category or "agentroom"
+        category = category or CATEGORY
         if not CATEGORY_RE.fullmatch(category):
             raise SkillError("分類名稱只能用小寫英文、數字和 . _ -")
         return os.path.join(root, category, name)
@@ -274,6 +275,8 @@ def install(files: dict, agent: str, home: str, name: str, category: str, backup
     """Write one skill (files rebased at its folder) into the agent's skills folder."""
     if "SKILL.md" not in files:
         raise SkillError("這個資料夾裡沒有 SKILL.md")
+    if agent == "hermes" and category in ("", CATEGORY) and os.path.lexists(target_dir(agent, home, name, "agentroom")):
+        category = "agentroom"
     dest = target_dir(agent, home, name, category)
     parent = os.path.dirname(dest)
     os.makedirs(parent, exist_ok=True)
@@ -291,7 +294,7 @@ def install(files: dict, agent: str, home: str, name: str, category: str, backup
             os.chmod(full, 0o755 if data[:2] == b"#!" else 0o644)
         with open(os.path.join(tmp, MARK), "w", encoding="utf-8") as f:
             json.dump({"source": source[:500], "installed": time.strftime("%Y-%m-%d %H:%M:%S"),
-                       "by": "AgentRoom"}, f, ensure_ascii=False, indent=1)
+                       "by": "CoMons"}, f, ensure_ascii=False, indent=1)
         backup = ""
         if os.path.lexists(dest):
             label = f"{agent}-{category}-{name}" if agent == "hermes" else f"{agent}-{name}"

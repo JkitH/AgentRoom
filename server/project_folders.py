@@ -27,7 +27,7 @@ def hidden_ok():
     for line in lines:
         rel = line[2:] if line.startswith("~/") else line
         parts = rel.split("/")
-        # A folder inside a hidden one, spelled out. Never all of ~/.config, nor AgentRoom's own.
+        # A folder inside a hidden one, spelled out. Never all of ~/.config, nor CoMons's own.
         if (len(parts) > 1 and parts[0].startswith(".") and parts[0] != ".agentroom-remote"
                 and not {"", ".", ".."} & set(parts)):
             allowed.append(rel)
